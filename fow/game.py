@@ -4227,7 +4227,7 @@ class Game:
             pass
 
     def _migrate_save(self):
-        """Bring an older save forward.  Missing systems get their empty state, never a rejection."""
+        """Bring an older save of this world forward: missing systems get their empty state."""
         self.__dict__.pop("_play", None)
         self.__dict__.pop("_prefs", None)
         ver = self.__dict__.get("save_version", 1)
@@ -4244,30 +4244,7 @@ class Game:
             if land is not None:
                 everyone.update((id(a), a) for a in land.actors.values())
             self.hot_guns = [i for a in everyone.values() for i in a.inv if getattr(i, "heat", 0) > 0]
-        if ver < 2:
-            for a in self.actors:
-                a.ai.setdefault("sleep_debt", 0.0)
-                a.ai.setdefault("needs", dict(hunger=0.0, thirst=0.0, infection=0.0))
-        if ver < 3:
-            for sq in self.squads:
-                sq.rep.setdefault("memory", dict(lost=[], new={}, graves=[]))
-        if ver < 4:
-            self.soldier_at_z = {}
-            for a in self.actors:
-                if getattr(a, "z", 0):
-                    self.set_actor_at(a)
-            if self.map is not None and not self.map.__dict__.get("storey_plan"):
-                import random as _random
-                from . import floors as _floors
-                rr = _random.Random(self.seed)
-                for b in list(self.map.buildings):
-                    rect = tuple(b[:4])
-                    _floors.build(self.map, rect, b[4] if len(b) > 4 else "house", 0.15, rr,
-                                  storeys=self.map.__dict__.get("storeys", {}).get(rect, 1))
-        if ver < 5:
-            from .skills import settle_old
-            for a in self.actors:
-                settle_old(a)              # (the men of an older save stay who they were: skills.endow)
+        # (versions before WORLD_SAVE never get here: `load` turns them away, their ground being another world's)
         self.save_version = SAVE_VERSION
 
     @staticmethod
