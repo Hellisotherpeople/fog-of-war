@@ -1019,7 +1019,7 @@ class Game:
         tag = (id(st), st.ticks, len(st.cells), st.__dict__.get("rev", 0))
         if fr is None or fr.tag != tag:
             from .front import Front
-            fr = Front(self.world(), st.predict_control)
+            fr = Front(self.world(), st.predict_control, self.__dict__.get("places_taken"))
             fr.tag = tag
             self._front = fr
         return fr
@@ -3329,6 +3329,12 @@ class Game:
         o = self.map.objectives[i]
         p = self.player
         mine = side == p.side
+        # the line goes where the ground went (front.py): a place taken is a bulge in it, there and then
+        from .spawn import map_origin
+        ox, oy = map_origin(self)
+        wp = o.__dict__.get("_world_pos") or (o.x + ox, o.y + oy)
+        self.__dict__.setdefault("places_taken", {})[(int(wp[0]), int(wp[1]))] = side
+        self.strategic.__dict__["rev"] = self.strategic.__dict__.get("rev", 0) + 1
         if prev is None and not mine:
             return
         self.command.on_objective(self, i, side)

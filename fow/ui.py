@@ -3849,8 +3849,9 @@ class OvermapState:
         self.view = vx, vy = math.floor(vx / snap) * snap, math.floor(vy / snap) * snap
         orders = [o for o in self._orders()]
         reports = g.player.ai.get("map_reports", {})
-        token = "%d,%d,%d,%d,%d,%d,%d,%d,%d,%s" % (vx, vy, self.zoom, self.cx, self.cy, g.strategic.ticks, g.turn // 120,
-                                                   len(orders), len(reports), self.mode or "-")
+        token = "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s" % (vx, vy, self.zoom, self.cx, self.cy, g.strategic.ticks,
+                                                      g.turn // 120, len(orders), len(reports),
+                                                      g.strategic.__dict__.get("rev", 0), self.mode or "-")
         sh = self._sheet if self._sheet is not None and self._sheet.token == token else None
         if sh is None:
             sh = sitmap.sheet(g, vx, vy, tiles_w, vw * 5, max(8, int(round(vh * 5 * ar))), self._knows, self.has_map,
