@@ -57,8 +57,24 @@ def run(th, nat, seed, steps, app, verbose=False, scenario=None):
     t0 = time.perf_counter()
     start_turn = g.turn
     for step in range(steps):
-        if g.game_over or app.states[-1] is not ps or g.turn-start_turn >= TURN_LIMIT:
+        if g.game_over or g.turn-start_turn >= TURN_LIMIT:
             break
+        if app.states[-1] is not ps:
+            # a full screen came up (the orders book, a map, a report): look at it, press something, and come
+            # away - the game used to end its run here, so most runs never spent the inputs they were given
+            top = app.states[-1]
+            for _ in range(rng.randint(1, 4)):
+                if app.states[-1] is not top:
+                    break
+                app.console.clear()
+                top.render(app.console)
+                top.on_key(Key(sym=rng.choice((E.KeySym.DOWN, E.KeySym.UP, E.KeySym.RIGHT, E.KeySym.TAB, E.KeySym.RETURN,
+                                               E.KeySym.ESCAPE))))
+            while len(app.states) > 1 and app.states[-1] is not ps:
+                app.pop()
+            if app.states[-1] is not ps:
+                break                      # (the battle itself was replaced: a death page, a ship, the title)
+            continue
         ps.anim = 0
         n = 0
         input_turn = g.turn
