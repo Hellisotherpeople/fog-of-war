@@ -2654,7 +2654,7 @@ class PlayState:
             return
         st["going"] = not st.get("going", False)
         if st["going"]:
-            st["danger"] = False
+            st["danger"] = st["cover"] = False
         try:
             st.save()
         except Exception:
@@ -2671,7 +2671,7 @@ class PlayState:
             return
         st["danger"] = not st.get("danger", False)
         if st["danger"]:
-            st["going"] = False                      # (one wash at a time: they'd hide each other)
+            st["going"] = st["cover"] = False        # (one wash at a time: they'd hide each other)
         try:
             st.save()
         except Exception:
@@ -2679,6 +2679,26 @@ class PlayState:
         self.game.msg("You read the danger: amber where the enemy, as far as he's known, may see a man; red where "
                       "he has it under his guns. Clear ground is only ground nobody has reported him watching. "
                       "(X → Read the danger to stop)" if st["danger"] else "You stop reading the danger.", "info")
+
+    def cmd_cover(self):
+        """Read the cover: where a man is safe from fire, and where he is only out of sight (X menu)."""
+        st = getattr(self.app, "settings", None)
+        if st is None:
+            return
+        st["cover"] = not st.get("cover", False)
+        if st["cover"]:
+            st["going"] = st["danger"] = False
+        try:
+            st.save()
+        except Exception:
+            pass
+        self.game.msg("You read the cover: green where the ground you have seen would stop a bullet (the deeper, "
+                      "the better), pale where it would only hide you. (X → Read the cover to stop)"
+                      if st["cover"] else "You stop reading the cover.", "info")
+
+    def cover_on(self) -> bool:
+        st = getattr(self.app, "settings", None)
+        return bool(st is not None and st.get("cover", False))
 
     def danger_on(self) -> bool:
         st = getattr(self.app, "settings", None)

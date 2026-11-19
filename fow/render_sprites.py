@@ -227,6 +227,13 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
         deco.rgba["bg"][ox:ox + w, oy:oy + h, :3] = hcol.astype(np.uint8)
         deco.rgba["bg"][ox:ox + w, oy:oy + h, 3] = np.clip(ha * 235, 0, 255).astype(np.uint8)
 
+    if order_plan is None and ui is not None and getattr(ui, "cover_on", lambda: False)():
+        from . import planview
+        ccol, ca = planview.cover(game, S[0], S[1])
+        ca = np.where(exp, ca, 0.0)                    # (only of ground he has seen)
+        deco.rgba["bg"][ox:ox + w, oy:oy + h, :3] = ccol.astype(np.uint8)
+        deco.rgba["bg"][ox:ox + w, oy:oy + h, 3] = np.clip(ca * 235, 0, 255).astype(np.uint8)
+
     # ---------------------------------------------------------------- decals
     blood = m.blood[S]
     scorch = m.scorch[S]

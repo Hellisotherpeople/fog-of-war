@@ -155,7 +155,8 @@ yards, the minutes and the exposed stretch are in the line at the top. A flank i
 leader settles it: which hand to go round by (the better one, or `s` for the other), the party that
 goes and its position, the gun and its number two who stay and fire. What is shown is what the men
 then do: the order carries that hand and that party with it. The plan stays pencilled faintly on the
-ground while it is carried out. The danger wash can be left on at any time (`X`, Read the danger), as the
+ground while it is carried out. The danger wash can be left on at any time (`X`, Read the danger), as can the
+cover (`X`, Read the cover: green where the ground would stop a bullet, pale where it only hides you) and the
 going can (`X`, Read the ground); and on the war map (`m`, nearest scale) your company's plan is drawn as
 the staff draw it: the main effort and the supporting attack as arrows, the guns' line of fire in orange.
 

@@ -279,9 +279,12 @@ def menu(ps):
         opts.append(('Clear my service visit orders', 'clear', None, True))
     opts.append(('Read the ground: toggle passability overlay', 'going', None, True))
     opts.append(('Read the danger: toggle the wash over ground the enemy covers, as far as he is known', 'danger', None, True))
+    opts.append(('Read the cover: toggle the wash over ground that would stop a bullet, or only hide a man', 'cover', None, True))
     def choose(kind):
         if kind == 'danger':
             return ps.cmd_danger()
+        if kind == 'cover':
+            return ps.cmd_cover()
         if kind == 'going':
             return ps.cmd_going()
         if kind == 'clear':
