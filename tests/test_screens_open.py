@@ -48,3 +48,22 @@ def test_every_entry_on_the_title_menu_that_opens_a_screen_opens_it():
         menu.choose(value)
         assert app.states[-1] is not menu
         app.states[-1].render(con)
+
+
+def test_the_briefing_can_be_read_over_the_map_and_gone_back_to():
+    import tcod.event as E
+    from fow.play import Key
+    from fow.ui import BriefingState, OvermapState
+    from scene import Game
+    app = FakeApp()
+    app.settings = dict(app.settings)
+    g = Game("bocage44", "usa", "rifleman", seed=2, setup=dict(battlefield="standard"))
+    brief = BriefingState(app, g)
+    app.states = [brief]
+    con = console()
+    brief.render(con)
+    brief.on_key(Key(char="m"))
+    assert isinstance(app.states[-1], OvermapState)
+    app.states[-1].render(con)
+    app.states[-1].on_key(Key(sym=E.KeySym.ESCAPE))
+    assert app.states[-1] is brief

@@ -1400,7 +1400,9 @@ class BriefingState:
                 col = UI_HI if l is self.game.briefing[0] else UI_TEXT
                 lines.append((w, col))
         opts = self.game.__dict__.get("approaches") or []
-        foot = ("1-3: choose a way up   " if opts else "") + "Enter: begin   ?: how to play"
+        land = not self.game.scenario.startswith(("air:", "sea:")) and self.game.scenario != "pow"
+        foot = ("1-3: choose a way up   " if opts else "") + ("m: the map   " if land else "") + \
+            "Enter: begin   ?: how to play"
         draw_center_box(con, "Briefing", lines, width=SCREEN_W - 10, height=SCREEN_H - 10, top=7, footer=foot)
         if kit_at is not None and kit_at < SCREEN_H - 14:
             kitstrip.strip(con, 7, 9 + kit_at, SCREEN_W - 16, kit, big=True, layer="ui",
@@ -1411,6 +1413,10 @@ class BriefingState:
                 con.print(6, SCREEN_H - 4, f"Approach: the {chosen[0]}.".ljust(50), fg=UI_HI)
 
     def on_key(self, key):
+        if key.char == "m" and self.game.scenario != "pow" and not self.game.scenario.startswith(("air:", "sea:")) \
+                and self.game.sector is not None:
+            # the briefing is given over the map: the line, who stands where, the plan as it was drawn
+            return self.app.push(OvermapState(self.app, self.game))
         if key.sym in (E.KeySym.RETURN, E.KeySym.KP_ENTER, E.KeySym.SPACE, E.KeySym.ESCAPE):
             self.app.replace(PlayState(self.app, self.game))
         elif key.char in ("1", "2", "3"):
