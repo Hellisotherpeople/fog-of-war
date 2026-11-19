@@ -77,6 +77,19 @@ def heat(game, side, xs, ys):
     return col, a
 
 
+def cover(game, xs, ys):
+    """What the ground gives a man, over the map window [xs, ys]: (colour array, strength 0..1).  Green where it
+    stops a bullet; pale where it only hides him."""
+    m = game.map
+    hard = np.maximum(m.cover[xs, ys], m.pos_cover[xs, ys]).astype(np.float32) / 100.0
+    hide = m.conceal[xs, ys].astype(np.float32) / 100.0
+    col = np.zeros(hard.shape + (3,), np.float32)
+    col[...] = (200, 215, 190)
+    col[hard >= 0.25] = (90, 200, 110)
+    a = np.where(hard >= 0.25, 0.14 + 0.34 * np.clip(hard, 0.0, 1.0), np.where(hide >= 0.3, 0.16 * hide, 0.0))
+    return col, a.astype(np.float32)
+
+
 def cells(con, cam, plan, clk=0.0):
     """The same marks a character at a time (no pictures)."""
     for x, y, sign, col, _a in marks(plan, clk):
