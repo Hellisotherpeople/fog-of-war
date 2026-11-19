@@ -423,7 +423,7 @@ def _posts(game):
             sq.order = Order("hold", target=pt, radius=2)
             sq.arrived = True
             for _ in range(n):
-                a = make_soldier(game, nat, role)
+                a = make_soldier(game, nat, role, post=name)
                 a.squad = sq
                 sq.members.append(a)
                 place(game, a, pt[0], pt[1], 2)

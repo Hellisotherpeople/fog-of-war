@@ -20,7 +20,7 @@ _LUCK: dict = {}
 _UNDERSTOOD: dict = {}
 LANGUAGE_ROLES = {"agent": 4.5, "intel": 4.0, "partisan": 2.0, "officer": 1.0, "squad_leader": 0.5}
 LANGUAGE_UNITS = {"soe": 3.0, "oss": 3.0, "jedburgh": 4.0, "lrdg": 2.5, "razvedka": 3.0,
-                  "brandenburg": 4.0, "chindits": 1.5, "raiders": 1.0, "cichociemni": 3.0}
+                  "brandenburger": 4.0, "chindit": 1.5, "raiders": 1.0, "cichociemni": 3.0}
 
 _CACHE: dict = {}
 _TEMPLATES: dict = {}
@@ -176,6 +176,9 @@ def english(nation, text):
     if key in _CACHE:
         return _CACHE[key]
     out = _tables(lg).get(text)
+    if out is None:
+        from .women import plain
+        out = _tables(lg).get(plain(lg, text))     # (said by a woman: Ranena! means what Ranen! means)
     if out is None:
         for pat, dst in _templates(lg):
             m = pat.match(text)

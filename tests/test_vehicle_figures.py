@@ -8,10 +8,10 @@ import math
 import pickle
 from functools import lru_cache
 
-from test_smoke import Game  # isolated saves and headless SDL before importing renderers
-from test_squadcare import scene
 import numpy as np
 import tcod
+
+from scene import field, put
 
 from fow import actions, vdamage
 from fow.data.vehicles import VEHICLES
@@ -28,8 +28,9 @@ def bank():
     return SpriteBank()
 
 
-def vehicle(vid="m3_ht", facing=0):
-    return Vehicle(vid, "allies", "usa", 20, 20, facing)
+def vehicle(vid="m3_ht", facing=0, x=20, y=20):
+    """One of ours, on no map yet: who shows in her is a matter of the vehicle alone."""
+    return Vehicle(vid, "allies", "usa", x, y, facing)
 
 
 def passenger(v):
@@ -40,10 +41,9 @@ def passenger(v):
 
 
 def battlefield(vid="m3_ht"):
-    g, _, _, _ = scene()
-    g.actors, g.squads = [g.player], []
-    g.soldier_at = {g.player.pos: g.player}
-    g.effects, g.front_marks = [], []
+    """A bare field in full view with that vehicle on it, you well clear of her, and the camera on its corner."""
+    g = field(48, 48, at=(14, 12))
+    g.front_marks = []
     g.add_vehicle(v := vehicle(vid))
     cam = Camera()
     cam.configure(40, 36)
@@ -65,16 +65,14 @@ def test_open_transports_show_actual_passengers_and_ignore_stale_references():
 def test_boarding_and_dismounting_change_the_render_without_duplicate_soldiers():
     g, v, cam = battlefield()
     p = g.player
-    g.remove_from_map(p)
-    p.x, p.y = 20, 19
-    g.place_on_map(p)
-    assert actions.enter_vehicle(g, p, v) == 150
+    put(g, p, 20, 19)
+    assert actions.enter_vehicle(g, p, v)
     assert len(occupants(v)) == v.crew + 1
     assert p.pos not in g.soldier_at
     layers = draw_sprite_layers(bank(), g, cam)
     assert not np.any(layers[4].ch)  # the mounted player isn't also drawn as an infantryman
     assert np.any(layers[6].ch)
-    assert actions.exit_vehicle(g, p) == 150
+    assert actions.exit_vehicle(g, p)
     assert len(occupants(v)) == v.crew
     assert g.soldier_at[p.pos] is p
     assert np.any(draw_sprite_layers(bank(), g, cam)[4].ch)
@@ -84,11 +82,9 @@ def test_named_crew_replace_aggregate_figures_and_use_real_kit():
     g, v, _ = battlefield("bofors_us")
     v.crew = 0
     p = g.player
-    g.remove_from_map(p)
-    p.x, p.y = 20, 19
-    g.place_on_map(p)
+    put(g, p, 20, 19)
     p.invent.slots["body"] = Item("snow_smock")
-    assert actions.enter_vehicle(g, p, v) == 200
+    assert actions.enter_vehicle(g, p, v)
     figures = occupants(v, "winter")
     assert len(figures) == v.crew == 1
     assert figures[0].appearance == appearance(v.nation, "winter", p)
@@ -97,8 +93,9 @@ def test_named_crew_replace_aggregate_figures_and_use_real_kit():
 
 
 def test_guns_show_remaining_crew_after_real_casualties():
-    for vid in ("pak40_gun", "bofors_us", "flak88", "oerlikon", "m1_155"):
-        g, v, _ = battlefield(vid)
+    g = field(64, 48)
+    for i, vid in enumerate(("pak40_gun", "bofors_us", "flak88", "oerlikon", "m1_155")):
+        g.add_vehicle(v := vehicle(vid, x=8 + 10 * i, y=24))
         count = v.crew
         assert len(occupants(v)) == count
         vdamage.crew_hit(g, v, "gunner", None, "shell fragment", False)
@@ -259,16 +256,5 @@ def test_idle_turrets_search_and_turn_toward_threats_at_traverse_speed():
 
 
 if __name__ == "__main__":
-    import traceback
-    tests = [(name, fn) for name, fn in list(globals().items()) if name.startswith("test_") and callable(fn)]
-    failures = 0
-    for name, fn in tests:
-        try:
-            fn()
-            print("ok   ", name, flush=True)
-        except Exception:
-            failures += 1
-            print("FAIL ", name, flush=True)
-            traceback.print_exc()
-    print(f"{len(tests) - failures}/{len(tests)} tests passed")
-    raise SystemExit(bool(failures))
+    import pytest
+    raise SystemExit(pytest.main([__file__, "-q", "-n0"]))

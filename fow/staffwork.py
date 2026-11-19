@@ -47,11 +47,11 @@ def _worst(game, men):
         b = m.body
         n = m.ai.get("needs") or {}
         for score, why in ((90 if any(not (w.bandaged or w.tourniquet) for w in b.wounds) else 0, "needs the medic"),
-                           (m.ai.get("sleep_debt", 0), "is asleep on his feet"),
+                           (m.ai.get("sleep_debt", 0), f"is asleep on {m.his} feet"),
                            (m.fatigue, "is done in"),
                            (n.get("hunger", 0), "hasn't eaten"),
                            (n.get("thirst", 0), "has no water"),
-                           (100 - m.morale * 3, "is near the end of his rope")):
+                           (100 - m.morale * 3, f"is near the end of {m.his} rope")):
             if score >= 70 and (best is None or score > best[0]):
                 best = (score, m, why)
     return (best[1], best[2]) if best else (None, None)
@@ -491,7 +491,7 @@ def _in_quiet(game, st, p, tr, hq, second, sq) -> None:
                 av = available(game, sq, anc)
                 if downed is not None and av.get("casevac", (0,))[0]:
                     C.ask(game, second, "party", "c_request",
-                          f"{downed.last_name} can't walk. Two men to carry him back?", "carry "
+                          f"{downed.last_name} can't walk. Two men to carry {downed.him} back?", "carry "
                           f"{downed.last_name} back?", 40, 1, 300, task="casevac", auto=True)
                 elif r is not None and r["short_men"] >= 2 and av.get("ammo", (0,))[0]:
                     C.ask(game, second, "party", "c_request",
@@ -504,7 +504,7 @@ def _in_quiet(game, st, p, tr, hq, second, sq) -> None:
                       and m.morale < 40 and m is not second), None)
             if m is not None:
                 clock["newman"] = t
-                C.ask(game, second, "newman", "c_newman", "A word from you would steady him.",
+                C.ask(game, second, "newman", "c_newman", f"A word from you would steady {m.him}.",
                       f"a word with {m.last_name}?", 40, 2, 400, man=m.id, auto=True)
         # ---- the man who ran
         if t - clock.get("charge", -9999) > 300 and lull > 60:
@@ -519,7 +519,7 @@ def _in_quiet(game, st, p, tr, hq, second, sq) -> None:
                 st["told"][key] = 1
                 clock["charge"] = t
                 C.ask(game, second, "charge", "c_request", f"{m.rank_short} {m.last_name} ran today, in front "
-                      f"of the others. Do you want him charged?", f"charge {m.last_name}?", 45, 2, 300,
+                      f"of the others. Do you want {m.him} charged?", f"charge {m.last_name}?", 45, 2, 300,
                       man=m.id, auto=False)
                 break
     # ---- the superior who wants to know how you are doing
@@ -649,7 +649,7 @@ def _ans_wont(game, q, a, yes, how):
         m.suppression = max(0.0, m.suppression - 15)
         use(game, p, "leadership", 0.2)
         PP.like(game, m, 3, "you got him moving when he couldn't")
-        game.msg(f"You get a hand on {m.last_name}'s shoulder and tell him where to go. He goes.", "good")
+        game.msg(f"You get a hand on {m.last_name}'s shoulder and tell {m.him} where to go. {m.He} goes.", "good")
     elif yes is None and a is not None and C.fit(a):
         m.morale = min(100.0, m.morale + 6)
         post(game, a, f"I got {m.last_name} moving. It wanted doing.", 2, kind="fixed", opener="c_done_it")
@@ -737,10 +737,10 @@ def _ans_newman(game, q, a, yes, how):
         m.morale = min(100.0, m.morale + 8 + level(p, "leadership"))
         use(game, p, "leadership", 0.15)
         PP.like(game, m, 4, "you had a word with him when he was new")
-        game.msg(f"You sit down by {m.last_name} for a minute. He stops shaking.", "good")
+        game.msg(f"You sit down by {m.last_name} for a minute. {m.He} stops shaking.", "good")
     elif yes is None and a is not None and C.fit(a):
         m.morale = min(100.0, m.morale + 5)
-        post(game, a, f"I had a word with {m.last_name}. He'll do.", 3, kind="fixed", opener="c_done_it")
+        post(game, a, f"I had a word with {m.last_name}. {m.He}'ll do.", 3, kind="fixed", opener="c_done_it")
 
 
 def _ans_charge(game, q, a, yes, how):
@@ -756,12 +756,12 @@ def _ans_charge(game, q, a, yes, how):
             if o is not m and o is not p and o.active:
                 o.morale = min(100.0, o.morale + 2)
         game.duty.rep = min(100.0, game.duty.rep + 1)
-        game.msg(f"{m.rank_short} {m.last_name} goes on a charge. The others watch him go, and say nothing.",
+        game.msg(f"{m.rank_short} {m.last_name} goes on a charge. The others watch {m.him} go, and say nothing.",
                  "info")
     elif yes is False:
         m.morale = min(100.0, m.morale + 6)
         PP.like(game, m, 5, "you gave him another chance")
-        game.msg(f"No charge. The sergeant will speak to {m.last_name}; he gets another chance.", "info")
+        game.msg(f"No charge. The sergeant will speak to {m.last_name}; {m.he} gets another chance.", "info")
 
 
 def _ans_check(game, q, a, yes, how):

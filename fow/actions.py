@@ -183,9 +183,12 @@ def move(game, a, dx: int, dy: int, allow_swap=True):
     cost = int(cost * mult * slope(game.map, a.x, a.y, a.x + dx, a.y + dy))     # the slope: up is slow
     if dx != 0 and dy != 0:
         cost = int(cost * 1.1)
-    # carrying a wounded comrade
+    # carrying a wounded comrade (slower for a slight bearer under a heavy man: physique.haul)
+    haul = 1.0
     if a.carrying is not None:
-        cost = int(cost * 1.8)
+        from .physique import haul as _haul
+        haul = _haul(a, a.carrying)
+        cost = int(cost * 1.8 * haul)
     old = (a.x, a.y)
     game.pop_actor_at(a, old[0], old[1], z)
     a.x, a.y = nx, ny
@@ -233,7 +236,7 @@ def move(game, a, dx: int, dy: int, allow_swap=True):
     load = 1.0 + max(0.0, a.weight_now(game.turn) - 18.0) / 22.0
     drain = (0.22, 0.45, 0.9)[a.stance] * (T.COST[tid] / 100.0) * load * PACE_DRAIN[pace]
     if a.carrying is not None:
-        drain *= 2.0
+        drain *= 2.0 * haul
     if water >= 2:
         drain += 1.5
     if getattr(a.body, "temp", 37.0) > 38.5:

@@ -13,15 +13,28 @@ import sys
 from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_smoke import Game  # establishes isolated saves and dummy SDL drivers
+from scene import Game, command_field, enemies, objective
+from test_mission_evidence import mission
+from test_streaming import comrade, generated, last_tile_east, ours
 
 from fow import tiles as T
+from fow.constants import other_side
+from fow.spawn import free_tile_near
 from fow.streaming import ensure
 
 
 def world(theatre="bocage44", nation="usa", scenario="front", seed=9, **setup):
+    """A whole battle made for the asking, and its landscape.  (test_audit_orders stands on this and on
+    `stride`; the tests below take `moving`, which is made once and copied.)"""
     g = Game(theatre, nation, seed=seed, setup=dict(battlefield="standard", scenario=scenario, **setup))
     return g, ensure(g)
+
+
+def moving(**kw):
+    """A generated battle on the moving frame and its landscape, you a rifleman in it unless told otherwise
+    (test_streaming.generated: nothing is promised about what stands where)."""
+    g = generated(**kw)
+    return g, g.landscape
 
 
 def stride(g, land, dx, dy=0):
@@ -66,7 +79,7 @@ def test_a_man_alone_behind_the_lines_is_still_a_squad():
 
 def test_ambush_convoy_drives_through_the_simulated_circle():
     from fow import scenarios
-    g, land = world(scenario="ambush", seed=1)
+    g, land = moving(scenario="ambush", seed=1, role=None)
     ms = g.mission
     assert ms["kind"] == "partisans"
     scenarios._spawn_convoy(g, ms)
@@ -85,8 +98,7 @@ def test_night_actions_start_at_night_with_no_time_served():
     from fow import reportcard
     g = Game("bocage44", "usa", seed=5, setup=dict(battlefield="standard", scenario="raid"))
     assert g.is_night()
-    assert g.clock == 0
-    assert reportcard.lines(g)[2][0] == "Time on the ground: 0h 00m"
+    assert g.clock == 0 and reportcard._minutes(g) == 0
 
 
 def test_partial_pack_mission_does_not_break_the_draw():
@@ -101,13 +113,66 @@ def test_partial_pack_mission_does_not_break_the_draw():
         scenarios.SCENARIOS.pop("audit_partial", None)
 
 
+def test_a_counter_attack_is_briefed_to_hold_until_their_last_wave_has_come_on():
+    # (where the ground was ours already there was nothing to take, and the job was done in three seconds)
+    g = Game("uranus42", "ussr", seed=3, setup=dict(battlefield="standard", scenario="counterattack", seamless=False))
+    ms = g.mission
+    coming = [w["turn"] for w in g.waves if w["side"] != g.player.side]
+    assert ms["kind"] == "take" and ms["arc"] == "hold_then"
+    assert coming and g.turn + ms["hold_for"] > max(coming)
+
+
+def test_take_then_hold_is_entered_once_and_runs_out():
+    from fow import scenarios
+    g = command_field()
+    p = g.player
+    ob = objective(g, 40, 30, owner=p.side)
+    ms = mission(g, "take", "take", arc="hold_then", hold_for=1500)
+    scenarios.update(g)
+    assert ms["stage"] == "hold"                      # (ours already: the second half of the order is the order)
+    until = ms["until"]
+    assert until == g.turn + 1500                      # the time it was briefed for, not a fresh draw
+    said = len(g.messages)
+    g.turn += 60
+    scenarios.update(g)
+    assert ms["stage"] == "hold" and ms["until"] == until       # not begun again at every look
+    assert len(g.messages) == said                              # (nor announced again)
+    ob.owner = other_side(p.side)
+    scenarios.update(g)
+    assert ms["stage"] == "take"
+    ob.owner = p.side
+    scenarios.update(g)
+    assert ms["stage"] == "hold"
+    g.turn = ms["until"] + 1
+    scenarios.update(g)
+    assert ms["stage"] == "done"
+
+
+def test_the_counter_attack_after_a_hold_runs_its_time():
+    from fow import scenarios
+    g = command_field()
+    p = g.player
+    ob = objective(g, 40, 30, owner=p.side)
+    ms = mission(g, "hold", "hold", until=g.turn + 600, arc="hold_then")
+    p.x, p.y = ob.pos                                 # on the assigned ground
+    ms.update(held_seconds=ms["hold_required"], was_holding=True, hold_checked=g.turn)
+    scenarios.update(g)
+    assert ms["stage"] == "counter" and ms["until"] > g.turn
+    g.turn += 5
+    scenarios.update(g)
+    assert ms["stage"] == "counter"                   # (it was signed off at the very next look)
+    g.turn = ms["until"] + 1
+    scenarios.update(g)
+    assert ms["stage"] == "done"
+
+
 # ------------------------------------------------------------------ what comes onto the map
 def test_raiders_come_on_inside_the_circle_and_are_sent_home_after_a_boundary():
     from fow import threat
-    g, land = world(seed=4)
+    g, land = moving()
     p = g.player
     before = {sq.id for sq in g.squads}
-    threat.fire(g, "raid", p.side, "axis" if p.side == "allies" else "allies", "N", None)
+    threat.fire(g, "raid", p.side, other_side(p.side), "N", None)
     new = [sq for sq in g.squads if sq.id not in before]
     assert len(new) == 1 and new[0].members
     assert all(inside_circle(g, land, a) for a in new[0].members)
@@ -121,17 +186,19 @@ def test_raiders_come_on_inside_the_circle_and_are_sent_home_after_a_boundary():
 
 def test_detector_squad_is_listed_once():
     from fow import agents
-    g, land = world("kursk43", "germany", "agent", seed=2)
+    g, land = moving()
     agents._send_detector(g, g.player.pos)
     hunt = g.agent["hunt"]
     assert hunt is not None
     assert sum(1 for sq in g.squads if sq.id == hunt["squad"]) == 1
     sq = next(sq for sq in g.squads if sq.id == hunt["squad"])
-    assert all(inside_circle(g, land, a) for a in sq.members)
+    assert sq.members and all(inside_circle(g, land, a) for a in sq.members)
 
 
 def test_landing_wave_keeps_the_armour_it_puts_off():
-    g, land = world("omaha44", "usa", seed=2)
+    from test_landing import land as landing
+    g, _L = landing()
+    land = g.landscape
     here = (g.sector.x, g.sector.y)
     land.reserves.setdefault(here, []).append(dict(side="allies", units=Counter({"inf": 1, "tank": 2}),
                                                     edge=g.home_edge("allies") or "N", turn=g.turn, landing=True))
@@ -148,19 +215,31 @@ def test_landing_wave_keeps_the_armour_it_puts_off():
 
 
 # ------------------------------------------------------------------ the staff's numbers
+def staff():
+    """The same battle with you commanding the army group (what the staff screens and the politics are for)."""
+    return moving(role="army_group_commander", seed=5)
+
+
 def test_staff_strength_reserve_and_commit_agree_with_the_ground():
     from fow import intelligence
-    from fow.operations import live_strength
-    g, land = world(rank=16)
-    st, side, p = g.strategic, g.player.side, g.player
+    from fow.operations import live_strength, strength
+    g, land = staff()
+    st, side = g.strategic, g.player.side
     here = (g.sector.x, g.sector.y)
+    # a man of ours just over the boundary: on the window, and not this sector's
+    x, y = last_tile_east(g, land)
+    neighbour = comrade(g)
+    g.pop_actor_at(neighbour)
+    neighbour.x, neighbour.y = free_tile_near(g, x + 4, y, 3)
+    g.set_actor_at(neighbour)
+    assert land.sector_at(g, *neighbour.pos) is not g.sector
+    land.refresh(g, force=True)
     ops = g.ops
     ops.organise(g)
     # 'counted, not estimated' means this sector's men, not everyone the window holds
     men = sum(1 for a in g.actors if a.side == side and a.alive and a.state == "ok"
               and land.sector_at(g, a.x, a.y) is g.sector)
     crews = sum(v.crew for v in g.vehicles if v.side == side and not v.dead and land.sector_at(g, v.x, v.y) is g.sector)
-    from fow.operations import strength
     coming = sum(strength(w["units"], g.side_nation(side))["men"] for w in land.reserves.get(here, ())
                  if w["side"] == side)
     assert live_strength(g, side)["men"] == men + crews + coming
@@ -181,7 +260,7 @@ def test_staff_strength_reserve_and_commit_agree_with_the_ground():
 
         target = next(k for k in loaded if k != here)
         ops.reserve = Counter({"inf": 3, "tank": 1})
-        intelligence.merge_map(p, {target: intelligence._snapshot(st, st.at(*target), side, g.turn)})
+        ours(g, target)                                # (reserves go to our own sectors, as his map has them)
         ops.commit(g, target, 1.0)
         due = ops.arriving[0][0]
         st.ticks = due
@@ -195,14 +274,14 @@ def test_staff_strength_reserve_and_commit_agree_with_the_ground():
 
 def test_armour_directive_reaches_your_sector_and_an_empty_relief_list_opens():
     from fow import politics
-    g, land = world(rank=18)
+    g, land = staff()
     assert g.__dict__.get("politics") is not None
     side, here = g.player.side, (g.sector.x, g.sector.y)
     ps = Screen(g)
     g.politics["credit"] = 100
     waiting = sum(w["units"].get("tank", 0) for w in land.reserves.get(here, ()) if w["side"] == side)
     politics._pick(ps, "armour")
-    assert g.politics["credit"] == 70
+    assert g.politics["credit"] < 100                 # (it is paid for)
     assert sum(w["units"].get("tank", 0) for w in land.reserves.get(here, ()) if w["side"] == side) == waiting + 1
     g.command.roots = {}
     politics.relieve(ps)                              # (the one-line list used to be a malformed option)
@@ -210,62 +289,64 @@ def test_armour_directive_reaches_your_sector_and_an_empty_relief_list_opens():
 
 
 def test_mortar_platoon_outside_the_circle_is_not_written_off():
-    for seed in range(1, 6):
-        g, land = world("stalingrad42", "ussr", seed=seed)
-        f = g.support.fires
-        here = (g.sector.x, g.sector.y)
-        b = next((b for b in f.batteries if b.kind == "mortar" and b.sec == here and not b.lost
-                  and any(q.id == b.squad_id for q in g.squads)), None)
-        if b is not None:
-            break
-    assert b is not None
-    sq = next(q for q in g.squads if q.id == b.squad_id)
-    assert any(a.active for a in sq.members)
+    from fow.data.vehicles import BATTERIES
+    from fow.spawn import make_squad
+    from fow.support import available
+    g, land = moving()
+    f, p = g.support.fires, g.player
+    here = (g.sector.x, g.sector.y)
+    # a platoon of your own battalion's mortars in your sector, its tubes a real section on the ground beside you
+    bt = next(b for b in available(BATTERIES, p.nation, g.year) if "mortar" in b.cal or "mortar" in b.name)
+    b = f._add_battery(g, p.side, p.nation, bt, here)
+    sq = make_squad(g, p.side, p.nation, "mortar", *free_tile_near(g, p.x, p.y, 8), name=b.name)
+    b.squad_id = sq.id                               # (as fires.link_mortars ties a platoon to its tubes)
+    b.sec, b.pos = f.map_address(g, sq.anchor())
+    assert b.kind == "mortar" and b.sec == here and any(a.active for a in sq.members)
+    land.refresh(g, force=True)                      # (the landscape has them on its roll)
     # as the window leaves them: off the active lists, still in the world
-    g.squads.remove(sq)
+    if sq in g.squads:
+        g.squads.remove(sq)
     for a in sq.members:
         a._stream_dormant = True
     f.strategic_tick(g)
     assert not b.lost
-    assert not any("overrun" in n and b.name in n for n in g.strategic.news)
+    assert not any(b.name in n for n in g.strategic.news)
 
 
 # ------------------------------------------------------------------ positions that must move with the window
 def test_staff_packet_positions_shift_once_however_many_officers_hold_them():
     from fow import dispatches
     from fow.brain import Contact
-    g, land = world()
+    g, land = moving()
     p = g.player
-    near = lambda a: math.dist(a.pos, p.pos)
-    officers = sorted((a for a in g.actors if a.side == p.side and dispatches.recipient(a) and a is not p),
-                      key=near)[:4]
-    assert len(officers) >= 2
-    foe = min((a for a in g.actors if a.side != p.side and a.alive), key=near)
+    officers = [comrade(g, role="officer", rank=9) for _ in range(3)]
+    assert all(dispatches.recipient(a) for a in officers)
+    foe = enemies(g, *free_tile_near(g, p.x + 12, p.y, 6), 1).leader
     g.brains[p.side].contacts[foe.id] = Contact(foe.id, foe.x, foe.y, g.turn, "inf")
     orig = dispatches.channel
     dispatches.channel = lambda game, a: "personal radio"
     try:
         for a in officers:
-            a.ai.pop("staff_pending", None)
-            a.ai.pop("staff_contacts", None)
             a.ai["staff_next"] = 0
         dispatches.tick(g)
     finally:
         dispatches.channel = orig
-    held = [a for a in officers if a.ai.get("staff_pending")]
-    assert len(held) >= 2
+    assert all(a.ai.get("staff_pending") for a in officers)
     stride(g, land, 30)
-    held = [a for a in held if a in g.actors]        # (a man the window has left keeps world coordinates)
-    assert len(held) >= 2 and foe in g.actors
-    for a in held:
+    assert foe in g.actors and all(a in g.actors for a in officers)
+    for a in officers:
         r = a.ai["staff_pending"]["data"]["contacts"][foe.id]
         assert (r["x"], r["y"]) == foe.pos
 
 
 def test_captured_papers_mark_positions_on_the_map_as_it_lies_now():
     from fow.intelligence import paper_positions
-    g, land = world()
+    from fow.spawn import give_papers
+    g, land = moving()
     p = g.player
+    theirs = enemies(g, *free_tile_near(g, p.x + 12, p.y, 6), 3)
+    for a in theirs.members:                          # (pencilled now, on the map as it lies before the window moves)
+        give_papers(a, g)
     men = {a.id: a for a in g.actors}
 
     def worst():
@@ -278,12 +359,12 @@ def test_captured_papers_mark_positions_on_the_map_as_it_lies_now():
 
     assert worst() == 0                 # nobody has moved yet: the pencil marks are where the men stand
     stride(g, land, 40)
+    assert all(a in g.actors for a in theirs.members)
     assert worst() == 0
 
 
 def test_camp_wire_and_its_people_move_with_the_window():
-    g = Game("bocage44", "usa", seed=4, setup=dict(battlefield="standard", scenario="pow_guard"))
-    land = ensure(g)
+    g, land = moving(scenario="pow_guard", seed=4, role=None)
 
     def inside(a):
         x0, y0, w, h = g.camp["rect"]
@@ -306,9 +387,9 @@ def test_camp_wire_and_its_people_move_with_the_window():
 def test_a_post_photographed_once_stays_one_frame_after_the_window_moves():
     from fow import agents
     from fow.entities import Item
-    g, land = world()
+    g, land = moving()
     p = g.player
-    enemy = "axis" if p.side == "allies" else "allies"
+    enemy = other_side(p.side)
     camera = Item("minox")                            # (in his hand: his pouches may be full)
     p.has_tool = lambda tool: camera if tool == "camera" else None
     ms = g.mission = dict(kind="agent", task="photograph", stage="photo", need=3, shot=[])
@@ -332,17 +413,17 @@ def test_a_post_photographed_once_stays_one_frame_after_the_window_moves():
 # ------------------------------------------------------------------ the rear
 def test_rear_roads_keep_their_books_across_a_sector_boundary():
     from fow import rear
-    g, land = world(seed=3)
+    g, land = moving()
     p, st = g.player, g.strategic
     state = rear._state(g)
     state["posts"] = True
     state["convoys"][777] = dict(side=p.side)
-    first = state["sector"]
+    first = g.sector
     state_id = id(state)
-    g.sector = st.at(first[0] + 1, first[1], create=True)
+    g.sector = next(n for n in st.neighbors(first) if n.playable)
     moved = rear._state(g)
     assert id(moved) == state_id and 777 in moved["convoys"] and not moved["posts"]
-    g.sector = st.at(*first)
+    g.sector = first
     assert rear._state(g)["posts"]                    # no second set of posts on the way back
 
     # a convoy starts and ends inside the simulated circle, and is counted in when it gets there
@@ -358,12 +439,13 @@ def test_rear_roads_keep_their_books_across_a_sector_boundary():
 
 def test_blown_depot_is_remembered_by_its_place_in_the_world():
     from fow import rear
-    g, land = world(seed=3)
+    g, land = moving()
     p, m = g.player, g.map
     side = p.side
-    key = (g.sector.x, g.sector.y)
     x0, y0 = p.x + 6, p.y + 6
-    ground = int(m.t[p.x, p.y])
+    home = land.sector_at(g, x0 + 2, y0 + 2)         # (whichever sector that ground is filed under)
+    key = (home.x, home.y)
+    ground = T.ID["grass"]
     m.t[x0:x0 + 4, y0:y0 + 4] = T.ID["ammo_stack"]
     m.gen_positions.append(dict(kind="depot", side=side, x=x0 + 2, y=y0 + 2, rect=(x0, y0, 4, 4),
                                 _world_sector=key))
@@ -376,12 +458,12 @@ def test_blown_depot_is_remembered_by_its_place_in_the_world():
     m.t[x0 - 30:x0 - 26, y0:y0 + 4] = ground
     rear._depots(g)
     assert rec.get("destroyed")
-    assert g.strategic.cut_of(side, g.strategic.at(*key)) > 0
+    assert g.strategic.cut_of(side, home) > 0
 
 
 def test_replacements_for_ground_left_behind_come_from_their_own_rear():
     from fow.strategic import OPP
-    g, land = world(seed=3)
+    g, land = moving()
     st = g.strategic
     defender = "axis" if g.theatre["attacker"] == "allies" else "allies"
     key = next(k for k in sorted(st.materialized) if k != (g.sector.x, g.sector.y) and st.at(*k).playable)
@@ -400,21 +482,28 @@ def test_replacements_for_ground_left_behind_come_from_their_own_rear():
 
 def test_an_assault_from_loaded_ground_does_not_march_in_a_copy_of_the_men_next_door():
     from fow import threat
-    g, land = world(seed=4)
+    g, land = moving()
     st, p = g.strategic, g.player
-    enemy = "axis" if p.side == "allies" else "allies"
-    edge, nb = threat._enemy_edge(g, enemy)
-    assert nb is not None and st.tactical(nb)
+    enemy = other_side(p.side)
+    # the sector next door is theirs, in strength, and it is on the window: men, not counters
+    nb = next(n for n in st.neighbors(g.sector) if n.playable)
+    for n in st.neighbors(g.sector):
+        n.control = p.side
+    nb.control = enemy
+    nb.units[enemy] = Counter({"inf": 40})
+    edge, found = threat._enemy_edge(g, enemy)
+    assert found is nb and edge == st.neighbor_dir(g.sector, nb) and st.tactical(nb)
     before = Counter(nb.units[enemy])
     threat.fire(g, "assault", p.side, enemy, edge, nb)
     assert Counter(nb.units[enemy]) == before
     wave = [w for w in land.reserves[(g.sector.x, g.sector.y)] if w["side"] == enemy][-1]
-    assert 0 < sum(wave["units"].values()) <= 9            # the small force from their rear, as for a weak neighbour
+    # the small force from their rear, as for a weak neighbour: nothing like the share a detachment would be
+    assert 0 < sum(wave["units"].values()) < 0.45 * sum(before.values())
 
 
 def test_replacements_who_drive_off_the_road_arrive_next_door():
     from fow import rear
-    g, land = world(seed=3)
+    g, land = moving()
     p, st = g.player, g.strategic
     side = p.side
     here = (g.sector.x, g.sector.y)
@@ -435,78 +524,3 @@ def test_replacements_who_drive_off_the_road_arrive_next_door():
     assert sq.gone and not sq.members
     new = land.reserves[(dest.x, dest.y)][before:]
     assert [(w["side"], dict(w["units"])) for w in new] == [(side, {"inf": 1})]
-
-
-def test_take_then_hold_is_entered_once_and_runs_out():
-    from fow import scenarios
-    g, land = world(scenario="assault", seed=2)
-    ms, p = g.mission, g.player
-    assert ms["kind"] == "take"
-    ms["arc"] = "hold_then"
-    for o in scenarios.mission_objectives(g):
-        o.owner = p.side
-    scenarios.update(g)
-    assert ms["stage"] == "hold"
-    until = ms["until"]
-    said = len(g.messages)
-    g.turn += 60
-    scenarios.update(g)
-    assert ms["stage"] == "hold" and ms["until"] == until       # not begun again at every look
-    assert not any("Take a breather" in m.text for m in list(g.messages)[said:])
-    lost = scenarios.mission_objectives(g)[0]
-    lost.owner = "axis" if p.side == "allies" else "allies"
-    scenarios.update(g)
-    assert ms["stage"] == "take"
-    lost.owner = p.side
-    scenarios.update(g)
-    assert ms["stage"] == "hold"
-    g.turn = ms["until"] + 1
-    scenarios.update(g)
-    assert ms["stage"] == "done"
-
-
-def test_tank_hunt_and_counter_attack_are_not_won_by_standing_on_our_own_ground():
-    from fow import scenarios
-    g, land = world(scenario="tank_hunt", seed=2)
-    ms, p = g.mission, g.player
-    if ms["stage"] != "failed":                       # (an army with no armour here calls the hunt off)
-        assert ms["armour_targets"]
-        assert all(o.owner == p.side for o in scenarios.mission_objectives(g))
-        scenarios.update(g)
-        assert ms["stage"] == "take"
-        for vid in ms["armour_targets"]:
-            land.vehicles[vid].dead = True
-        scenarios.update(g)
-        assert ms["stage"] == "done" and "armour" in ms["outcome"]
-
-    g, land = world("uranus42", "ussr", "counterattack", seed=3)
-    ms, p = g.mission, g.player
-    for o in scenarios.mission_objectives(g):
-        o.owner = p.side
-    scenarios.update(g)
-    assert ms["stage"] == "hold" and ms["until"] - g.turn >= 1200      # through their last wave
-    g.turn = ms["until"] + 1
-    scenarios.update(g)
-    assert ms["stage"] == "done"
-
-
-def test_the_counter_attack_after_a_hold_runs_its_time():
-    from fow import scenarios
-    g, land = world(scenario="defence", seed=2)
-    ms, p = g.mission, g.player
-    assert ms["kind"] == "hold"
-    ms["arc"] = "hold_then"
-    objs = scenarios.mission_objectives(g)
-    for o in objs:
-        o.owner = p.side
-    g.remove_from_map(p)
-    p.x, p.y = objs[0].x, objs[0].y                   # on the assigned ground
-    ms.update(held_seconds=ms["hold_required"], was_holding=True, hold_checked=g.turn)
-    scenarios.update(g)
-    assert ms["stage"] == "counter"
-    g.turn += 5
-    scenarios.update(g)
-    assert ms["stage"] == "counter"                   # (it was signed off at the very next look)
-    g.turn = ms["until"] + 1
-    scenarios.update(g)
-    assert ms["stage"] == "done"

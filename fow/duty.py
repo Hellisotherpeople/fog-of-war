@@ -154,6 +154,8 @@ class Duty:
 
     def watching(self, game, sup) -> bool:
         p = game.player
+        if getattr(sup, "_stream_dormant", False) or not game.map.in_bounds(sup.x, sup.y):
+            return False                             # (he is off this ground altogether: he sees nothing of you)
         d = max(abs(sup.x - p.x), abs(sup.y - p.y))
         if d <= game.command.voice_range(game):
             return True
@@ -214,14 +216,20 @@ class Duty:
                        _priority_checked=game.turn,
                        issued=game.turn, deadline=game.turn + allowance,
                        nagged=False, **data))
-        self._say(game, sup, TASK_PHRASE[kind], TASK_TEXT[kind])
+        self._say(game, sup, TASK_PHRASE[kind], self.told(game, ts[-1]))
         game.update_orders(force=True)
+
+    def told(self, game, t) -> str:
+        """The order as it was given: 'See to him!' - or her, when it is a woman who is down."""
+        from .women import about
+        tgt = t.get("target")
+        return about(self._actor(game, tgt) if isinstance(tgt, int) else None, TASK_TEXT[t["kind"]])
 
     def task_text(self, game):
         t = self.task
         if t is None:
             return None
-        return f"{t['by_name']}: '{TASK_TEXT[t['kind']]}'"
+        return f"{t['by_name']}: '{self.told(game, t)}'"
 
     def task_point(self, game, t=None):
         t = t or self.task
@@ -795,8 +803,9 @@ class Duty:
         game.command.merit += 1
         from .constants import cap as _cap
         prisoner.ai.setdefault("pw_order", "follow")
-        game.msg(f"{_cap(game.name_of(prisoner))} is your prisoner. Search him, and bring him back to our lines. "
-                 f"(he'll follow you; right-click him for more)", "good")
+        game.msg(f"{_cap(game.name_of(prisoner))} is your prisoner. Search {prisoner.him}, and bring "
+                 f"{prisoner.him} back to our lines. ({prisoner.he}'ll follow you; right-click {prisoner.him} for "
+                 f"more)", "good")
         sup = self.watcher(game)
         if sup is not None and len(self._tasks()) < MAX_TASKS and game.rng.random() < 0.5:
             self.give(game, "escort", sup, need=self.good["delivered"] + 1)
@@ -810,7 +819,7 @@ class Duty:
         h = game.__dict__.get("hierarchy")
         if h is not None and getattr(prisoner, "unit", None) and game.rng.random() < 0.7:
             if h.learn_enemy(game, unit_text=prisoner.unit):
-                game.msg(f"Interrogated, he names his division and its commanders ({prisoner.unit.split(',')[-1].strip()}).",
+                game.msg(f"Interrogated, {prisoner.he} names {prisoner.his} division and its commanders ({prisoner.unit.split(',')[-1].strip()}).",
                          "radio")
 
     # ------------------------------------------------------------ helpers for the checks

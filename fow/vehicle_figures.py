@@ -24,9 +24,10 @@ class Occupant(NamedTuple):
 def appearance(nation, climate, actor=None, tanker=False):
     from .sprites import UNIFORM
     from .figures import HELMET_STYLE
+    from .looks import figure, typical
     helmet = "cap" if tanker else UNIFORM.get(nation, UNIFORM["usa"])[2]
     coat = "none"
-    skin = 0
+    skin = typical(nation)
     if actor is not None:
         nation = actor.nation
         head = actor.invent.slots.get("head")
@@ -34,7 +35,8 @@ def appearance(nation, climate, actor=None, tanker=False):
         body = actor.invent.slots.get("body")
         coat = "smock" if body and body.tid == "snow_smock" else "none"
         tanker = actor.role == "tank_crew"
-        skin = actor.id % 4
+        skin = figure(actor, helmet == "bare") % 200
+        skin = skin % 8 + skin // 40 * 40    # (his skin and, bareheaded, his hair: a seated man's build doesn't show)
     return nation, climate, helmet, coat, tanker, skin
 
 
@@ -151,7 +153,8 @@ def occupants(v, climate="summer", turn=0):
 def paint_person(spec):
     """Helmet, face, shoulders, hands and the task in front of him, at tile master scale."""
     from .sprites import Canvas, M, UNIFORM, _helmet, mix
-    from .figures import CREW, DESERT, TROPICAL, SKINS, SKIN_DEFAULT
+    from .figures import CREW, DESERT, TROPICAL
+    from .looks import figure_parts
     from PIL import Image
     nation, climate, helmet, coat, tanker, skin_index = spec.appearance
     uniform, helm, _, web = UNIFORM.get(nation, UNIFORM["usa"])
@@ -163,7 +166,7 @@ def paint_person(spec):
         uniform = CREW.get(nation, uniform)
     if coat == "smock":
         uniform = mix(uniform, (230, 233, 235), .8)
-    skin = SKINS.get(nation, SKIN_DEFAULT)[skin_index % len(SKINS.get(nation, SKIN_DEFAULT))]
+    skin, _size, hair, _long = figure_parts(skin_index)
     edge = (25, 24, 22, 255)
     c = Canvas()
     pose = spec.pose
@@ -190,7 +193,7 @@ def paint_person(spec):
     hx, hy = (28, 38) if pose == "slumped" else (35, 32)
     c.ellipse((hx + 2, hy - 8, hx + 13, hy + 8), fill=skin + (255,), outline=edge)
     if helmet == "bare":
-        c.ellipse((hx - 10, hy - 9, hx + 7, hy + 9), fill=(77, 59, 43, 255), outline=edge, width=2)
+        c.ellipse((hx - 10, hy - 9, hx + 7, hy + 9), fill=(hair or (77, 59, 43)) + (255,), outline=edge, width=2)
     else:
         _helmet(c, "cap" if helmet in ("tanker", "peaked") else helmet, helm, hx, hy, 11)
     img = c.img.resize((round(M * spec.scale), round(M * spec.scale)), Image.Resampling.LANCZOS)

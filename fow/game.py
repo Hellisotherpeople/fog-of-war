@@ -36,7 +36,12 @@ from .support import Support
 
 # saves, the memorial and the error log (FOW_HOME moves them: the tests and tools use a scratch folder)
 SAVE_DIR = os.environ.get("FOW_HOME") or os.path.join(os.path.expanduser("~"), ".fogofwar")
-SAVE_VERSION = 5          # bump when a load migration is needed; old saves are brought forward, never rejected
+SAVE_VERSION = 6          # bump when a load migration is needed; saves since WORLD_SAVE are brought forward
+WORLD_SAVE = 6            # the first version on the country as it is now: one ground, no squares (terrain.py)
+
+
+class RetiredSave(Exception):
+    """A campaign from before the country was redrawn: its ground cannot be carried over."""
 _NATIVE = {}
 
 
@@ -65,6 +70,10 @@ def is_native(nation, line):
     import re
     s = native_lines(nation)
     if line in s:
+        return True
+    from .data.phrases import lang
+    from .women import plain
+    if plain(lang(nation), line) in s:             # (a woman's form of one of them)
         return True
     for t in s:
         if "{rank}" in t and re.fullmatch(re.escape(t).replace(re.escape("{rank}"), ".+"), line):
@@ -461,6 +470,7 @@ class Game:
             nm = su["name"].strip()
             if nm:
                 p.name = nm                       # (last name and full name follow from it)
+                p.keep_name = True                # (and nothing else does: who is a woman is chosen, not read off it)
         if su.get("rank") is not None:
             from .data.rank_profiles import available, assign
             selection = next((r for r in available(p.nation, p.__dict__.get("service", "army"), self.year)
@@ -471,6 +481,11 @@ class Game:
                 p.rank = max(0, min(18, int(su["rank"])))
         if su.get("traits") is not None:
             p.traits = set(su["traits"])
+        from . import physique, women
+        no = women.refused(self, p)
+        if no:
+            notes.append(no)
+        physique.settle(p)                        # (the body of who he has turned out to be: a strong back, a woman's frame)
         wid = su.get("weapon")
         if wid and wid in ITEMS:
             w = Item(wid)
@@ -981,39 +996,67 @@ class Game:
         for w in self.waves:
             w["turn"] = max(self.turn, w["turn"])
 
-    def _road_edges(self, sector):
-        return list(self._road_fracs(sector)) or ["N", "S"]
+    def world(self):
+        """The country as the ground reads it (terrain.py): what the war map says of each place, made yet or not."""
+        st = self.strategic
+        w, h = self.__dict__.get("map_w", MAP_W), self.__dict__.get("map_h", MAP_H)
+        wd = self.__dict__.get("_world")
+        if wd is None or wd.tag != (id(st), w, h):
+            from . import terrain
+            th = self.theatre
+            base = dict(climate=th["climate"], east=th["sides"][ALLIES][0][0] == "ussr", theatre=self.theatre_id,
+                        special=th.get("special", set()))
+            wd = terrain.World(w, h, st.seed, lambda cx, cy: dict(base, **st.country_at(cx, cy)),
+                               settled=lambda cx, cy: (cx, cy) in st.cells)
+            wd.tag = (id(st), w, h)
+            self._world = wd
+        return wd
 
-    def _road_fracs(self, sector):
-        """Roads cross each border (or don't) at the same place seen from either side."""
-        out = {}
-        seed = getattr(self.strategic, "seed", 0)
-        for e, (dx, dy) in EDGE_VEC.items():
-            n = self.strategic.at(sector.x + dx, sector.y + dy)
-            if n is None or not n.playable:
-                continue
-            a, b = sorted(((sector.x, sector.y), (n.x, n.y)))
-            h = hash((seed, a, b)) & 0x7FFFFFFF
-            if h % 1000 < 600:
-                out[e] = 0.15 + ((h // 1000) % 700) / 1000.0
-        return out
+    def front(self):
+        """Where the line really runs (front.py), as the war stands this minute."""
+        st = self.strategic
+        fr = self.__dict__.get("_front")
+        tag = (id(st), st.ticks, len(st.cells), st.__dict__.get("rev", 0))
+        if fr is None or fr.tag != tag:
+            from .front import Front
+            fr = Front(self.world(), st.predict_control)
+            fr.tag = tag
+            self._front = fr
+        return fr
 
     def sector_spec(self, sector):
         """How a sector's battlefield is to be made, as things stand."""
         from .homefront import prepare
         prepare(self.strategic, sector)
+        # (the ground runs on past this piece of it: what lies next door is known before this is made)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                self.strategic.at(sector.x + dx, sector.y + dy, create=True)
         hinterland = sector.__dict__.get("homefront", {})
         att, att_edge = self._local_attacker(sector)
-        spec = dict(w=self.__dict__.get("map_w", MAP_W), h=self.__dict__.get("map_h", MAP_H),
+        cw, ch = self.__dict__.get("map_w", MAP_W), self.__dict__.get("map_h", MAP_H)
+        # whose ground this is and which way the enemy lies, from the line itself (front.py): the works are
+        # dug by whoever holds the ground, facing the front, whether or not an attack is on today
+        fr = self.front()
+        holder, enemy_edge = sector.control, att_edge
+        if holder is not None and sector.playable and sector.biome != "beach":
+            _, depth, (ux, uy) = fr.at(sector.x * cw + cw // 2, sector.y * ch + ch // 2)
+            if depth < 1.6 * max(cw, ch):
+                enemy_edge = ("E" if ux > 0 else "W") if abs(ux) > abs(uy) else ("S" if uy > 0 else "N")
+        elif att:
+            holder = other_side(att)
+        spec = dict(w=cw, h=ch,
                     biome=sector.biome if sector.biome != "beach" else "bocage", climate=self.theatre["climate"],
-                    seed=sector.seed, attacker_edge=att_edge, defender_side=other_side(att) if att else None,
-                    fort=sector.fort if att else 0, river=sector.river, sea_edge=sector.sea_edge,
+                    seed=sector.seed, attacker_edge=enemy_edge, defender_side=holder if enemy_edge else None,
+                    fort=sector.fort if enemy_edge else 0, front=fr if sector.biome != "beach" else None,
+                    river=sector.river, sea_edge=sector.sea_edge,
                     inland=sector.inland, intensity=0.4 + 0.4 * self.theatre.get("intensity", 1),
                     name=sector.name, special=self.theatre.get("special", set()),
                     installations=[(k, s) for k, s, ok in sector.installations if ok],
-                    east=self.theatre["sides"][ALLIES][0][0] == "ussr", roads=self._road_edges(sector),
+                    east=self.theatre["sides"][ALLIES][0][0] == "ussr",
                     lang=getattr(sector, "lang", None), theatre=self.theatre_id,
-                    road_fracs=self._road_fracs(sector))
+                    world=self.world(), origin=(sector.x * self.__dict__.get("map_w", MAP_W),
+                                                sector.y * self.__dict__.get("map_h", MAP_H)))
         if sector.biome == "beach":
             spec["biome"] = "beach"
         if hinterland:
@@ -1024,7 +1067,7 @@ class Game:
     @staticmethod
     def _spec_key(sector, spec):
         return (sector.seed, spec["biome"], spec["attacker_edge"], spec["fort"], spec["river"],
-                tuple(spec["installations"]), tuple(spec["roads"]))
+                tuple(spec["installations"]))
 
     def neighbour_terrain(self, sx, sy):
         """The ground in the sector at (sx, sy), as seen across the edge: (t, var) arrays, or 'sea'.
@@ -1051,6 +1094,8 @@ class Game:
     def __getstate__(self):
         d = dict(self.__dict__)
         d.pop("_nb_cache", None)            # regenerated on demand
+        d.pop("_world", None)               # the ground's view of the war map: rebuilt from it
+        d.pop("_front", None)
         d.pop("_prefs", None)               # the player's settings live in settings.json, not the save
         d.pop("_play", None)                # the current interface state, not simulation
         d.pop("_speech_captions", None)     # screen-time captions are not simulation/save state
@@ -1811,8 +1856,10 @@ class Game:
             line, english = (en, True) if en else (line, False)     # (no English for it: said as it is)
         elif lang(nation) != "en" and not english and not is_native(nation, line):
             return            # the report is in the game's language, not his: the set just crackles
+        from .women import on_the_net
         info = dict(text=line, nation=nation, sid=("radio", who) if not mine else p.id,
-                    female=p.female if mine else False, role="", style="talk" if mine else "radio", own=mine,
+                    female=p.female if mine else on_the_net(self, who, text),      # (the Red Army's signallers)
+                    role="", style="talk" if mine else "radio", own=mine,
                     english=english)
         from .speech import remember
         remember(self, p.x, p.y, 62, info, p if mine else None)
@@ -1843,10 +1890,12 @@ class Game:
                 loud = _VOC_LOUD.get(voc, 50)
             if (voc or emotion in ("scream", "pain")) and not a.is_player and not self.can_see(a.x, a.y):
                 loud -= 8                                        # (a wall, a hedge, a fold in the ground: thinner)
-            from .speech import remember
+            from .speech import remember, unvoiced
             remember(self, a.x, a.y, loud, info, a)
             if line or voc:
                 self.audio("voice", a.x, a.y, loud, extra=info)
+            else:
+                unvoiced(self, info, self.turn, brief=False)     # (for the eye alone: pale, and left up to be read)
 
     def msg_near(self, x, y, text, cat="info"):
         if self.player is not None and math.hypot(x - self.player.x, y - self.player.y) < 25:
@@ -2310,7 +2359,8 @@ class Game:
             if spot is None:
                 break
             # a gun's crew are gunners; everything else with a crew, tank crewmen (and drivers)
-            c = make_soldier(self, v.nation, "artilleryman" if v.vt.vtype == "fieldgun" else "tank_crew")
+            c = make_soldier(self, v.nation, "artilleryman" if v.vt.vtype == "fieldgun" else "tank_crew",
+                             post="aa" if v.vt.vtype == "aagun" else None)
             c.x, c.y = spot
             c.stance = 2
             c.suppression = 70
@@ -3350,7 +3400,7 @@ class Game:
                     rec.get('_world_sector', (self.sector.x,self.sector.y)) == (self.sector.x,self.sector.y):
                 rec["side"] = side
         if side == p.side:
-            self.msg(f"{self.sector.name} is clear of the enemy. The sector is ours.", "good")
+            self.msg(f"{self.sector.name} is clear of the enemy. The ground is ours.", "good")
             self.stats["sectors_won"] += 1
             self.command.on_sector_won(self, side)
         else:
@@ -4062,7 +4112,7 @@ class Game:
                 elif sg is None or not sg.alive or not sg.active or max(abs(sg.x - a.x), abs(sg.y - a.y)) > 1:
                     MED.finish_surgery(self, None, a)       # the surgeon's gone: someone closes up
                     if sg is not None and sg.is_player:
-                        self.msg("You leave the table half-done. An orderly closes him up as best he can.", "warn")
+                        self.msg(f"You leave the table half-done. An orderly closes {a.him} up as best he can.", "warn")
                 continue
             MED.recover(self, a, 30)
             if (a.is_player and not self.__dict__.get("autopilot")) or a.role in ("surgeon",) or \
@@ -4243,6 +4293,11 @@ class Game:
             except OSError:
                 pass
             g.__dict__["_recovered"] = True
+        if g.__dict__.get("save_version", 1) < WORLD_SAVE:
+            # (its ground was made a square at a time, and every place in it is where that ground put it)
+            raise RetiredSave("This campaign was fought on the old map, made a square at a time. The country has "
+                              "been redrawn as one ground since, and a war on the old one cannot be carried over. "
+                              "The save is left as it was; start a new campaign.")
         g._migrate_save()
         g._arr_turn, g._arr, g._enemy_arr = -1, None, {}
         g.__dict__.pop('_vis_mat',None)

@@ -5,7 +5,7 @@ import random
 import numpy as np
 import pytest
 
-from test_command_realism import scene, soldier
+from scene import command_field, soldier
 from fow import speechdir as SD
 from fow import translate
 from fow.data.lines import VOC, WORDLESS, X
@@ -14,7 +14,7 @@ from fow.data.phrases import lang
 
 @pytest.fixture
 def g():
-    game = scene()
+    game = command_field()
     SD.attend(game)
     yield game
     SD.CURRENT = None
@@ -405,21 +405,28 @@ def test_stacked_screams_do_not_pump_the_limiter():
     assert voice_duck(0, 0, False) == 1.0 and voice_duck(2, 0, False) < voice_duck(1, 0, False)
 
 
-def test_orders_are_heard_before_idle_talk_and_idle_talk_is_dropped_when_behind():
+def idle_bank():
+    """A voice bank with a synthesiser by name only and no workers: what is asked for just queues."""
     import queue
     import threading
-    from fow.audio import voice_weight
-    from fow.voice import Speaker, Synth, VoiceBank
-    order = dict(style="shout", emotion="urgent")
-    talk = dict(style="talk", emotion="talk")
-    assert voice_weight(dict(own=True)) > voice_weight(order) > voice_weight(talk) > \
-        voice_weight(dict(voc="cough", style="talk"))
+    from fow.voice import Synth, VoiceBank
     bank = VoiceBank.__new__(VoiceBank)
     bank.synth, bank.neural, bank.engine = Synth(), None, "system"
     bank.synth.name = "test"
     bank.jobs, bank._seq, bank.lock = queue.PriorityQueue(), 0, threading.Lock()
     bank.ready, bank.failed, bank.queued, bank.urgent, bank.rendering = {}, set(), set(), set(), set()
     bank.clips, bank.live, bank.vocq = {}, 0, set()
+    return bank
+
+
+def test_orders_are_heard_before_idle_talk_and_idle_talk_is_dropped_when_behind():
+    from fow.audio import voice_weight
+    from fow.voice import Speaker
+    order = dict(style="shout", emotion="urgent")
+    talk = dict(style="talk", emotion="talk")
+    assert voice_weight(dict(own=True)) > voice_weight(order) > voice_weight(talk) > \
+        voice_weight(dict(voc="cough", style="talk"))
+    bank = idle_bank()
     spk = Speaker("v", 0, 1.0, False, "en_US")
     for i in range(bank.MAX_LIVE):
         assert bank.request(spk, f"Remark {i}.", "talk", idle=True) is None
@@ -431,6 +438,39 @@ def test_orders_are_heard_before_idle_talk_and_idle_talk_is_dropped_when_behind(
     assert bank.jobs.qsize() == n + 1
     assert bank.jobs.get()[2][2] == "Fall back!"              # and the order is rendered first
     assert bank.jobs.get()[2][2] == f"Remark {bank.MAX_LIVE - 1}."     # then the newest talk; stale lines sink
+
+
+def test_a_line_the_synthesiser_cannot_say_is_still_heard():
+    from fow.voice import Speaker
+    bank = idle_bank()
+    spk = Speaker("v", 0, 1.0, False, "en_US")
+    assert bank.request(spk, "Fall back!", "shout") is None           # asked for: the game doesn't wait
+    rk = bank.jobs.get()[2][0]
+    bank.queued.discard(rk)
+    bank.failed.add(rk)                                               # the render came to nothing
+    clip = bank.request(spk, "Fall back!", "shout")
+    assert clip is not None and len(clip) > 2000 and np.isfinite(clip).all() and bank.jobs.empty()
+    assert bank.request(spk, "Fall back!", "shout", warm=True) is None        # (and no gibberish made to warm a cache)
+    # words in a script the synthesiser was never given: their rhythm, rather than a silent bubble
+    assert bank.request(Speaker("v", 0, 1.0, False, "zh_CN"), "Kuài pǎo, kuài!", "shout") is not None
+    assert bank.request(Speaker("v", 0, 1.0, False, "zh_CN"), "...", "talk") is None and bank.jobs.empty()
+
+
+def test_talk_a_few_paces_off_is_a_voice_and_distance_still_tells():
+    from types import SimpleNamespace as NS
+    from fow.audio import voice_gain
+    from fow.speech import voice_level
+    you = NS(vehicle=None, pos=(0, 0), body=NS(deaf=0, conscious=True))
+
+    def played(loud, tiles):
+        return voice_gain(voice_level(you, tiles, 0, loud, {})[1])
+
+    shout, talk = 66, 50                                              # (game._SPEECH_LOUD: decibels at one tile)
+    assert played(shout, 1) == pytest.approx(0.9)                     # the top of the range is where it was
+    assert played(talk, 3) > played(shout, 1) * 10 ** (-15 / 20)      # three tiles off: within 15 dB of a shout beside you
+    for loud in (shout, talk):
+        levels = [played(loud, d) for d in (1, 2, 3, 6, 12, 24)]
+        assert levels == sorted(levels, reverse=True) and levels[0] > levels[-1] * 2      # far is fainter than near
 
 
 def test_the_bubble_shows_how_it_was_said(g):

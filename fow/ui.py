@@ -378,8 +378,12 @@ class MainMenuState(MenuState):
             app.push(OptionsState(app))
         elif v == "continue":
             from .game import Game
+            from .game import RetiredSave
             try:
                 g = Game.load()
+            except RetiredSave as e:
+                app.push(TextState(app, "From an earlier war", [str(e)]))
+                return
             except Exception as e:
                 app.push(TextState(app, "Could not load", [f"The save could not be read: {e}"]))
                 return
@@ -432,8 +436,11 @@ class RunsState(MenuState):
             return app.pop()
         from . import runs
         from .game import Game
+        from .game import RetiredSave
         try:
             g = Game.load(runs.slot_path(run_id))
+        except RetiredSave as e:
+            return app.push(TextState(app, "From an earlier war", [str(e)]))
         except Exception as e:
             return app.push(TextState(app, "Could not load", [f"The run could not be read: {e}"]))
         app.push(PlayState(app, g))
@@ -547,7 +554,7 @@ class CreatorState:
     ROWS = [("side", "Side"), ("theatre", "Battle"), ("nation", "Nation"), ("service", "Service"),
             ("scenario", "Battle type"),
             ("role", "Role"), ("vehicle", "Vehicle"), ("station", "Position"), ("captured_vehicle", "Vehicle use"),
-            ("unit", "Unit"), ("rank", "Rank"), ("name", "Name"), ("traits", "Traits"),
+            ("unit", "Unit"), ("rank", "Rank"), ("sex", "Man or woman"), ("name", "Name"), ("traits", "Traits"),
             ("weapon", "Weapon"),
             ("kit", "Extra kit"), ("fair", "Opening"),
             ("difficulty", "Difficulty"), ("ironman", "Ironman"),
@@ -563,12 +570,14 @@ class CreatorState:
         self.v = dict(side="random", theatre="random", nation="random", service="army", scenario="random",
                       ship=None, ship_name=None, aircraft=None,
                       role="default", unit=None, vehicle=None, station=None, captured_vehicle=False,
-                      rank=None, name="", traits=None, weapon=None, kit={}, fair=False,
+                      rank=None, sex=None, name="", traits=None, weapon=None, kit={}, fair=False,
                       difficulty=app.settings.get("difficulty", "veteran"),
                       ironman=bool(app.settings.get("ironman")), seed="", code="")
         self.sel = 0
         self.rows = {}
         self.notice = ""
+        self.v["face"] = random.randrange(1 << 30)            # (the face he'll have: looks.py; F draws another)
+        self._set_rows()
 
     # -------------------------------------------------------- the lists
     def _side(self):
@@ -585,8 +594,37 @@ class CreatorState:
         key = self.ROWS[self.sel][0]
         base = type(self).ROWS
         mid = self.SERVICE_ROWS.get(self.v["service"])
-        self.ROWS = base if mid is None else base[:4] + mid + base[9:]
+        rows = base if mid is None else base[:4] + mid + base[9:]
+        if len(self.options("sex")) < 3 and self.v["sex"] != "woman":
+            rows = [r for r in rows if r[0] != "sex"]     # (asked only where a woman could have served)
+        self.ROWS = rows
         self.sel = next((i for i, r in enumerate(self.ROWS) if r[0] == key), 3)
+
+    def _her_places(self):
+        """[(nation, year, roles)]: the armies, years and jobs the choices so far leave open - for asking
+        whether a woman could have been there (data/women.py)."""
+        from .data.roles import COMMAND_ROLE_LIST, SERVICE_ROLES
+        v = self.v
+        sv = v.get("service", "army")
+        if v["role"] not in ("default", "random"):
+            roles = [v["role"]]
+        elif sv in SERVICE_ROLES:
+            roles = list(SERVICE_ROLES[sv])
+        else:
+            roles = list(PLAYER_ROLE_WEIGHTS) + ["agent", "partisan", "surgeon"]
+        roles = [r for r in roles if r not in COMMAND_ROLE_LIST]
+        out = []
+        for n in ([self._nation()] if self._nation() else [o[1] for o in self.options("nation")[1:]]):
+            ths = [THEATRES[self._theatre()]] if self._theatre() else list(THEATRES.values())
+            for th in ths:
+                if any(x == n for x, _w in th["sides"][NATIONS[n]["side"]]):
+                    out.append((n, theatre_year(th), roles))
+        return out
+
+    def _unit_id(self):
+        from .data.special import SPECIAL
+        u = self.v.get("unit")
+        return u if isinstance(u, str) and u in SPECIAL else None
 
     def _goto(self, key):
         self.sel = next((i for i, r in enumerate(self.ROWS) if r[0] == key), self.sel)
@@ -662,6 +700,25 @@ class CreatorState:
             return []
         if key == "code":
             return []
+        if key == "sex":
+            if "sex" not in self._memo:
+                from .data import women as W
+                unit = self._unit_id()
+                if W.women_only(unit):
+                    out = [("A woman", "woman", "It was a women's unit, from its commander to its armourers.")]
+                else:
+                    out = [("As the army's rolls have it", None,
+                            "Nearly always a man. Where women served - the Red Army's medical orderlies, snipers "
+                            "and signallers above all - now and then a woman."),
+                           ("A man", "man", "")]
+                    if any(W.open_to_women(n, r, y, unit) for n, y, roles in self._her_places() for r in roles):
+                        out.append(("A woman", "woman",
+                                    "Where women served, in a job they held. Leave the role to the army and it "
+                                    "will be one of those; ask for one no woman held there and you go as a man.\n\n"
+                                    "It changes the body you are given - on average shorter, lighter and less "
+                                    "strong, each person her own - and nothing else: not your aim, not your nerve."))
+                self._memo["sex"] = out
+            return self._memo["sex"]
         if key == "side":
             return [("Leave it to chance", "random", "Conscription doesn't ask either.")] + \
                 [("The Allies", ALLIES, "The United Nations at war."), ("The Axis", AXIS, "Germany and her allies.")]
@@ -857,7 +914,7 @@ class CreatorState:
         con.print(x0, 2, "Character and battle", fg=UI_HI)
         con.print(x0, 3, "Choose anything - or leave it to chance. Enter picks from a list, arrows cycle, type a name.",
                   fg=UI_DIM)
-        y = 6
+        y = 6 - 2 * max(0, len(self.ROWS) - 21)        # (one line more than the screen has: the form starts higher)
         self.rows = {}
         for i, (key, label) in enumerate(self.ROWS):
             sel = i == self.sel
@@ -874,7 +931,7 @@ class CreatorState:
         key = self.ROWS[self.sel][0]
         desc = ""
         if key in ("theatre", "scenario", "role", "nation", "weapon", "unit", "service", "vehicle", "station",
-                   "captured_vehicle", "ship", "ship_name", "aircraft"):
+                   "captured_vehicle", "ship", "ship_name", "aircraft", "sex"):
             for lab, val, d in self.options(key):
                 if val == self.v[key]:
                     desc = d
@@ -896,7 +953,12 @@ class CreatorState:
             # the man you're making, as far as he's been chosen: his army's cloth and helmet, his job's weapon
             nat = self._nation() or ""
             role = self.v["role"] if self.v["role"] not in ("default", "random") else "rifleman"
-            icons.pic(dx + 2, SCREEN_H - 20, 9, 15, f"recruit|{nat}|{role}")
+            from . import looks
+            face = looks.chosen(self.v, nat, role) if nat else ""
+            icons.pic(dx + 2, SCREEN_H - 20, 9, 15, f"recruit|{nat}|{role}" + (f"|{face.split('|')[1]}" if face else ""))
+            if face:                                          # his face, as it will be in the field
+                icons.pic(dx + 12, SCREEN_H - 13, 9, 7, face)
+                con.print(dx + 22, SCREEN_H - 8, "F  another face"[: dw - 23], fg=UI_DIM)
             if nat:
                 icons.pic(dx + 12, SCREEN_H - 19, 5, 3, f"emblem|{nat}")
                 con.print(dx + 12, SCREEN_H - 15, NATIONS[nat]["army"][: dw - 13], fg=UI_DIM)
@@ -974,6 +1036,10 @@ class CreatorState:
             self.v["station"] = None
         if self.v["rank"] is not None and self.v["rank"] not in [o[1] for o in self.options("rank")]:
             self.v["rank"] = None
+        her = [o[1] for o in self.options("sex")]
+        if self.v["sex"] not in her:
+            self.v["sex"] = her[0]                    # (a women's regiment; or a job no woman held there)
+        self._set_rows()
 
     def _berth_fix(self, key):
         """A ship or aircraft that the other choices still allow, a mission she is sent on, a trade for the seat."""
@@ -1051,9 +1117,12 @@ class CreatorState:
                 self.v[k] = s.get(k)
             self._set_rows()
         self._memo.clear()
-        for k in ("scenario", "difficulty", "fair"):
+        for k in ("scenario", "difficulty", "fair", "face"):
             if s.get(k) is not None:
                 self.v[k] = s[k]
+        if s.get("sex") in ("woman", "man"):
+            self.v["sex"] = s["sex"]
+            self._set_rows()
         self.notice = f"Run code read. Seed {d['seed']}."
 
     def _special_fix(self):
@@ -1117,6 +1186,9 @@ class CreatorState:
             return search_choices(self.app, "Find a setup choice", [
                 (label + ": " + self._value_label(field), field, "", None)
                 for field, label in self.ROWS if field != "start"], pick)
+        if key.char in ("f", "F") and k not in ("name", "seed", "code"):
+            self.v["face"] = random.randrange(1 << 30)
+            return
         if key.sym in (E.KeySym.UP, E.KeySym.KP_8):
             self.sel = (self.sel - 1) % len(self.ROWS)
         elif key.sym in (E.KeySym.DOWN, E.KeySym.KP_2, E.KeySym.TAB):
@@ -1186,16 +1258,26 @@ class CreatorState:
                 # ...and one his ship or aircraft was at (the list he chose from was drawn from these)
                 from . import berths
                 fought = [t for t in fought if berths.at_battle(v["service"], berth, nat, THEATRES[t])] or fought
+            if v["sex"] == "woman":
+                # ...and one where a woman could have been
+                fought = [t for t in fought if any(self._her_roles(n, t) for n, _w in THEATRES[t]["sides"][side]
+                                                   if nat in (None, n))] or fought
             th = rng.choice(fought or list(THEATRES))
         if nat is None or nat not in [n for n, _ in THEATRES[th]["sides"][side]]:
             pool = THEATRES[th]["sides"][side]
+            if v["sex"] == "woman":
+                pool = [(n, w) for n, w in pool if self._her_roles(n, th)] or pool
             nat = rng.choices([n for n, _ in pool], [w for _, w in pool])[0]
         from .data.roles import SERVICE_ROLES
+        hers = self._her_roles(nat, th) if v["sex"] == "woman" and not self._unit_id() else {}
         if v["role"] == "default":
             role = None
+            if hers and v["service"] == "army" and v["scenario"] == "random" and not v.get("vehicle"):
+                # the army's choice, among the jobs it gave women (and as often as it gave them)
+                role = rng.choices(list(hers), [PLAYER_ROLE_WEIGHTS.get(r, 1) * s for r, s in hers.items()])[0]
         elif v["role"] == "random":
             sv = v["service"]
-            role = rng.choice(SERVICE_ROLES[sv] if sv in SERVICE_ROLES else list(PLAYER_ROLE_WEIGHTS))
+            role = rng.choice(list(hers) or (SERVICE_ROLES[sv] if sv in SERVICE_ROLES else list(PLAYER_ROLE_WEIGHTS)))
         else:
             role = v["role"]
         if role is None and v["service"] == "air" and v["aircraft"]:
@@ -1213,7 +1295,18 @@ class CreatorState:
                      run_code=v["code"] or None)
         if v["service"] in self.SERVICE_ROWS:
             setup.update(ship=v["ship"], ship_name=v["ship_name"], aircraft=v["aircraft"])
+        setup["face"] = v["face"]
+        if v["sex"]:
+            setup["sex"] = v["sex"]
         self.app.start_game(th, nat, role, setup)
+
+    def _her_roles(self, nat, th) -> dict:
+        """The jobs of this service a woman held in that army at that battle (and the share of them she was)."""
+        from .data.roles import SERVICE_ROLES
+        from .women import roles_open
+        sv = self.v["service"]
+        roles = SERVICE_ROLES[sv] if sv in SERVICE_ROLES else list(PLAYER_ROLE_WEIGHTS) + ["agent", "partisan", "surgeon"]
+        return roles_open(nat, theatre_year(THEATRES[th]), roles)
 
 
 R_COMMAND = {0: "The lowest of the low.", 1: "A private who's lasted.", 2: "Leads a fire team.", 3: "Leads a squad.",
@@ -1377,7 +1470,7 @@ class GameOverState:
         lines.append((f"You lasted {mins // 60}h {mins % 60:02d}m.", UI_TEXT))
         lines.append((f"Enemy killed by your hand: {g.stats['kills']}.   Vehicles destroyed: {g.stats['vehicles_killed']}.", UI_TEXT))
         lines.append((f"Times wounded: {g.stats['wounds']}.   Shots fired: {p.stats['shots']}, hits: {p.stats['hits']}.", UI_TEXT))
-        lines.append((f"Sectors fought over: {len(g.sector_log)}.   Objectives taken with your squad: {g.stats['objectives']}.", UI_TEXT))
+        lines.append((f"Places fought over: {len(g.sector_log)}.   Objectives taken with your squad: {g.stats['objectives']}.", UI_TEXT))
         from . import trade as _trade
         tr = _trade.summary(g)
         if tr:
@@ -2177,6 +2270,9 @@ class StatusState:
         name = self.PAGES[self.page % len(self.PAGES)]
         if name == "record":
             self.record.render(con)
+            if not (self.search.typing or self.search.query or self.record.scroll):
+                from . import icons, looks
+                icons.pic(SCREEN_W - 13, 3, 7, 5, looks.portrait(self.game, self.game.player, "own"))
             if not (self.search.typing or self.search.query):
                 con.print(2, SCREEN_H - 2, "Tab: next page   Shift+Tab: back   / search record   Esc: close", fg=UI_DIM)
             return
@@ -2220,6 +2316,8 @@ class StatusState:
                 nw = sum(1 for wd in b.wounds if wd.part == part)
                 bits.append(f"{part}:{icons.hexcol(partcol[part])}:{code}:{nw}")
             icons.pic(64, 3, 14, 20, "doll|" + ",".join(bits))
+            from . import looks
+            icons.pic(67, 24, 9, 7, looks.portrait(g, p, "own"))  # (and your face: what the others see)
         else:
             keymap = {"H": "head", "T": "torso", "L": "l_arm", "R": "r_arm", "l": "l_leg", "r": "r_leg"}
             for i, row in enumerate(self.DOLL):
@@ -2340,8 +2438,14 @@ class StatusState:
         con.print(x, yy, "Load", fg=UI_HI)
         yy += 1
         wkg = p.carried_weight()
-        con.print(x + 2, yy, f"{wkg:.1f} kg carried" + ("  - too much" if wkg > 26 else ""),
-                  fg=(240, 170, 90) if wkg > 26 else UI_TEXT)
+        from . import physique
+        cap = physique.carry(p)                       # (what this body bears before it tells: its legs, its frame)
+        con.print(x + 2, yy, f"{wkg:.1f} kg carried" + ("  - too much" if wkg > cap else ""),
+                  fg=(240, 170, 90) if wkg > cap else UI_TEXT)
+        yy += 1
+        con.print(x + 2, yy, physique.describe(p)[:SCREEN_W - x - 3], fg=UI_DIM)
+        yy += 1
+        con.print(x + 2, yy, f"{cap:.0f} kg before it slows you", fg=UI_DIM)
         yy += 2
         icons.pic(x - 3, yy, 2, 1, "sense:x|nerves")
         con.print(x, yy, "Nerves", fg=UI_HI)
@@ -3231,7 +3335,7 @@ class EscMenuState:
             g = self.play.game
             p = g.player
             p.body.dead = True
-            p.body.cause = "his own hand"
+            p.body.cause = f"{p.his} own hand"
             g.game_over = True
             g.death_text = (f"{p.rank_full} {p.name}, {p.unit}. Took {p.his} own life near {g.sector.name}, "
                             f"{g.datetime_str(exact=True)}.")
@@ -3401,7 +3505,7 @@ class POWState:
 
 
 class OvermapState:
-    CW, CH = 9, 5
+    ZOOMS = (18, 36, 72)            # world tiles to a text cell: near, the usual, the whole front
 
     def __init__(self, app, game):
         self.app = app
@@ -3412,8 +3516,12 @@ class OvermapState:
         self.has_map = mp is not None
         # a map sheet covers so much ground; a staff map (and a general's staff) a great deal more
         self.map_range = 0 if mp is None else 14 if (getattr(mp, "tid", "") == "staff_map" or game.player.rank >= 11) else 7
-        self.vx0 = self.vy0 = None
-        self.compact = False        # z: the wide view - a glyph a sector
+        from .sitmap import player_world
+        self.wx, self.wy = player_world(game)        # the pencil's point, in world tiles
+        self.view = None            # the sheet's top-left corner, in world tiles
+        self.zoom = 1               # z: closer, wider (ZOOMS)
+        self.compact = False        # (kept for callers that set it: the wide view)
+        self._sheet = None
         self.radio = game.player_near_radio(game.player.side)
         self.reach = game.command.strategic_reach(game)
         self.mode = None            # None / "attack" / "move": choosing where to
@@ -3443,133 +3551,21 @@ class OvermapState:
                       "Carried map sheet - dated reports. Visit HQ for an update.", fg=UI_DIM)
         if not self.has_map:
             con.print(2, 2, "You have no map. You know only the ground you've walked.", fg=(220, 160, 100))
-        here = g.sector
         vw, vh = self._view_size()
-        self._scroll(vw, vh)
-        if self.compact:
-            self._render_compact(con, ox, oy, vw, vh)
-        cells = []
-        if self.compact:
-            vw = vh = 0                 # the detailed cells are skipped
-        for vx in range(self.vx0, self.vx0 + vw):
-            for vy in range(self.vy0, self.vy0 + vh):
-                s = map_sector(g, st.at(vx, vy, create=self._knows(vx, vy)))
-                if s is None:
-                    x = ox + (vx - self.vx0) * self.CW
-                    y = oy + (vy - self.vy0) * self.CH
-                    con.draw_rect(x, y, self.CW - 1, self.CH - 1, ord(" "), bg=(16, 16, 16))
-                    con.print(x + self.CW // 2 - 1, y + 1, "?", fg=(55, 55, 55), bg=(16, 16, 16))
-                    from . import icons
-                    icons.under(con, x, y, self.CW, self.CH, "terrain|x|unknown|0")
-                    if (vx, vy) == (self.cx, self.cy):
-                        con.draw_frame(x - 1, y - 1, self.CW + 1, self.CH + 1, clear=False, fg=UI_HI)
-                    continue
-                cells.append(map_sector(g, s))
-        for s in cells:
-            x = ox + (s.x - self.vx0) * self.CW
-            y = oy + (s.y - self.vy0) * self.CH
-            known = s.visited or self._knows(s.x, s.y)
-            if s.biome == "sea":
-                bg = (15, 30, 70)
-            elif not known:
-                bg = (20, 20, 20)
-            elif s.control == ALLIES:
-                bg = (30, 45, 80)
-            elif s.control == AXIS:
-                bg = (80, 30, 25)
-            else:
-                bg = (50, 50, 50)
-            in_reach = self.reach and s.control == p.side and s.biome != "sea" and \
-                abs(s.x - here.x) + abs(s.y - here.y) <= self.reach
-            if in_reach:
-                bg = tuple(min(255, c + 22) for c in bg)
-            con.draw_rect(x, y, self.CW - 1, self.CH - 1, ord(" "), bg=bg)
-            from .strategic import BIOME_GLYPH, power
-            from . import icons
-            if known or s.biome == "sea":
-                gl = BIOME_GLYPH.get(s.biome, "?")
-                for i in range(self.CW - 1):
-                    if (i + s.y) % 3 == 0 and not icons.on():     # (with pictures, the ground is drawn)
-                        con.print(x + i, y + self.CH - 2, gl, fg=(110, 110, 100), bg=bg)
-                nm = s.name[: self.CW - 2]
-                con.print(x + 1, y, nm, fg=(220, 210, 180), bg=bg)
-                if self.has_map and s.biome != "sea":
-                    # grease-pencil estimates of strength
-                    pa, pb = power(s.units[p.side]), power(s.units[other_side(p.side)])
-                    own = "▮" * min(4, int(pa / 5 + 0.99)) if pa else ""
-                    con.print(x + 1, y + 1, own, fg=SIDE_COLOR[p.side], bg=bg)
-                    if map_report(g, s) and map_report(g, s).get("enemy_known"):
-                        pass
-                        # The estimate was made when this report was written.
-                        enemy = "▮" * min(4, int(pb / 5 + 0.99)) if pb >= 0.5 else ""
-                        con.print(x + self.CW - 1 - len(enemy) - 1, y + 1, enemy, fg=SIDE_COLOR[other_side(p.side)], bg=bg)
-                    inst = [k for k, side, ok in s.installations if ok and side == p.side]
-                    if inst:
-                        sym = "".join({"depot": "D", "artillery": "A", "aa": "F", "hq": "H", "aid": "+",
-                                       "motor_pool": "M", "airfield": "W", "fortress": "#",
-                                       "naval_base": "N"}.get(k, "?")
-                                      for k in inst)
-                        con.print(x + 1, y + 2, sym[: self.CW - 2], fg=(200, 220, 160), bg=bg)
-                    if s.fort:
-                        con.print(x + self.CW - 3, y + 2, "##"[: s.fort], fg=(230, 150, 120) if s.control != p.side
-                                  else (150, 190, 240), bg=bg)
-                    from . import marks as _MK
-                    own_marks = _MK.in_sector(g, s.x, s.y)
-                    if own_marks:
-                        con.print(x + 1, y + 3, "R" if any(mk["kind"] == "rally" for mk in own_marks) else "!",
-                                  fg=(150, 220, 140) if any(mk["kind"] == "rally" for mk in own_marks)
-                                  else (255, 120, 95), bg=bg)
-            else:
-                con.print(x + self.CW // 2 - 1, y + 1, "?", fg=(70, 70, 70), bg=bg)
-            if s is not None and (s.x, s.y) == (g.sector.x, g.sector.y):
-                con.print(x + self.CW // 2 - 1, y + 2, "@", fg=(255, 255, 160), bg=bg)
-            # within your command
-            if in_reach:
-                con.print(x, y + self.CH - 2, "·", fg=(240, 220, 130), bg=bg)
-                con.print(x + self.CW - 2, y + self.CH - 2, "·", fg=(240, 220, 130), bg=bg)
-            from . import icons
-            if icons.on():
-                # the sector as it is on the sheet (or, without a map, as you'd sketch it from memory)
-                ctl = "unknown" if not (known or s.biome == "sea") else \
-                    "ours" if s.control == p.side else "theirs" if s.control == other_side(p.side) else "none"
-                icons.under(con, x, y, self.CW, self.CH,
-                            f"terrain|{s.biome}|{ctl}|{0 if self.has_map else 1}|{s.x},{s.y}")
-            if (s.x, s.y) == (self.cx, self.cy):
-                con.draw_frame(x - 1, y - 1, self.CW + 1, self.CH + 1, clear=False,
-                               fg=(250, 150, 110) if self.mode == "attack" else (140, 190, 250) if self.mode == "move"
-                               else UI_HI)
-        # standing orders in grease pencil
-        for o in self._orders():
-            sx, sy = o["src"]
-            if not (self.vx0 <= sx < self.vx0 + vw and self.vy0 <= sy < self.vy0 + vh):
-                continue
-            x = ox + (sx - self.vx0) * self.CW
-            y = oy + (sy - self.vy0) * self.CH
-            if o["kind"] in ("attack", "move") and o.get("dst"):
-                dx, dy = o["dst"][0] - sx, o["dst"][1] - sy
-                col = (255, 120, 90) if o["kind"] == "attack" else (140, 190, 255)
-                gl = {(1, 0): "►", (-1, 0): "◄", (0, 1): "▼", (0, -1): "▲"}.get((dx, dy), "*")
-                bx = x + (self.CW - 1) // 2 + dx * (self.CW // 2)
-                by = y + (self.CH - 1) // 2 + dy * (self.CH // 2 + 0)
-                con.print(bx, by, gl, fg=col)
-            elif o["kind"] == "hold":
-                con.print(x + self.CW - 3, y + self.CH - 2, "DUG", fg=(150, 190, 240))
-            elif o["kind"] == "arty":
-                con.print(x + 1, y + self.CH - 2, "ART!", fg=(250, 210, 110))
-            elif o["kind"] == "air":
-                con.print(x + 1, y + self.CH - 3, "AIR!", fg=(200, 220, 255))
+        self._draw_sheet(con, ox, oy, vw, vh)
         # info pane
         s = map_sector(g, st.at(self.cx, self.cy, create=self._knows(self.cx, self.cy)))
-        vw, vh = self._view_size()
-        ix = ox + vw * self._cw() + 2
+        ix = ox + vw + 2
         iw = SCREEN_W - ix - 2
-        from .strategic import BIOME_NAME, UNIT_NAME
+        from .strategic import BIOME_NAME, UNIT_NAME, power
         from .world import COUNTRY
         lines = []
         known = s is not None and (s.visited or self._knows(s.x, s.y))
-        dx, dy = self.cx - here.x, self.cy - here.y
-        km = 3 * math.hypot(dx, dy)
-        where = "where you are" if (dx, dy) == (0, 0) else \
+        from .sitmap import player_world
+        pwx, pwy = player_world(g)
+        dx, dy = self.wx - pwx, self.wy - pwy
+        km = math.hypot(dx, dy) * 0.002               # (a tile is two metres)
+        where = "where you are" if math.hypot(dx, dy) < 60 else \
             f"{km:.0f} km {COMPASS.get((int(math.copysign(1, dx)) if abs(dx) * 2 >= abs(dy) and dx else 0, int(math.copysign(1, dy)) if abs(dy) * 2 >= abs(dx) and dy else 0), '')} of you"
         if known:
             lines.append((s.name, UI_HI))
@@ -3630,8 +3626,8 @@ class OvermapState:
                 lines.append((f"Orders: {what} {dst}".strip(), (240, 210, 120)))
             ok, why = self.game.command.can_order_sector(self.game, s)
             if self.mode:
-                lines.append(("Pick the " + ("enemy sector to attack" if self.mode == "attack" else
-                                             "sector to move to") + ", Enter to confirm, Esc to cancel.",
+                lines.append(("Pick the " + ("enemy-held ground to attack" if self.mode == "attack" else
+                                             "ground to move to") + ", Enter to confirm, Esc to cancel.",
                               (250, 200, 140)))
             elif ok:
                 for t in ("o  general staff: divisions and the reserve", "a  attack a neighbour", "r  move reserves",
@@ -3651,12 +3647,11 @@ class OvermapState:
                     break
                 con.print(ix, yy, w, fg=col or UI_TEXT)
                 yy += 1
-        leg = ["@ you   ▮ strength", "D depot  A artillery", "F flak  H HQ  + aid", "M motor pool  W airfield",
-               "# fortress  N naval base" + ("   bright: in your reach" if self.reach else "")]
+        leg = ["blue ours, red theirs: the wash", "is whose ground, the line the front", "boxes: units (X foot, O armour)",
+               "strokes under a box: strength", "faint: an old report"]
         for i, l in enumerate(leg):
             con.print(ix, SCREEN_H - 8 + i, l, fg=UI_DIM)
-        foot = ("Arrows (shift: faster) to look around, z " + ("detail" if self.compact else "wide view")
-                + ", Home back to you, / find location, Esc close.")
+        foot = "Arrows (shift: faster) move the pencil, z nearer or wider, Home back to you, / find a place, Esc close."
         if self.reach:
             foot = ("Orders go out with the next situation report (about every ten minutes). "
                     "Arrows inspect, / find, Esc close.")
@@ -3664,7 +3659,7 @@ class OvermapState:
         if self.radio or self.reach or (self.has_map and p.rank >= 8):
             reports = g.player.ai.get("map_reports", {})
             ov = {side: sum(r["control"] == side for r in reports.values()) for side in ("allies", "axis")}
-            con.print(2, SCREEN_H - 3, f"On this sheet: Allies reported in {ov['allies']} sectors, Axis in {ov['axis']}.",
+            con.print(2, SCREEN_H - 3, f"On this sheet: Allied units reported in {ov['allies']} places, Axis in {ov['axis']}.",
                       fg=UI_TEXT)
 
     def _enemy_estimate(self, s):
@@ -3710,10 +3705,10 @@ class OvermapState:
         if src is None or dst is None:
             return
         if abs(dst.x - src.x) + abs(dst.y - src.y) != 1:
-            self.note = "Only a neighbouring sector."
+            self.note = "Only the ground next to it."
         elif mode == "attack":
             if dst.control == g.player_side or not dst.playable:
-                self.note = "That's not an enemy sector."
+                self.note = "The enemy doesn't hold that."
             else:
                 cmd.add_strategic_order(g, "attack", (src.x, src.y), (dst.x, dst.y))
                 self.note = f"{src.name} will attack {dst.name}."
@@ -3727,7 +3722,17 @@ class OvermapState:
                 cmd.add_strategic_order(g, "move", (src.x, src.y), (dst.x, dst.y))
                 self.note = f"Half of {src.name}'s forces will move to {dst.name}."
                 g.msg(f"You order forces from {src.name} up to {dst.name}.", "radio")
-        self.cx, self.cy = src.x, src.y
+        self._goto(src.x, src.y)
+
+    def _goto(self, cx, cy):
+        """Put the pencil on a cell's own place (its village or crossroads)."""
+        self.wx, self.wy = self.game.world().cell(cx, cy).hub
+        self.cx, self.cy = cx, cy
+
+    def _point(self):
+        """The cell the pencil is on."""
+        c = self.game.world().cell_at(self.wx, self.wy)
+        self.cx, self.cy = c.cx, c.cy
 
     def on_key(self, key):
         g = self.game
@@ -3735,8 +3740,8 @@ class OvermapState:
         c = key.char
         if c == "/":
             def pick(xy):
-                self.cx, self.cy = xy
-                self.vx0 = self.vy0 = None
+                self._goto(*xy)
+                self.view = None
             return search_choices(self.app, "Find a location on your map",
                                   [(f"{s.name} ({s.x}, {s.y})", (s.x, s.y), s.biome, None)
                                    for s in st.cells.values() if self._knows(s.x, s.y)], pick)
@@ -3745,7 +3750,7 @@ class OvermapState:
         if self.mode and key.sym == E.KeySym.ESCAPE:
             self.mode = None
             if self.src is not None:
-                self.cx, self.cy = self.src.x, self.src.y
+                self._goto(self.src.x, self.src.y)
             return
         if self.reach and not self.mode and c in ("a", "r", "d", "p", "f", "x"):
             s = st.at(self.cx, self.cy)
@@ -3783,18 +3788,21 @@ class OvermapState:
             return
         mv = key.move() if key.sym != E.KeySym.HOME else None     # (Home is "back to you" here, not north-west)
         if mv:
-            k = 5 if key.is_run() else 1
-            self.cx += mv[0] * k
-            self.cy += mv[1] * k
+            k = (10 if key.is_run() else 2) * self.ZOOMS[self.zoom]
+            self.wx += mv[0] * k
+            self.wy += mv[1] * k
+            self._point()
         elif key.sym == E.KeySym.HOME or c == "@":
-            self.cx, self.cy = g.sector.x, g.sector.y
+            from .sitmap import player_world
+            self.wx, self.wy = player_world(g)
+            self._point()
         elif c == "o" and self.reach:
             from .opsui import OperationsState
             play = next((st for st in reversed(self.app.states) if isinstance(st, PlayState)), None)
             self.app.push(OperationsState(self.app, g, play))
         elif c == "z":
-            self.compact = not self.compact
-            self.vx0 = self.vy0 = None
+            self.zoom = (self.zoom + 1) % len(self.ZOOMS)
+            self.view = None
         elif key.sym in (E.KeySym.ESCAPE, E.KeySym.RETURN) or c in ("m", "q"):
             self.app.pop()
 
@@ -3806,63 +3814,110 @@ class OvermapState:
         h = self.game.sector
         return self.has_map and max(abs(x - h.x), abs(y - h.y)) <= self.map_range
 
-    def _cw(self):
-        return 3 if self.compact else self.CW
-
-    def _ch(self):
-        return 2 if self.compact else self.CH
-
     def _view_size(self):
-        return max(5, (SCREEN_W - 40) // self._cw()), max(4, (SCREEN_H - 7) // self._ch())
+        return SCREEN_W - 42, SCREEN_H - 7
 
-    def _render_compact(self, con, ox, oy, vw, vh):
-        """The wide view: each sector a coloured glyph, the front a seam of red against blue."""
-        from .strategic import BIOME_GLYPH
-        from .intelligence import map_sector
+    def _aspect(self) -> float:
+        """How much taller than wide a text cell is (the sheet is sampled square on the ground)."""
+        ts = getattr(self.app, "tileset", None)
+        try:
+            return ts.tile_height / float(ts.tile_width)
+        except Exception:
+            return 1.6
+
+    def _draw_sheet(self, con, ox, oy, vw, vh):
+        """The situation map (sitmap.py): one sheet of the country with the war pencilled on it."""
+        import numpy as np
+        from . import icons, sitmap
+        from .anim import now
         g = self.game
-        st = g.strategic
-        for vx in range(self.vx0, self.vx0 + vw):
-            for vy in range(self.vy0, self.vy0 + vh):
-                x = ox + (vx - self.vx0) * 3
-                y = oy + (vy - self.vy0) * 2
-                s = map_sector(g, st.at(vx, vy, create=self._knows(vx, vy)))
-                known = s is not None and (s.visited or self._knows(vx, vy))
-                if not known:
-                    bg, gl, fg = (16, 16, 16), "·", (50, 50, 50)
-                elif s.biome == "sea":
-                    bg, gl, fg = (15, 30, 70), "≈", (60, 90, 160)
-                else:
-                    bg = (30, 45, 80) if s.control == ALLIES else (80, 30, 25) if s.control == AXIS else (50, 50, 50)
-                    gl, fg = BIOME_GLYPH.get(s.biome, "?"), (150, 150, 130)
-                    if s.installations and any(i[2] and i[1] == g.player.side for i in s.installations):
-                        fg = (200, 220, 160)
-                con.draw_rect(x, y, 2, 1, ord(" "), bg=bg)
-                con.print(x, y, gl, fg=fg, bg=bg)
-                if s is not None and (s.x, s.y) == (g.sector.x, g.sector.y):
-                    con.print(x + 1, y, "@", fg=(255, 255, 160), bg=bg)
-                if (vx, vy) == (self.cx, self.cy):
-                    con.print(x - 1, y, "[", fg=UI_HI)
-                    con.print(x + 2, y, "]", fg=UI_HI)
+        if self.compact:
+            self.zoom, self.compact = len(self.ZOOMS) - 1, False
+        tpc = self.ZOOMS[self.zoom]
+        ar = self._aspect()
+        tiles_w, tiles_h = vw * tpc, vh * tpc * ar
+        # the sheet moves by a third of itself when the pencil nears its edge (so it is seldom redrawn)
+        if self.view is None:
+            self.view = (self.wx - tiles_w / 2, self.wy - tiles_h / 2)
+        vx, vy = self.view
+        if not (vx + tiles_w * 0.12 <= self.wx <= vx + tiles_w * 0.88):
+            vx = self.wx - tiles_w / 2
+        if not (vy + tiles_h * 0.12 <= self.wy <= vy + tiles_h * 0.88):
+            vy = self.wy - tiles_h / 2
+        snap = tpc * 4
+        self.view = vx, vy = math.floor(vx / snap) * snap, math.floor(vy / snap) * snap
+        orders = [o for o in self._orders()]
+        reports = g.player.ai.get("map_reports", {})
+        token = "%d,%d,%d,%d,%d,%d,%d,%d,%d,%s" % (vx, vy, self.zoom, self.cx, self.cy, g.strategic.ticks, g.turn // 120,
+                                                   len(orders), len(reports), self.mode or "-")
+        sh = self._sheet if self._sheet is not None and self._sheet.token == token else None
+        if sh is None:
+            sh = sitmap.sheet(g, vx, vy, tiles_w, vw * 5, max(8, int(round(vh * 5 * ar))), self._knows, self.has_map,
+                              selected=(self.cx, self.cy), orders=orders)
+            sh.token = token
+            self._sheet = sh
+            sitmap.keep(token, sh)
 
-    def _scroll(self, vw, vh):
-        """Keep the cursor in view (a sector's margin), centring on it the first time."""
-        if self.vx0 is None:
-            self.vx0, self.vy0 = self.cx - vw // 2, self.cy - vh // 2
-        if self.cx < self.vx0 + 1:
-            self.vx0 = self.cx - 1
-        elif self.cx > self.vx0 + vw - 2:
-            self.vx0 = self.cx - vw + 2
-        if self.cy < self.vy0 + 1:
-            self.vy0 = self.cy - 1
-        elif self.cy > self.vy0 + vh - 2:
-            self.vy0 = self.cy - vh + 2
+        def cell(wx, wy):
+            return ox + int((wx - vx) / tpc), oy + int((wy - vy) / (tpc * ar))
+
+        def inside(x, y):
+            return ox <= x < ox + vw and oy <= y < oy + vh
+        if not icons.on():
+            # no pictures: the same sheet, a character at a time
+            img = sh.img
+            bx, by = img.shape[0] // vw, img.shape[1] // vh
+            block = img[:vw * bx, :vh * by].reshape(vw, bx, vh, by, 3).mean(axis=(1, 3)).astype(np.uint8)
+            con.rgb["bg"][ox:ox + vw, oy:oy + vh] = block
+            con.rgb["ch"][ox:ox + vw, oy:oy + vh] = ord(" ")
+            for it in sh.items:
+                if it[0] == "unit":
+                    x, y = cell(it[1], it[2])
+                    if inside(x, y):
+                        con.print(x, y, "O" if it[4] == "armour" else "X", fg=SIDE_COLOR[g.player.side if it[3]
+                                  else other_side(g.player.side)], bg=(236, 228, 204))
+                elif it[0] == "you":
+                    x, y = cell(it[1], it[2])
+                    if inside(x, y):
+                        con.print(x, y, "@", fg=(40, 36, 30), bg=(250, 240, 150))
+        # the names of the places, in the map's own hand
+        taken = set()
+        for it in sorted((it for it in sh.items if it[0] == "name"), key=lambda it: -it[4]):
+            if it[4] < self.zoom:                      # (the wider the sheet, the fewer places it names)
+                continue
+            x, y = cell(it[1], it[2])
+            nm = it[3][:16]
+            x0 = x - len(nm) // 2
+            spot = {(xx, y + 1) for xx in range(x0 - 1, x0 + len(nm) + 1)}
+            if inside(x0, y + 1) and inside(x0 + len(nm), y + 1) and not (spot & taken):
+                taken |= spot | {(xx, y) for xx, _ in spot} | {(xx, y + 2) for xx, _ in spot}
+                con.print(x0, y + 1, nm, fg=(52, 46, 38), bg=(232, 224, 198))
+        if icons.on():
+            sitmap.register()
+            icons.under(con, ox, oy, vw, vh, "sitmap|" + token)
+        # the orders on the move: chevrons that march along each arrow
+        phase = int(now() * 3)
+        for it in sh.items:
+            if it[0] == "arrow":
+                path = sitmap.arrow_path(it[1], it[2], 9)
+                for n, (ax, ay) in enumerate(path):
+                    if (n - phase) % 3 == 0:
+                        x, y = cell(ax, ay)
+                        if inside(x, y):
+                            con.print(x, y, "•", fg=(255, 236, 170))
+        # the pencil
+        x, y = cell(self.wx, self.wy)
+        if inside(x, y):
+            col = (250, 150, 110) if self.mode == "attack" else (140, 190, 250) if self.mode == "move" else (255, 240, 140)
+            con.print(x, y, "┼", fg=col)
 
     def on_click(self, tx, ty, b):
         vw, vh = self._view_size()
-        x = (tx - 2) // self._cw()
-        y = (ty - 3) // self._ch()
-        if 0 <= x < vw and 0 <= y < vh and tx >= 2 and ty >= 3 and self.vx0 is not None:
-            self.cx, self.cy = self.vx0 + x, self.vy0 + y
+        if 2 <= tx < 2 + vw and 3 <= ty < 3 + vh and self.view is not None:
+            tpc = self.ZOOMS[self.zoom]
+            self.wx = self.view[0] + (tx - 2 + 0.5) * tpc
+            self.wy = self.view[1] + (ty - 3 + 0.5) * tpc * self._aspect()
+            self._point()
             if self.mode:
                 self._confirm()
         elif not self.mode:
@@ -3911,6 +3966,9 @@ class GeneratingState:
             tb = traceback.format_exc()
             self.app.replace(TextState(self.app, "Something broke", tb.splitlines()))
             return
+        if (self.setup or {}).get("face") is not None and g.player is not None:
+            from . import looks
+            looks.wear(g.player, self.setup["face"], self.setup.get("name") or "")
         from . import runcode, runs
         g.run_code = runcode.make(g.seed, self.args[0], self.args[1], self.args[2], self.setup)
         runs.note(g.run_id, g, code=g.run_code, started=True)

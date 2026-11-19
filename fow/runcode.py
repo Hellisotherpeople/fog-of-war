@@ -44,8 +44,8 @@ def make(seed: int, theatre: str, nation: str, role: str | None, setup: dict | N
                    setup={k: v for k, v in (setup or {}).items()
                           if k in ("scenario", "battlefield", "reality_radius", "difficulty",
                                    "difficulty_custom", "service", "unit", "rank", "name", "traits",
-                                   "kit", "fair", "vehicle", "station", "captured_vehicle",
-                                   "ship", "ship_name", "aircraft")})
+                                   "kit", "fair", "vehicle", "station", "captured_vehicle", "sex",
+                                   "ship", "ship_name", "aircraft", "face")})
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     check = hashlib.sha256(raw).digest()[:2]
     body = _b32(b"\x01" + raw + check)          # (the leading byte keeps the encoding's first bits)

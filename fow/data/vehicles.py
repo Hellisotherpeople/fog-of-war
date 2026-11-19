@@ -594,7 +594,7 @@ plane("i16", "Polikarpov I-16", "fighter", ["ussr", "china"], (1935, 1943), spee
       guns=((45, 10, 30),), bombs=((250, 5, 2),), freq=6)
 plane("pe2", "Pe-2", "divebomber", ["ussr"], (1941, 1950), speed=8, hp=120,
       guns=((50, 10, 10),), bombs=((500, 7, 2),), freq=6)
-plane("po2", "Po-2 'Night Witch'", "nightbomber", ["ussr"], (1941, 1950), speed=3, hp=30,
+plane("po2", "Po-2", "nightbomber", ["ussr"], (1941, 1950), speed=3, hp=30,
       guns=(), bombs=((250, 5, 2),), night=True, freq=6,
       sound="the rattle of a biplane engine, cutting out")
 plane("bf109", "Bf 109", "fighter", ["germany", "finland", "hungary", "romania", "italy"],

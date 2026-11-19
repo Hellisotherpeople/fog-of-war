@@ -1,23 +1,15 @@
-"""Quality is read off the gun, and captured maps are worth something.
-
-    python -m pytest tests/test_quality_and_maps.py
-"""
+"""Quality is read off the gun, and captured maps are worth something."""
 from __future__ import annotations
 
-import os
-import sys
+from scene import field, man, play, post
 
-from test_smoke import Game, FakeApp  # noqa: F401  (isolated saves and headless SDL first)
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from fow import quality  # noqa: E402
-from fow import tasks  # noqa: E402
-from fow.ai import switch_weapon  # noqa: E402
-from fow.data.items import ITEMS  # noqa: E402
-from fow.entities import Item  # noqa: E402
-from fow.intelligence import study  # noqa: E402
-from fow.play import PlayState  # noqa: E402
+from fow import quality
+from fow import tasks
+from fow.ai import switch_weapon
+from fow.constants import other_side
+from fow.data.items import ITEMS
+from fow.entities import Item
+from fow.intelligence import study
 
 
 def test_quality_orders_the_arsenal_sensibly():
@@ -26,18 +18,21 @@ def test_quality_orders_the_arsenal_sensibly():
     assert quality.better(ITEMS["mg42"], ITEMS["m1903"]) == 1
     assert quality.better(ITEMS["m1903"], ITEMS["mg42"]) == -1
     assert quality.better(ITEMS["m1911"], ITEMS["m1911"]) == 0
-    assert "Exceptional" in quality.words(ITEMS["mg42"]) or "Fine" in quality.words(ITEMS["mg42"])
-    assert quality.words(ITEMS["m1_garand"]).endswith(".")
+    said = [quality.words(ITEMS[tid]) for tid in ("mg42", "m1903", "m1911")]
+    assert all(said) and len(set(said)) == 3        # (each grade has its own word for it)
 
 
 def test_ai_takes_the_better_gun():
-    g = Game("bocage44", "usa", seed=2, setup={"battlefield": "standard", "seamless": False})
-    a = next(a for a in g.actors if a.side == g.player.side and not a.is_player and a.weapon is not None)
-    a.add_item(Item("m1903"))
-    for i in (x for x in list(a.inv) if x.t.kind == "gun"):
-        i.loaded = i.t.mag
+    g = field()
+    a = man(g, 14, 10)
+    for i in list(a.inv):                           # (his issue: a pistol and nothing else)
+        a.remove_item(i)
+    pistol, rifle = Item("m1911"), Item("m1903")
+    assert a.add_item(pistol) is not None and a.add_item(rifle) is not None
+    pistol.loaded, rifle.loaded = pistol.t.mag, rifle.t.mag
+    a.weapon = pistol
     switch_weapon(g, a)
-    assert a.weapon.tid == "m1903"                  # better than his issue SMG
+    assert a.weapon is rifle
     assert tasks._wanted("weapons", Item("m1903"), a) is False    # already has one
     assert tasks._wanted("weapons", Item("m1911"), a) is False    # worse
     assert tasks._wanted("weapons", Item("mg42"), a) is True      # much better, and loaded
@@ -46,29 +41,31 @@ def test_ai_takes_the_better_gun():
 
 
 def test_captured_map_marks_their_defences():
-    g = Game("bocage44", "usa", seed=3, setup={"battlefield": "standard", "seamless": False})
+    g = field()
     p = g.player
-    enemy = "axis"
+    theirs = other_side(p.side)
+    nest = post(g, "mg_nest", 40, 20, side=theirs)
+    post(g, "depot", 20, 30)                        # (one of ours: not on their map)
     it = Item("marked_map")
-    it.data = {"side": enemy, "unit": "a German company", "written": g.turn, "positions": []}
-    rec = next((r for r in g.map.gen_positions if r.get("side") == enemy), None)
-    if rec is not None:
-        it.data["positions"] = [(9991, rec["x"], rec["y"])]
+    it.data = {"side": theirs, "unit": "a German company", "written": g.turn, "positions": []}
     learned = study(g, p, it)
-    assert learned and any("defence" in w or "positions" in w for w in learned)
-    assert p.ai["map_intel"], "the defensive layout should leave pencil notes on the map"
+    assert learned
+    notes = p.ai["map_intel"]
+    assert [n["kind"] for n in notes] == ["mg_nest"]
+    assert max(abs(notes[0]["x"] - nest["x"]), abs(notes[0]["y"] - nest["y"])) <= 1      # (a hurried pencil)
+    assert any(c.kind == "mg" and max(abs(c.x - nest["x"]), abs(c.y - nest["y"])) <= 1
+               for c in g.brains[p.side].contacts.values())
     assert it.data.get("studied") == g.turn
-    assert learned == study(g, p, it) or "already" in study(g, p, it)[0]
+    again = study(g, p, it)
+    assert again != learned and len(again) == 1 and len(p.ai["map_intel"]) == 1          # read once, learned once
 
 
 def test_captured_map_is_a_map_and_shows_in_the_look_box():
     from fow import icons
-    it = Item("marked_map")
-    assert it.t.tool == "map"
+    assert Item("marked_map").t.tool == "map"
     assert icons.item_key(Item("m1_garand"))
-    ps = PlayState(FakeApp(), Game("bocage44", "usa", seed=4, setup={"battlefield": "standard",
-                                                                    "seamless": False}))
+    ps = play(field())
     it = Item("m1_garand")
     lines = ps.examine_lines(it)
-    assert any("carry" in l[0].lower() or "Serviceable" in l[0] or "Well made" in l[0] for l in lines)
+    assert (quality.words(it.t), quality.color(it.t)) in lines              # how well made, in its own colour
     assert not any(l[0].startswith("  ") and len(l[0]) > 40 for l in lines)  # no ASCII art rows

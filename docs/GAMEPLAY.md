@@ -148,6 +148,17 @@ General of the Army, Marshal of the Soviet Union...).
 list first: the next objective, the enemy positions your side knows of, the other objectives. Enter
 takes the first; you can still pick any spot on the map, and Tab steps the cursor through the list.
 
+**The order is shown before it is given.** While you pick the spot, the map draws what the section will
+do: the way it will go, green where it is out of the enemy's sight (as your side knows him), amber where
+he may see it, red where it crosses under his guns, over a wash of that same danger on the ground; the
+yards, the minutes and the exposed stretch are in the line at the top. A flank is settled as a section
+leader settles it: which hand to go round by (the better one, or `s` for the other), the party that
+goes and its position, the gun and its number two who stay and fire. What is shown is what the men
+then do: the order carries that hand and that party with it. The plan stays pencilled faintly on the
+ground while it is carried out. The danger wash can be left on at any time (`X`, Read the danger), as the
+going can (`X`, Read the ground); and on the war map (`m`, nearest scale) your company's plan is drawn as
+the staff draw it: the main effort and the supporting attack as arrows, the guns' line of fire in orange.
+
 **Tasks.** Between the fighting a leader sends his men round the dead and the dumps: for
 ammunition that fits their weapons, for dressings and morphine, for grenades and weapons, or for
 the enemy's papers and maps, which come to you (for the intelligence officer). He has the wounded
@@ -1148,7 +1159,7 @@ Each side keeps shared maps (`fow/brain.py`):
 | **flee** | Threat distance × −1.2, rescanned. Routing men run intelligently instead of into corners. |
 | **home** | Covered route back to your own map edge, used for retreats. |
 | **objective** | Covered approaches to each objective. |
-| **flank** | Per squad: routes to tiles on the enemy's flank that have a line of fire on a machine gun or bunker. |
+| **flank** | Per squad: routes to tiles on the enemy's flank that have a line of fire on a machine gun or bunker, on the hand the order named (`maneuver.py` settles it; the left and the right are separate maps). |
 | **vehicle** | Routes for tracked or wheeled vehicles, with crushing costs. |
 
 Soldiers roll downhill on a weighted sum of these. Behaviour states only change the weights. The

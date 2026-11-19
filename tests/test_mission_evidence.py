@@ -1,32 +1,32 @@
 """Orders need the stated result; a boundary, an absent target or a timer is not that result."""
 from unittest.mock import patch
 
-from test_command_realism import scene, soldier
-from test_smoke import Game
+from scene import Game, command_field, move, objective, post, soldier, vehicle
 from fow import agents, mission_evidence as evidence, scenarios
-from fow.entities import Vehicle
 
 
 def mission(g, kind, stage, **fields):
-    ms = dict(kind=kind, stage=stage, sid='encircled' if kind == 'breakout' else kind,
-              start=g.turn, _start_sector=g.sector, authority=18, text='Carry out the mission.', **fields)
+    """The player's mission as a briefing leaves it (`sid` is the scenario it came from: the kind, unless given)."""
+    fields.setdefault('sid', 'encircled' if kind == 'breakout' else kind)
+    ms = dict(kind=kind, stage=stage, start=g.turn, _start_sector=g.sector, authority=18,
+              text='Carry out the mission.', **fields)
     g.mission = ms
     evidence.prepare(g, ms)
     return ms
 
 
 def rally(g, ms):
-    rec = dict(kind='hq', side=g.player.side, x=50, y=30, rect=(46,26,9,9))
-    g.map.gen_positions.append(rec)
+    post(g, 'hq', 50, 30, half=4)
     g.sector.control = g.player.side
-    g.sector.installations.append(['hq', g.player.side, True])
+    staff = soldier(g,50,30,role='adjutant',rank=8)
     ms['rally_destination'] = dict(kind='hq', label='friendly rally post', sector=(g.sector.x,g.sector.y),
-        point=(50,30), world=(g.sector.x*g.map_w+50,g.sector.y*g.map_h+30))
-    return soldier(g,51,30,role='adjutant',rank=8)
+        point=(50,30), world=evidence.world_pos(g, staff))   # (where the game itself says that tile is)
+    move(g, staff, (51,30))
+    return staff
 
 
 def test_one_step_and_sector_flag_cannot_complete_breakout_or_award_medal():
-    g = scene()
+    g = command_field()
     companion = soldier(g,12,10)
     ms = mission(g,'breakout','break',roster=[g.player.id,companion.id])
     rally(g,ms)
@@ -47,7 +47,7 @@ def test_one_step_and_sector_flag_cannot_complete_breakout_or_award_medal():
 
 
 def test_dead_rally_staff_cannot_report_a_success():
-    g = scene()
+    g = command_field()
     ms = mission(g,'evader','evade')
     staff = rally(g,ms)
     g.player.x,g.player.y = 50,30
@@ -66,7 +66,7 @@ def test_encircled_start_has_a_group_inside_the_field_and_real_blocking_units():
 
 
 def test_patrol_does_not_use_contacts_collected_by_the_rest_of_the_army():
-    g = scene()
+    g = command_field()
     ms = mission(g,'patrol','observe',need=2,base=0,home='S')
     g.brains[g.player.side].contacts = {i:object() for i in range(8)}
     with patch('fow.orders.governing', return_value={'key':'mission'}):
@@ -81,7 +81,7 @@ def test_patrol_does_not_use_contacts_collected_by_the_rest_of_the_army():
 
 
 def test_sniper_mission_counts_qualifying_enemy_targets_not_global_kills():
-    g = scene()
+    g = command_field()
     ms = mission(g,'sniper','hunt',need=2,base=0)
     g.player.kills = 50
     scenarios.update(g)
@@ -97,7 +97,7 @@ def test_sniper_mission_counts_qualifying_enemy_targets_not_global_kills():
 
 
 def test_empty_artillery_site_and_missing_assassination_target_are_not_destroyed():
-    g = scene()
+    g = command_field()
     ms = mission(g,'raid','destroy',base=0,rec=dict(kind='artillery',rect=(30,20,5,5),x=32,y=22))
     scenarios.update(g)
     assert ms['stage'] == 'destroy'
@@ -107,11 +107,9 @@ def test_empty_artillery_site_and_missing_assassination_target_are_not_destroyed
 
 
 def test_hold_does_not_count_time_spent_away_and_capture_requires_enemy_armour_defeated():
-    g = scene()
-    for ob in g.map.objectives:
-        ob.owner = g.player.side
+    g = command_field()
+    ob = objective(g, 40, 30, owner=g.player.side)
     ms = mission(g,'hold','hold',until=g.turn+10)
-    ob = g.map.objectives[0]
     g.player.x,g.player.y = ob.pos
     scenarios.update(g)
     g.player.x,g.player.y = 1,1
@@ -123,9 +121,10 @@ def test_hold_does_not_count_time_spent_away_and_capture_requires_enemy_armour_d
     g.turn += 10
     scenarios.update(g)
     assert ms['stage'] == 'done'
-    tank = Vehicle('m4','axis','germany',30,20)
-    g.vehicles.append(tank)
-    ms = mission(g,'take','take',armour_targets=[tank.id],capture_required=True)
+    # a tank hunt is for their tanks, not the ground under them: standing on ground already ours wins nothing
+    tank = vehicle(g,30,20,'pz4',side='axis')
+    ms = mission(g,'take','take',sid='tank_hunt',capture_required=True)
+    assert ms['armour_targets'] == [tank.id] and ob.owner == g.player.side
     scenarios.update(g)
     assert ms['stage'] == 'take'
     tank.dead = True
@@ -134,7 +133,7 @@ def test_hold_does_not_count_time_spent_away_and_capture_requires_enemy_armour_d
 
 
 def test_rail_sabotage_needs_actual_rails_destroyed_and_escape_needs_distance():
-    g = scene()
+    g = command_field()
     for x in range(25,35):
         g.map.set(x,20,'rail')
     g.map.refresh()
@@ -152,7 +151,7 @@ def test_rail_sabotage_needs_actual_rails_destroyed_and_escape_needs_distance():
 
 
 def test_destroyed_drop_is_not_recovered_supplies():
-    g = scene()
+    g = command_field()
     ms = mission(g,'agent','collect',task='receive_drop')
     g.agent = dict(drops=[dict(id=123,mission=True,state='dropped',n_items=10,dz=(20,20))])
     done = []
@@ -164,7 +163,7 @@ def test_drop_recovery_carries_real_items_into_cover():
     from collections import Counter
     from fow.entities import Item
     from fow.tasks import _gather_drop
-    g = scene()
+    g = command_field()
     p = g.player
     item = Item('bandage')
     item.data = dict(drop=123)
@@ -246,7 +245,7 @@ def test_sea_rescue_requires_slowing_and_recovery_work():
 def test_flight_return_uses_landing_approach_and_does_not_land_at_cruise_altitude():
     from fow.skysea import SkySea, Plane
     from fow.skysea_missions import check
-    g = scene()
+    g = command_field()
     ss = SkySea(g,g.sector.x,g.sector.y)
     plane = Plane('p47',g.player.side,'usa',1,1,0,2000,kmh=300,rng=g.rng)
     plane.player = True

@@ -443,11 +443,12 @@ class SideBrain:
         self.local_cache[key] = mp
         return mp
 
-    def flank_map(self, key, tx: int, ty: int, from_x: float, from_y: float, rmin=6, rmax=22):
+    def flank_map(self, key, tx: int, ty: int, from_x: float, from_y: float, rmin=6, rmax=22, side=0):
         """Approach map to tiles with a line of fire on (tx,ty) from a flank.
 
         The frontal axis is from the target toward (from_x, from_y) - where our
-        main body is.  Goal tiles sit 50-130 degrees off that axis.
+        main body is.  Goal tiles sit 50-130 degrees off that axis: on either hand, or
+        (side -1 or 1) only on the left or the right as our men look at the enemy.
         """
         g = self.game
         cached = self.flank_cache.get(key)
@@ -467,6 +468,9 @@ class SideBrain:
         al = math.hypot(ax, ay) or 1.0
         cosang = (xs * ax + ys * ay) / (dist * al + 1e-6)
         goal_local = vis & (dist >= rmin) & (dist <= rmax) & (cosang < 0.62) & (cosang > -0.6)
+        if side:
+            # (the map's y runs down: this cross product is positive on the right hand of a man facing the target)
+            goal_local &= ((xs * ay - ys * ax) * side) > 0
         goals = np.zeros((w, h), bool)
         goals[x0:x1, y0:y1] = goal_local
         goals &= self.cost > 0

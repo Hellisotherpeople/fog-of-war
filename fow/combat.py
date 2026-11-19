@@ -59,8 +59,8 @@ def recoil_per_round(a, t) -> float:
         r *= 0.7                                  # on its bipod
     from .skills import recoil_mult
     r *= recoil_mult(a)                           # a trained shoulder holds it down; a tired one doesn't
-    if "strong" in a.traits:
-        r *= 0.85
+    from .physique import recoil_mult as held
+    r *= held(a)                                  # (shoulders and weight behind the butt: his body's, not a trait's)
     if "shaky" in a.traits:
         r *= 1.15
     return r

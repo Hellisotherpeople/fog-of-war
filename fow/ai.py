@@ -21,6 +21,7 @@ import numpy as np
 import tcod
 
 from . import actions as A
+from . import maneuver as _maneuver
 from . import tiles as T
 from . import translate
 from .brain import contact_kind
@@ -1481,6 +1482,11 @@ def soldier_act(game, a) -> int:
         return banzai_act(game, a, vis)
     if sstate == "retreat":
         return retreat_act(game, a, vis)
+    if sstate == "flank" and sq is not None and not _maneuver.goes_round(sq, a) and not (vis and near_enemy < 10) \
+            and sq.__dict__.get("rep", {}).get("flank") and sq.order.kind == "flank":
+        c = suppress_order_act(game, a, sq)        # the party that stays keeps his head down while the rest go round
+        if c:
+            return c
     if sstate == "suppress" and not (vis and near_enemy < 10):
         c = suppress_order_act(game, a, sq)
         if c:
@@ -1498,13 +1504,15 @@ def soldier_act(game, a) -> int:
         c = return_fire(game, a, sq, fo)
         if c:
             return c
-    if sq is not None and game.turn - sq.last_contact < 12:
+    # (the party going round goes round: it is the party that stays that keeps the enemy's head down)
+    rounding = sstate == "flank" and sq is not None and _maneuver.goes_round(sq, a)
+    if sq is not None and game.turn - sq.last_contact < 12 and not rounding:
         c = suppress_known(game, a, sq)
         if c:
             return c
     if sq is not None and not leashed(sq) and sstate in ("flank", "assault", "bound") and ai.get("to_aid") is None:
         team = a.id % 2                               # (the walking wounded aren't in the bounds: they're going back)
-        if sstate != "bound" or team == sq.phase:
+        if (sstate != "bound" or team == sq.phase) and (sstate != "flank" or rounding):
             c = maneuver_step(game, a, sq, sstate, None)
             if c:
                 return c
@@ -1573,7 +1581,7 @@ def engage_act(game, a, vis, sq, sstate) -> int:
             moving = True
         elif sstate == "assault":
             moving = rng.random() < J.goes(game, a, sq)      # (his nerve, and what he thinks of who ordered it)
-        elif sstate == "flank" and team == 0:
+        elif sstate == "flank" and _maneuver.goes_round(sq, a):
             moving = True
     if sq is not None and sq.player_led and not a.is_player and sq.order.kind == "follow":
         # stay near the player-leader, whatever the enemy is doing
@@ -1852,7 +1860,18 @@ def maneuver_step(game, a, sq, sstate, target) -> int | None:
         return do_step(game, a, st)
     if sstate == "flank" and sq is not None and sq.flank_target is not None:
         fx, fy = sq.flank_target
-        mp = brain.flank_map(("sq", sq.id), fx, fy, anc[0] if anc else a.x, anc[1] if anc else a.y)
+        # the way round the leader settled on when the order came (maneuver.bind): the same side, and the
+        # same axis however far round the party has got
+        fl = sq.__dict__.get("rep", {}).get("flank")
+        if fl and tuple(fl.get("target") or ()) == (fx, fy):
+            mp = brain.flank_map(("sq", sq.id, fl["side"], fx, fy), fx, fy, fl["origin"][0], fl["origin"][1],
+                                 side=fl["side"])
+            # (the party keeps together round its own middle, not round a leader who stayed with the gun)
+            party = [m for m in sq.active_members() if _maneuver.goes_round(sq, m)]
+            if party:
+                anc = (sum(m.x for m in party) // len(party), sum(m.y for m in party) // len(party))
+        else:
+            mp = brain.flank_map(("sq", sq.id), fx, fy, anc[0] if anc else a.x, anc[1] if anc else a.y)
         if mp is not None:
             if int(mp.item(a.x, a.y)) <= 1:
                 return None

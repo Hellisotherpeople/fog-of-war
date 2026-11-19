@@ -4,15 +4,13 @@ import pickle
 import numpy as np
 import pytest
 
-from test_command_realism import scene, soldier, radio, unradio
-from test_smoke import FakeApp
+from scene import Game, command_field, play, soldier, radio, unradio
 from fow import career, recognition, contacts, orders, objective_travel, prosody
 from fow.data import rank_profiles as ranks
-from fow.play import PlayState
 
 
 def test_rank_branches_keep_identity_authority_and_save_choices():
-    g = scene()
+    g = command_field()
     p = g.player
     p.rank = 4
     radio(p)
@@ -35,7 +33,7 @@ def test_rank_branches_keep_identity_authority_and_save_choices():
 
 
 def test_runner_orders_require_real_arrival():
-    g = scene()
+    g = command_field()
     p = g.player
     p.rank = 2
     unradio(p)
@@ -57,8 +55,7 @@ def test_runner_orders_require_real_arrival():
 
 
 def test_promotion_aboard_preserves_crew_position_without_assigning_an_army_billet():
-    from fow.game import Game
-    g = Game('omaha44','usa',seed=7,setup={'service':'navy','scenario':'sea:carrier','rank':2})
+    g = Game('omaha44','usa','sailor',seed=7,setup={'service':'navy','scenario':'sea:carrier','rank':2})
     assert g.domain == 'aboard'
     radio(g.player)
     recognition.state(g)['credited'] = 50
@@ -70,24 +67,24 @@ def test_promotion_aboard_preserves_crew_position_without_assigning_an_army_bill
 
 
 def test_promotion_screen_pauses_objective_travel_immediately():
-    g = scene()
+    g = command_field()
     g.player.rank = 2
     radio(g.player)
     recognition.state(g)['credited'] = 100
-    ps = PlayState(FakeApp(), g)
+    ps = play(g)
     ps.objective_auto = True
     before = g.turn
-    assert career.consider(g) and career.present(ps)
-    assert ps.popups[-1].title == 'Field promotion — orders received'
+    assert career.consider(g) and not ps.popups and career.present(ps)
+    assert len(ps.popups) == 1                      # (the paper is in his hand, and nothing goes on behind it)
     assert not ps.objective_auto and g.turn == before and g.player.rank == 2
 
 
 def test_promotion_arrives_mid_walk_and_on_autopilot():
-    g = scene()
+    g = command_field()
     g.player.rank = 2
     radio(g.player)
     recognition.state(g)['credited'] = 100
-    ps = PlayState(FakeApp(), g)
+    ps = play(g)
     for held in ("travel", "autopilot"):
         assert career.consider(g)
         if held == "travel":
@@ -97,14 +94,13 @@ def test_promotion_arrives_mid_walk_and_on_autopilot():
             ps.travel_path = None
             g.__dict__["autopilot"] = True
         recognition.state(g)['show_promotion'] = True
-        assert career.present(ps)
-        assert ps.popups[-1].title == 'Field promotion — orders received'
+        assert career.present(ps) and len(ps.popups) == 1, held
         ps.popups.clear()
     g.__dict__.pop("autopilot", None)
 
 
 def test_objective_travel_uses_normal_world_turns_and_stops_for_contact():
-    g = scene()
+    g = command_field()
     p = g.player
     staff = soldier(g, 22, 10, role='quartermaster')
     staff.squad.kind = 'staff'
@@ -113,10 +109,7 @@ def test_objective_travel_uses_normal_world_turns_and_stops_for_contact():
     g.sector.control = p.side
     g.support.queue.clear()
     g.shells.clear()
-    app = FakeApp()
-    app.settings.update(fast_quiet=False, autosave=False)
-    ps = PlayState(app, g)
-    app.states = [ps]
+    ps = play(g)
     g.player_fov()
     with patch('fow.senses.player_can_see_actor', return_value=True):
         assert orders.focus(g, contacts.request(g, 'supply'))
@@ -136,8 +129,8 @@ def test_objective_travel_uses_normal_world_turns_and_stops_for_contact():
 
 
 def test_autotravel_does_not_execute_fire_orders():
-    g = scene()
-    ps = PlayState(FakeApp(),g)
+    g = command_field()
+    ps = play(g)
     ps.objective_auto = True
     ps.mark_interrupt()
     with patch('fow.objective_travel.active', return_value={'key':'fire'}), patch.object(ps,'cmd_do_order') as action:

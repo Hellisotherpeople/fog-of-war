@@ -192,13 +192,13 @@ def _ask(game, a, sq, n, key, tool, tell):
         if a.add_item(got) is None:
             game.map.add_item(a.x, a.y, got)
         if a.is_player:
-            game.msg(f"{game.name_of(o).capitalize()} digs a ration out of his pack for you.", "good")
+            game.msg(f"{game.name_of(o).capitalize()} digs a ration out of {o.his} pack for you.", "good")
     else:
         o.consume_use(it)
         n["thirst"] *= 0.4
         a.stamina = min(100.0, a.stamina + 5)
         if a.is_player:
-            game.msg(f"{game.name_of(o).capitalize()} passes you his canteen.", "good")
+            game.msg(f"{game.name_of(o).capitalize()} passes you {o.his} canteen.", "good")
         else:
             tally(game, "drinks")
     if not a.is_player:
@@ -218,7 +218,7 @@ def _feed_men_first(game, a, sq, it, n):
             from . import speechdir
             speechdir.shared(game, a, o)
             if a.is_player:
-                game.msg(f"You give {game.name_of(o)} your ration. He needs it more.", "good")
+                game.msg(f"You give {game.name_of(o)} your ration. {o.He} needs it more.", "good")
             else:
                 tally(game, "shared")
             return 200

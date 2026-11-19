@@ -729,7 +729,11 @@ class VoiceBank:
         delivery = emotion or style
         acoustic = "radio" if style == "radio" else "scream" if delivery in ("scream", "pain") else \
             "shout" if delivery in ("shout", "panic", "urgent", "yell", "hoarse") else "talk"
-        if spk.voice is None:
+
+        def gibberish():
+            """The rhythm of the line without its words: no synthesiser, or one that couldn't say it."""
+            if not any(c.isalpha() for c in line):
+                return None                         # (a pause, a row of dots: nothing to mouth)
             key = ("babble", line, round(spk.pitch, 2), spk.female, style, delivery)
             clip = self.clips.get(key)
             if clip is None:
@@ -737,11 +741,14 @@ class VoiceBank:
                 clip = shape(process(babble(line, rng, spk.pitch, spk.female), acoustic, rng), delivery, SR)
                 self._store(key, clip)
             return clip
+
+        if spk.voice is None:
+            return gibberish()
         # English from a man whose language isn't (Options: your side speaks English): his own voice reads it
         accent = spk.locale[:2] if english and not spk.locale.startswith("en") else None
         text = line if accent else native(line, spk.locale)
         if not text:
-            return None
+            return None if warm else gibberish()    # (words the synthesiser has no script for: the rhythm of them)
         rate = STYLES.get(delivery, STYLES["talk"]).rate
         rk = self._key(spk, text, rate, accent)
         ck = ("expressive-v2", rk, round(spk.pitch, 2), style, delivery, spk.rough, spk.tilt)
@@ -750,8 +757,9 @@ class VoiceBank:
             return clip
         with self.lock:
             raw = self.ready.get(rk)
-            if raw is None:
-                if rk not in self.failed and (rk not in self.queued or not warm and rk not in self.urgent):
+            lost = raw is None and rk in self.failed
+            if raw is None and not lost:
+                if rk not in self.queued or not warm and rk not in self.urgent:
                     if not warm and idle and self.live >= self.MAX_LIVE:
                         return None                 # (behind already: this one is let go rather than queued)
                     self.queued.add(rk)
@@ -764,6 +772,8 @@ class VoiceBank:
                     order = (2, self._seq) if warm else (1 if idle else 0, -self._seq)
                     self.jobs.put((*order, (rk, spk.voice, text, rate, spk.pbas, accent)))
                 return None
+        if lost:
+            return None if warm else gibberish()    # (the render failed: he is heard all the same, if not understood)
         x, sr = raw
         seed = int(hashlib.sha1(str(ck).encode()).hexdigest()[:8], 16)
         clean = grain(_resample(x, sr, SR, spk.pitch), spk.rough, spk.tilt, seed)

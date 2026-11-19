@@ -1,17 +1,22 @@
-"""Procedural battlefield generation.
+"""A piece of the ground, made on a sheet.
 
-generate(spec) builds a GameMap for one strategic sector.  spec keys:
-  biome, climate, seed, attacker_edge (N/S/E/W or None), defender_side, fort (0-3),
-  river (None | 'h' | 'v'), sea_edge (None | edge), roads (list of edges to connect),
-  intensity (pre-battle damage 0..2), name, special (set)
+generate(spec) builds a GameMap for one kept piece of the country.  The country itself is terrain.py's
+(a function of world coordinates): spec says where the sheet lies (`origin`, in world tiles) and gives the
+`world` to read; a spec with neither is a field on its own, all one kind of country (terrain.lone).
+Other spec keys: biome, climate, seed, w, h, attacker_edge (the edge the enemy lies beyond, or None),
+defender_side (who holds the ground), fort (0-3), front (front.Front, for where the works are dug),
+sea_edge (a landing beach's edge), installations, intensity (pre-battle damage 0..2), name, special (set).
 """
 from __future__ import annotations
 
+import bisect
 import random
+import zlib
 
 import numpy as np
 import tcod
 
+from . import terrain
 from . import tiles as T
 from .constants import MAP_H, MAP_W
 from .gamemap import GameMap, Mine, Objective
@@ -92,12 +97,22 @@ STYLE = {
 
 
 class Gen:
+    """One piece of the ground, made on its own sheet.
+
+    The country itself comes from terrain.py, which answers for any world coordinate: so the sheet has an
+    origin, and every layer below (the kind of country, the fields, the woods, the roads, the streets of a
+    town) is read off the world and not drawn on the sheet.  What is put down on this sheet alone - a
+    windmill, a trench, a depot - keeps inside it."""
+
     def __init__(self, spec: dict):
         self.spec = spec
         self.seed = spec.get("seed", 1)
         self.rng = random.Random(self.seed)
         self.w = spec.get("w", MAP_W)
         self.h = spec.get("h", MAP_H)
+        self.world = spec.get("world") or terrain.lone(spec)
+        self.ox, self.oy = spec.get("origin", (0, 0))
+        self.private = bool(spec.get("private"))            # a village's own sheet, made to be laid on the ground
         self.m = GameMap(self.w, self.h, self.seed)
         self.m.biome = spec.get("biome", "farmland")
         self.m.climate = spec.get("climate", "summer")
@@ -110,16 +125,36 @@ class Gen:
         self.att = spec.get("attacker_edge")
         self.fort = spec.get("fort", 0)
         self.k = (self.w * self.h) / float(MAP_W * MAP_H)    # how much more country than the standard field
+        wd = self.world
+        self.gx, self.gy = np.meshgrid(np.arange(self.ox, self.ox + self.w, dtype=np.int64),
+                                       np.arange(self.oy, self.oy + self.h, dtype=np.int64), indexing="ij")
+        self.home = wd.cell((self.ox + self.w // 2) // wd.cw, (self.oy + self.h // 2) // wd.ch)
+        # which country each tile lies in (one tile further east and south, for where the fields end)
+        self.cidx, self.cells, shore = wd.country(self.ox, self.oy, self.w + 1, self.h + 1)
+        self.cid = self.cidx[:self.w, :self.h]
+        self.shore = shore[:self.w, :self.h]                # 1 the land's edge on a coast, 2 the shallows
+        self.river_d = np.full((self.w, self.h), 1e6, np.float32)   # how far each tile is from a river's middle
+        self.wet: list = []                                 # (how deep in the water's hollow 0..1, the level)
+        self._nz: dict = {}
+        self._laid: list = []
 
     # ---------------------------------------------------------------- helpers
     def key(self, name: str) -> str:
         return self.pal.get(name, name)
 
     def noise(self, scale=0.05, octaves=4, salt=0) -> np.ndarray:
-        n = tcod.noise.Noise(2, algorithm=tcod.noise.Algorithm.SIMPLEX, octaves=octaves,
-                             seed=(self.seed * 7919 + salt) & 0x7FFFFFFF)
-        ox, oy = self.rng.uniform(0, 1000), self.rng.uniform(0, 1000)
-        return n.sample_ogrid([np.arange(self.w) * scale + ox, np.arange(self.h) * scale + oy])
+        """The world's noise under this sheet (read it, don't write on it: the next caller gets the same array)."""
+        n = self._nz.get((scale, salt))
+        if n is None:
+            n = self._nz[(scale, salt)] = terrain.field(self.world.seed, salt, self.ox, self.oy, self.w, self.h, scale)
+        return n
+
+    def rand(self, salt=0) -> np.ndarray:
+        """A number in [0, 1) for every tile, the same for that tile on any sheet."""
+        return terrain.hash01(self.gx, self.gy, self.world.seed * 31 + salt)
+
+    def _where(self, where=None) -> np.ndarray:
+        return ~self.protected if where is None else where & ~self.protected
 
     def put(self, x, y, key, force=False):
         if 0 <= x < self.w and 0 <= y < self.h and (force or not self.protected[x, y]):
@@ -133,25 +168,16 @@ class Gen:
             return False
         return not self.protected[x0:x1 + 1, y0:y1 + 1].any()
 
+    def _crosses(self, x0, y0, bw, bh) -> bool:
+        """Would a building here lie across the edge of the piece of ground it's kept in?  (A house is kept
+        whole, with its floors, by one piece; a village is not, and lies across as many as it likes.)"""
+        wd = self.world
+        ax, ay = self.ox + x0, self.oy + y0
+        return (ax - 1) // wd.cw != (ax + bw + 1) // wd.cw or (ay - 1) // wd.ch != (ay + bh + 1) // wd.ch
+
     def mask_where(self, keys) -> np.ndarray:
         ids = [T.ID[k] for k in keys]
         return np.isin(self.m.t, ids)
-
-    def defender_half(self) -> np.ndarray:
-        """Boolean mask of the half of the map nearest the defender (away from attacker)."""
-        m = np.zeros((self.w, self.h), bool)
-        a = self.att
-        if a == "N":
-            m[:, self.h // 2:] = True
-        elif a == "S":
-            m[:, :self.h // 2] = True
-        elif a == "W":
-            m[self.w // 2:, :] = True
-        elif a == "E":
-            m[:self.w // 2, :] = True
-        else:
-            m[:] = True
-        return m
 
     def depth_coord(self, x, y) -> float:
         """0 at attacker edge, 1 at defender edge."""
@@ -174,22 +200,22 @@ class Gen:
         x = int(depth * (self.w - 1)) if a == "W" else int((1 - depth) * (self.w - 1))
         return x, int(lateral * (self.h - 1))
 
-    # ---------------------------------------------------------------- base layers
-    def base_ground(self, tall_amt=0.15, mud_amt=0.08):
+    # ---------------------------------------------------------------- the layers of a country
+    def base_ground(self, where=None, tall_amt=0.15, mud_amt=0.08):
         n1 = self.noise(0.06, salt=1)
         n2 = self.noise(0.11, salt=2)
-        g = T.ID[self.key("ground")]
-        self.m.t[:] = g
-        self.m.t[n1 > 1 - tall_amt * 2.2] = T.ID[self.key("tall")]
-        self.m.t[n2 > 1 - mud_amt * 2.5] = T.ID[self.key("ground2")]
+        w = self._where(where)
+        t = self.m.t
+        t[w] = T.ID[self.key("ground")]
+        t[w & (n1 > 1 - tall_amt * 2.2)] = T.ID[self.key("tall")]
+        t[w & (n2 > 1 - mud_amt * 2.5)] = T.ID[self.key("ground2")]
 
-    def forests(self, amount=0.2, density=0.55, scale=0.035, bush=0.35, salt=3,
+    def forests(self, where=None, amount=0.2, density=0.55, scale=0.035, bush=0.35, salt=3,
                 tree=None, tree2=None):
         n = self.noise(scale, salt=salt)
         thresh = 1 - amount * 2.2
-        mask = (n > thresh) & ~self.protected
-        r = np.random.default_rng(self.seed + salt)
-        rnd = r.random((self.w, self.h))
+        mask = (n > thresh) & self._where(where)
+        rnd = self.rand(salt)
         t1 = T.ID[tree or self.key("tree")]
         t2 = T.ID[tree2 or self.key("tree2")]
         b = T.ID[self.key("bush")]
@@ -199,21 +225,78 @@ class Gen:
         self.m.t[mask & (rnd >= density) & (rnd < density + bush * (1 - density))] = b
         return mask
 
-    def scatter(self, key, prob, where=None):
-        r = np.random.default_rng(self.rng.randint(0, 10 ** 9))
-        mask = r.random((self.w, self.h)) < prob
-        mask &= ~self.protected
-        if where is not None:
-            mask &= where
+    def scatter(self, key, prob, where=None, salt=0):
+        mask = (self.rand(zlib.crc32(key.encode()) % 100000 + 1000 + salt) < prob) & self._where(where)
         self.m.t[mask] = T.ID[key]
+
+    def ridges(self, where=None, amount=0.08, key="cliff", scale=0.03, salt=40):
+        n = self.noise(scale, octaves=3, salt=salt)
+        ridge = (np.abs(n) < amount) & self._where(where)
+        # passes
+        ridge &= self.noise(0.1, salt=salt + 1) < 0.45
+        self.m.t[ridge] = T.ID[key]
+        return ridge
+
+    def lakes(self, where=None, amount=0.08, salt=50):
+        n = self.noise(0.025, octaves=3, salt=salt)
+        w = self._where(where)
+        thresh = 1 - amount * 2.5
+        lake = (n > thresh) & w
+        shore = (n > thresh - 0.06) & ~lake & w
+        self.m.t[lake] = T.ID[self.key("deep")]
+        self.m.t[shore] = T.ID[self.key("water")]
+        self.protected |= lake
+        self.wet.append((np.where(w | lake, np.clip((n - (thresh - 0.16)) / 0.1, 0.0, 1.0), 0.0), None))
+
+    GRAINS = (12, 16, 20, 26, 34, 46, 60)
+
+    def fields(self, where=None, style="open", min_size=14, max_size=30):
+        """The fields of a country: parcels that are where they are, whoever asks, with what the country
+        bounds its fields with - a bocage hedge, a fence, a dry-stone wall, nothing at all."""
+        size = (min_size + max_size) * 0.42
+        grain = min(self.GRAINS, key=lambda g: abs(g - size))
+        wd = self.world
+        xs, ys = np.meshgrid(np.arange(self.ox, self.ox + self.w + 1, dtype=np.float64),
+                             np.arange(self.oy, self.oy + self.h + 1, dtype=np.float64), indexing="ij")
+        # (a little wander in the lattice, so the bounds are not all ruled)
+        wx = xs + 4 * terrain.field(wd.seed, 31, self.ox, self.oy, self.w + 1, self.h + 1, 1 / 38.0)
+        wy = ys + 4 * terrain.field(wd.seed, 33, self.ox, self.oy, self.w + 1, self.h + 1, 1 / 38.0)
+        ix, iy, _, _ = terrain.voronoi(wx, wy, grain, wd.seed + 35 + grain, 0.85)
+        plot = (ix * 73856093) ^ (iy * 19349663) ^ (self.cidx.astype(np.int64) << 40)
+        w, h = self.w, self.h
+        ev = plot[:w, :h] != plot[1:, :h]                 # a bound on the east side of the tile
+        eh = plot[:w, :h] != plot[:w, 1:]                 # ... on the south side
+        where = self._where(where)
+        t = self.m.t
+        crops = np.array([T.ID[k] for k in tuple(self.pal["field"]) + (self.key("ground"),)], t.dtype)
+        pick = (terrain.hash01(ix[:w, :h], iy[:w, :h], wd.seed + 37) * len(crops)).astype(np.int64)
+        t[where] = crops[pick][where]
+        if style == "terrace":
+            t[where] = T.ID["plowed_ridges"]
+        if style == "open":
+            return
+        edge = (ev | eh) & where
+        blk = terrain.hash01(self.gx // 3, self.gy // 3, wd.seed + 39)
+        rnd = self.rand(41)
+        if style in ("bocage", "hedged"):
+            t[edge & (blk > 0.11)] = T.ID["hedge"]
+            if style == "bocage":
+                t[edge & (blk > 0.11) & (rnd < 0.08)] = T.ID[self.key("tree")]
+        elif style == "fenced":
+            sel = edge & (blk > 0.14) & (rnd < 0.7)
+            t[sel & eh] = T.ID["fence_h"]
+            t[sel & ev] = T.ID["fence"]
+        else:
+            t[edge & (blk > (0.24 if style == "terrace" else 0.14))] = T.ID["low_wall"]
 
     # ---------------------------------------------------------------- roads & rivers
     def road(self, start, end, width=1, key=None, meander=12.0, salt=10, sunken=False):
+        """A spur laid on this sheet alone (to a station, a quarry): round the houses, not through them."""
         key = key or self.key("road")
         n = self.noise(0.08, salt=salt + len(self.roads))
         cost = (1 + (n + 1) * meander).astype(np.int32)
         cost[self.m.t == T.ID["deep"]] = 40
-        cost[T.HARD[self.m.t] | ~T.WALK[self.m.t] & self.protected] += 80     # (round the houses, not through them)
+        cost[T.HARD[self.m.t] | ~T.WALK[self.m.t] & self.protected] += 80
         path = tcod.path.path2d(cost, start_points=[start], end_points=[end], cardinal=2,
                                 diagonal=3)
         pts = [tuple(p) for p in path]
@@ -249,85 +332,156 @@ class Gen:
             return 0, int(f * (self.h - 1))
         return self.w - 1, int(f * (self.h - 1))
 
-    def road_point(self, edge):
-        """Where a road leaves the map: fixed per border, so it meets the next sector's road."""
-        return self.edge_point(edge, (self.spec.get("road_fracs") or {}).get(edge))
+    def _roads(self):
+        """The world's roads, where they cross this sheet: from village to village, bridging what they cross."""
+        t = self.m.t
+        marsh, bridge = T.ID["marsh"], T.ID["bridge"]
+        for rd in self.world.roads_near(self.ox, self.oy, self.w, self.h):
+            pts = rd["pts"]
+            lx, ly = pts[:, 0] - self.ox, pts[:, 1] - self.oy
+            near = (lx >= -3) & (lx < self.w + 3) & (ly >= -3) & (ly < self.h + 3)
+            run, crossing = [], []
+            width = rd["width"]
+            for i in np.nonzero(near)[0].tolist():
+                x, y = int(lx[i]), int(ly[i])
+                for dx in range(width):
+                    for dy in range(width):
+                        xx, yy = x + dx, y + dy
+                        if not (0 <= xx < self.w and 0 <= yy < self.h):
+                            continue
+                        c = self.cells[self.cid[xx, yy]]
+                        if T.WATER[t[xx, yy]] >= 1 and t[xx, yy] != marsh:
+                            t[xx, yy] = bridge
+                            crossing.append((xx, yy))
+                        elif c.country in terrain.URBAN and self.m.climate != "desert":
+                            t[xx, yy] = T.ID["cobble"]
+                        elif c.country == "jungle" or rd.get("lane"):
+                            t[xx, yy] = T.ID["dirt"]
+                        else:
+                            t[xx, yy] = T.ID[self.key("road")]
+                        self.protected[xx, yy] = True
+                if 0 <= x < self.w and 0 <= y < self.h:
+                    run.append((x, y, i))
+            if run:
+                self.roads.append([(x, y) for x, y, _ in run])
+                self._laid.append((rd, run))
+            if crossing and not self.private:
+                mx, my = crossing[len(crossing) // 2]
+                self.poi.append(("the bridge", mx, my, 6))
 
-    def road_network(self, n_roads=2, key=None, width=1, sunken=False):
-        edges = list(self.spec.get("roads") or ["N", "S", "E", "W"])
-        pairs = []
-        if len(edges) >= 2:
-            self.rng.shuffle(edges)
-        center = (self.w // 2 + self.rng.randint(-25, 25), self.h // 2 + self.rng.randint(-18, 18))
-        for i in range(max(n_roads, len(edges))):
-            e = edges[i % len(edges)]
-            pairs.append((self.road_point(e), center))
-        # through road
-        if n_roads >= 2:
-            thru = [ab for ab in (("N", "S"), ("E", "W")) if ab[0] in edges and ab[1] in edges]
-            if thru:
-                a, b = self.rng.choice(thru)
-                pairs.append((self.road_point(a), self.road_point(b)))
-        for s, e in pairs:
-            self.road(s, e, width=width, key=key, sunken=sunken)
-        # crossroads is an objective candidate
-        self.poi.append(("the crossroads", center[0], center[1], 7))
-        return center
+    def _sunken(self):
+        """The bocage lanes run between banks: a hedge either side, where there's room for one."""
+        t = self.m.t
+        rnd = self.rand(77)
+        for rd, run in self._laid:
+            if not rd["sunken"]:
+                continue
+            last = len(rd["pts"]) - 3
+            for x, y, i in run:
+                if i < 2 or i > last or self.cells[self.cid[x, y]].country != "bocage":
+                    continue
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    xx, yy = x + dx * rd["width"], y + dy * rd["width"]
+                    if 0 <= xx < self.w and 0 <= yy < self.h and not self.protected[xx, yy] and rnd[xx, yy] < 0.8:
+                        t[xx, yy] = T.ID["hedge"]
 
-    def river(self, orient="v", pos=0.5, width=None, key_deep=None, key_shallow=None, bridges=1):
-        width = width or self.rng.randint(4, 9)
-        deep = T.ID[key_deep or self.key("deep")]
-        shallow = T.ID[key_shallow or self.key("water")]
-        n = self.noise(0.03, octaves=2, salt=20)
-        cells = []
-        if orient == "v":
-            for y in range(self.h):
-                cx = int(pos * self.w + n[int(pos * self.w), y] * 14)
-                for x in range(cx - width // 2 - 1, cx + width // 2 + 2):
-                    if 0 <= x < self.w:
-                        edge = abs(x - cx) >= width // 2
-                        self.m.t[x, y] = shallow if edge else deep
+    def _rivers(self):
+        """The rivers the war map marks: each runs the length of its line, wandering as it goes."""
+        wd = self.world
+        t = self.m.t
+        deep, shallow = T.ID[self.key("deep")], T.ID[self.key("water")]
+        for cx in range(self.ox // wd.cw, (self.ox + self.w - 1) // wd.cw + 1):
+            for cy in range(self.oy // wd.ch, (self.oy + self.h - 1) // wd.ch + 1):
+                c = wd.cell(cx, cy)
+                if not c.river or c.sea:
+                    continue
+                x0, x1 = max(0, c.x0 - self.ox), min(self.w, c.x0 + wd.cw - self.ox)
+                y0, y1 = max(0, c.y0 - self.oy), min(self.h, c.y0 + wd.ch - self.oy)
+                if x0 >= x1 or y0 >= y1:
+                    continue
+                ax = np.arange(x0, x1, dtype=np.float64) + self.ox
+                ay = np.arange(y0, y1, dtype=np.float64) + self.oy
+                if c.river == "v":
+                    width = 4 + terrain.ihash(wd.seed, cx, 61) % 6
+                    line = (cx + c.river_pos) * wd.cw
+                    mid = np.rint(line + 14 * terrain.at(wd.seed, 20, np.full(len(ay), line), ay, 0.03))
+                    d = np.abs(ax[:, None] - mid[None, :])
+                else:
+                    width = 4 + terrain.ihash(wd.seed, cy, 62) % 6
+                    line = (cy + c.river_pos) * wd.ch
+                    mid = np.rint(line + 10 * terrain.at(wd.seed, 20, ax, np.full(len(ax), line), 0.03))
+                    d = np.abs(ay[None, :] - mid[:, None])
+                sub = (slice(x0, x1), slice(y0, y1))
+                half = width // 2
+                wet = d <= half + 1
+                t[sub][wet] = np.where(d >= half, shallow, deep)[wet]
+                self.protected[sub] |= wet
+                self.river_d[sub] = np.minimum(self.river_d[sub], d - half)
+                # banks: mud and reeds
+                bank = (d > half + 1) & (d <= half + 4) & (self.rand(21)[sub] < 0.25) & ~self.protected[sub]
+                t[sub][bank] = T.ID[self.key("tall")]
+        if (self.river_d < 1e5).any():
+            self.wet.append((np.clip(1.0 - self.river_d / 55.0, 0.0, 1.0), 0.5))
+
+    def _rails(self):
+        """The railways: each runs the length of the country along its own line (a row or a column of the
+        war map, wandering), so a train that leaves this ground arrives on the next."""
+        wd = self.world
+        t = self.m.t
+        roads = [T.ID[k] for k in ("road", "paved", "cobble", "dirt")]
+        for axis in (0, 1):
+            size, other = (wd.ch, wd.cw) if axis == 0 else (wd.cw, wd.ch)
+            lo = (self.oy if axis == 0 else self.ox)
+            hi = lo + (self.h if axis == 0 else self.w)
+            n = self.w if axis == 0 else self.h
+            along = np.arange(n, dtype=np.float64) + (self.ox if axis == 0 else self.oy)
+            for line in range(lo // size - 1, (hi - 1) // size + 2):
+                if terrain.ihash(wd.seed, axis, line, 151) % 100 >= (14 if axis == 0 else 9):
+                    continue
+                at = (line + 0.5) * size
+                fixed = np.full(n, at)
+                wob = terrain.at(wd.seed, 152 + axis, along if axis == 0 else fixed, fixed if axis == 0 else along, 1 / 420.0)
+                across = np.rint(at + 0.22 * size * wob).astype(np.int64) - lo
+                run = []
+                prev = None
+                for i in range(n):
+                    a = int(across[i])
+                    for b in ([a] if prev is None or prev == a else range(min(prev, a), max(prev, a) + 1)):
+                        x, y = (i, b) if axis == 0 else (b, i)
+                        if not (0 <= x < self.w and 0 <= y < self.h):
+                            continue
+                        if self.cells[self.cid[x, y]].sea:
+                            continue
+                        if t[x, y] not in roads:                     # (a road stays a road: a level crossing)
+                            t[x, y] = T.ID["bridge" if T.WATER[t[x, y]] >= 1 else "rail"]
                         self.protected[x, y] = True
-                        cells.append((x, y))
-        else:
-            for x in range(self.w):
-                cy = int(pos * self.h + n[x, int(pos * self.h)] * 10)
-                for y in range(cy - width // 2 - 1, cy + width // 2 + 2):
-                    if 0 <= y < self.h:
-                        edge = abs(y - cy) >= width // 2
-                        self.m.t[x, y] = shallow if edge else deep
-                        self.protected[x, y] = True
-                        cells.append((x, y))
-        # banks: mud and reeds
-        for x, y in cells[:: 3]:
-            for dx, dy in ((2, 0), (-2, 0), (0, 2), (0, -2), (3, 0), (-3, 0), (0, 3), (0, -3)):
-                xx, yy = x + dx, y + dy
-                if 0 <= xx < self.w and 0 <= yy < self.h and not self.protected[xx, yy]:
-                    if self.rng.random() < 0.25:
-                        self.m.t[xx, yy] = T.ID[self.key("tall")]
-        self.river_orient = orient
-        self.river_pos = pos
-        return cells
+                        run.append((x, y))
+                    prev = a
+                if len(run) > 20:
+                    self.__dict__.setdefault("rails", []).append(run)
 
-    def bridge_over(self, orient, pos, frac=None):
-        """A road crossing the river with a bridge."""
-        frac = frac if frac is not None else self.rng.uniform(0.3, 0.7)
-        if orient == "v":
-            s, e = (0, int(frac * self.h)), (self.w - 1, int(frac * self.h) + self.rng.randint(-10, 10))
-        else:
-            s, e = (int(frac * self.w), 0), (int(frac * self.w) + self.rng.randint(-10, 10), self.h - 1)
-        pts = self.road(s, e, width=2)
-        bx = [p for p in pts if self.get(*p) == "bridge"]
-        if bx:
-            mx, my = bx[len(bx) // 2]
-            self.poi.append(("the bridge", mx, my, 6))
-        return pts
+    def _streams(self):
+        """The jungle's streams: they run where the land's own grain runs, and never stop at an edge."""
+        t = self.m.t
+        n = None
+        for i, c in enumerate(self.cells):
+            if c.country != "jungle":
+                continue
+            if n is None:
+                n = np.abs(self.noise(1 / 230.0, salt=75))
+            mask = (self.cid == i)
+            t[mask & (n < 0.022)] = T.ID[self.key("water")]
+            t[mask & (n < 0.009)] = T.ID[self.key("deep")]
+            self.protected |= mask & (n < 0.022)
+            self.wet.append((np.where(mask, np.clip(1.0 - n / 0.08, 0.0, 1.0), 0.0), None))
 
     # ---------------------------------------------------------------- buildings
     def building(self, x0, y0, bw, bh, style="house", ruin=0.0, door_side=None, rooms=True):
         if bw < 3 or bh < 3:
             return None
         if x0 < 1 or y0 < 1 or x0 + bw >= self.w - 1 or y0 + bh >= self.h - 1:
+            return None
+        if self._crosses(x0, y0, bw, bh):
             return None
         wall, floor, win_p, furn = STYLE[style]
         m = self.m
@@ -655,47 +809,79 @@ class Gen:
                 elif not border and self.rng.random() < 0.15:
                     self.m.t[xx, yy] = T.ID[self.key("tree")]
 
-    def town(self, ruin=0.0, block=(14, 22), street=3, square=True, style="townhouse",
-             region=None):
-        x0, y0, x1, y1 = region or (4, 4, self.w - 4, self.h - 4)
+    def _urban(self):
+        """The streets and blocks of the towns that reach this sheet.
+
+        The streets are the world's (terrain.World.streets), so two pieces of one town meet street for
+        street; a town's own shape is the ground its country covers, out to where the houses thin."""
+        wd = self.world
+        towns = [i for i, c in enumerate(self.cells) if c.country in terrain.URBAN]
+        if not towns:
+            return
         m = self.m
-        road = T.ID["cobble"] if self.m.climate not in ("desert",) else T.ID["road"]
-        xs = [x0]
-        while xs[-1] < x1:
-            xs.append(xs[-1] + self.rng.randint(*block) + street)
-        ys = [y0]
-        while ys[-1] < y1:
-            ys.append(ys[-1] + self.rng.randint(block[0] - 2, block[1] - 4) + street)
-        # streets
-        for x in xs:
-            m.t[max(0, x - street):min(self.w, x), y0 - 4:y1 + 4] = road
-            self.protected[max(0, x - street):min(self.w, x), max(0, y0 - 4):min(self.h, y1 + 4)] = True
-        for y in ys:
-            m.t[x0 - 4:x1 + 4, max(0, y - street):min(self.h, y)] = road
-            self.protected[max(0, x0 - 4):min(self.w, x1 + 4), max(0, y - street):min(self.h, y)] = True
-        # square
-        sq = None
-        if square and len(xs) > 3 and len(ys) > 3:
-            i, j = len(xs) // 2 - 1, len(ys) // 2 - 1
-            sq = (xs[i], ys[j], xs[i + 1] - street, ys[j + 1] - street)
-        for i in range(len(xs) - 1):
-            for j in range(len(ys) - 1):
-                bx0, by0 = xs[i], ys[j]
-                bx1, by1 = xs[i + 1] - street, ys[j + 1] - street
-                if bx1 - bx0 < 5 or by1 - by0 < 5:
-                    continue
-                if bx1 >= self.w - 1 or by1 >= self.h - 1:
-                    continue
-                if sq and (bx0, by0) == sq[:2]:
+        urb = np.zeros((self.w, self.h), bool)
+        for i in towns:
+            c = self.cells[i]
+            mask = self.cid == i
+            if c.country == "town":
+                r = c.rng("town")
+                rad = min(wd.cw, wd.ch) * r.uniform(0.34, 0.46)
+                d = np.hypot(self.gx - c.hub[0], (self.gy - c.hub[1]) * 1.15)
+                mask = mask & (d < rad * (1 + 0.3 * self.noise(1 / 45.0, salt=83)))
+            urb |= mask
+        if self.private:
+            self.protected |= urb             # (a village's sheet only needs to know where the town is)
+            return
+        road = T.ID["cobble"] if m.climate not in ("desert",) else T.ID["road"]
+        saved = self.rng
+        cx, cy = self.home.cx, self.home.cy
+        px = wd.streets(0, cx) + [wd.cw]
+        py = wd.streets(1, cy) + [wd.ch]
+        square = {}
+        for i in towns:
+            c = self.cells[i]
+            if (c.cx, c.cy) == (cx, cy):
+                hx, hy = (c.hub[0] - c.x0, c.hub[1] - c.y0) if c.country == "town" else (wd.cw // 2, wd.ch // 2)
+                square[(max(0, bisect.bisect_right(px, hx) - 1), max(0, bisect.bisect_right(py, hy) - 1))] = c
+        for i in range(len(px) - 1):
+            for j in range(len(py) - 1):
+                bx0, bx1 = px[i] + 3, px[i + 1] - 2
+                by0, by1 = py[j] + 3, py[j + 1] - 2
+                mx, my = (bx0 + bx1) // 2, (by0 + by1) // 2
+                if not (0 <= mx < self.w and 0 <= my < self.h) or not urb[mx, my] or \
+                        (T.WATER[m.t[px[i]:px[i + 1], py[j]:py[j + 1]]] >= 1).any():
+                    continue                  # (nobody built in the river: the blocks stop at its bank)
+                c = self.cells[self.cid[mx, my]]
+                r = c.rng("town")
+                r.random()
+                ruin = r.uniform(0.35, 0.6) if c.country == "city_ruins" else (c.ruin if c.ruin is not None else 0.12)
+                # the street on its west and north, the pavement on its east and south
+                m.t[px[i]:bx1 + 2, py[j]:by0] = road
+                m.t[px[i]:bx0, py[j]:by1 + 2] = road
+                m.t[bx1:bx1 + 2, py[j]:by1 + 2] = road
+                m.t[px[i]:bx1 + 2, by1:by1 + 2] = road
+                self.rng = random.Random(terrain.ihash(wd.seed, self.ox + bx0, self.oy + by0, 47))
+                if (i, j) in square:
                     m.t[bx0:bx1, by0:by1] = road
                     cw, ch = min(11, bx1 - bx0 - 2), min(15, by1 - by0 - 2)
-                    self.protected[bx0:bx1, by0:by1] = False
                     self.building(bx0 + 1, by0 + 1, cw, ch, "church", ruin=ruin * 0.8)
                     self.poi.append(("the church", bx0 + 1 + cw // 2, by0 + 1 + ch // 2, 9))
                     self.poi.append(("the town square", (bx0 + bx1) // 2, (by0 + by1) // 2, 10))
-                    continue
-                self._town_block(bx0, by0, bx1, by1, ruin, style)
-        return xs, ys
+                else:
+                    self._town_block(bx0, by0, bx1, by1, ruin, "townhouse")
+                self.protected[px[i]:bx1 + 2, py[j]:by1 + 2] = True
+        self.rng = saved
+        # tram lines down a long street or two (the same street in the next piece of the city)
+        ruins = [c for c in (self.cells[i] for i in towns) if c.country == "city_ruins"]
+        if ruins:
+            if terrain.ihash(wd.seed, cx, 53) % 2:
+                x = px[terrain.ihash(wd.seed, cx, 54) % (len(px) - 1)] + 1
+                col = m.t[x, :]
+                col[np.isin(col, (T.ID["cobble"], T.ID["paved"]))] = T.ID["rail"]
+            if terrain.ihash(wd.seed, cy, 55) % 2:
+                y = py[terrain.ihash(wd.seed, cy, 56) % (len(py) - 1)] + 1
+                row = m.t[:, y]
+                row[np.isin(row, (T.ID["cobble"], T.ID["paved"]))] = T.ID["rail"]
 
     def _town_block(self, bx0, by0, bx1, by1, ruin, style):
         """Row houses sharing walls around a courtyard."""
@@ -731,6 +917,7 @@ class Gen:
         # courtyard clutter
         for _ in range(r.randint(0, 3)):
             cx, cy = r.randint(bx0 + 1, bx1 - 2), r.randint(by0 + depth, max(by0 + depth, by1 - depth - 1))
+            cy = min(cy, by1 - 1)                  # (a shallow block has no yard deeper than itself)
             if T.WALK[m.t[cx, cy]] and not T.FLOOR[m.t[cx, cy]]:
                 m.t[cx, cy] = T.ID[r.choice(["crates", "tree", "wreck", "rubble"])]
         del wid
@@ -742,12 +929,12 @@ class Gen:
         for _ in range(r.randint(1, 2)):
             if r.random() < 0.5:
                 y = r.randint(10, self.h - 10)
-                m.t[:, y] = T.ID["rail"]
-                self.protected[:, y] = True
+                m.t[10:self.w - 10, y] = T.ID["rail"]
+                self.protected[10:self.w - 10, y] = True
             else:
                 x = r.randint(10, self.w - 10)
-                m.t[x, :] = T.ID["rail"]
-                self.protected[x, :] = True
+                m.t[x, 10:self.h - 10] = T.ID["rail"]
+                self.protected[x, 10:self.h - 10] = True
         # big halls
         halls = 0
         for _ in range(60):
@@ -773,79 +960,6 @@ class Gen:
         self.scatter("rubble_heavy", 0.01)
         self.scatter("wreck", 0.002)
 
-    # ---------------------------------------------------------------- field systems
-    def fields(self, style="open", region=None, min_size=14, max_size=30):
-        x0, y0, x1, y1 = region or (0, 0, self.w, self.h)
-        rects = []
-
-        def split(ax, ay, bx, by, depth=0):
-            w, h = bx - ax, by - ay
-            if (w <= max_size and h <= max_size and self.rng.random() < 0.6) or w < min_size * 2 and h < min_size * 2:
-                rects.append((ax, ay, bx, by))
-                return
-            if w > h:
-                if w < min_size * 2:
-                    rects.append((ax, ay, bx, by))
-                    return
-                c = self.rng.randint(ax + min_size, bx - min_size)
-                split(ax, ay, c, by, depth + 1)
-                split(c, ay, bx, by, depth + 1)
-            else:
-                if h < min_size * 2:
-                    rects.append((ax, ay, bx, by))
-                    return
-                c = self.rng.randint(ay + min_size, by - min_size)
-                split(ax, ay, bx, c, depth + 1)
-                split(ax, c, bx, by, depth + 1)
-
-        split(x0, y0, x1, y1)
-        m = self.m
-        crops = self.pal["field"]
-        for (ax, ay, bx, by) in rects:
-            crop = self.rng.choice(crops + (self.key("ground"),))
-            cid = T.ID[crop]
-            sub = m.t[ax:bx, ay:by]
-            free = ~self.protected[ax:bx, ay:by]
-            sub[free] = cid
-            if style in ("bocage", "hedged"):
-                border_id = T.ID["hedge"]
-                gaps = self.rng.randint(1, 4)
-            elif style == "fenced":
-                border_id = None
-                gaps = 3
-            elif style == "walls":
-                border_id = T.ID["low_wall"]
-                gaps = 3
-            elif style == "terrace":
-                border_id = T.ID["low_wall"]
-                gaps = 5
-                sub[free] = T.ID["plowed_ridges"]
-            else:
-                continue
-            # borders
-            edges = [[(x, ay) for x in range(ax, bx)], [(x, by - 1) for x in range(ax, bx)],
-                     [(ax, y) for y in range(ay, by)], [(bx - 1, y) for y in range(ay, by)]]
-            for ei, edge in enumerate(edges):
-                gap_at = set()
-                for _ in range(gaps):
-                    g = self.rng.randint(2, max(2, len(edge) - 3))
-                    for k in range(g, min(len(edge), g + self.rng.randint(2, 3))):
-                        gap_at.add(k)
-                for k, (x, y) in enumerate(edge):
-                    if k in gap_at or not (0 <= x < self.w and 0 <= y < self.h):
-                        continue
-                    if self.protected[x, y]:
-                        continue
-                    if style == "fenced":
-                        if self.rng.random() < 0.7:
-                            m.t[x, y] = T.ID["fence" if ei >= 2 else "fence_h"]
-                    else:
-                        m.t[x, y] = border_id
-                        if style == "bocage" and self.rng.random() < 0.08:
-                            m.t[x, y] = T.ID[self.key("tree")]
-        self.field_rects = rects
-        return rects
-
     def orchard(self, x0, y0, bw, bh, key=None):
         k = T.ID[key or self.key("tree")]
         for x in range(x0, x0 + bw, 3):
@@ -855,138 +969,143 @@ class Gen:
         self.poi.append(("the orchard", x0 + bw // 2, y0 + bh // 2, 8))
 
     # ---------------------------------------------------------------- defences
+    def _own_depth(self):
+        """Tiles behind the holder's line for every tile (and one further east and south): the line itself is
+        nought, the enemy's ground below it.  None where nobody holds the ground against anyone."""
+        side = self.spec.get("defender_side")
+        fr = self.spec.get("front")
+        w, h = self.w + 1, self.h + 1
+        if fr is not None and side:
+            xs, ys = np.meshgrid(np.arange(self.ox, self.ox + w, dtype=np.float64),
+                                 np.arange(self.oy, self.oy + h, dtype=np.float64), indexing="ij")
+            d = fr.depth(xs, ys)
+            return d if side == "allies" else -d
+        if not self.att:
+            return None
+        # a field made on its own: the line runs across it, two fifths of the way in from the attacker's edge
+        xs, ys = np.meshgrid(np.arange(w, dtype=np.float64), np.arange(h, dtype=np.float64), indexing="ij")
+        d = {"N": ys, "S": self.h - 1 - ys, "W": xs, "E": self.w - 1 - xs}[self.att]
+        return d - 0.42 * (self.h if self.att in ("N", "S") else self.w)
+
+    def _facing(self, d, x, y) -> str:
+        """Which way the enemy lies from a spot (the edge of the map on his side)."""
+        x, y = max(1, min(self.w - 1, x)), max(1, min(self.h - 1, y))
+        gx, gy = d[x + 1, y] - d[x - 1, y], d[x, y + 1] - d[x, y - 1]
+        if abs(gx) > abs(gy):
+            return "W" if gx > 0 else "E"
+        return "N" if gy > 0 else "S"
+
+    def _contour(self, f) -> np.ndarray:
+        """The tiles a level line of f (given one tile further east and south) passes through."""
+        w, h = self.w, self.h
+        up = f[:w, :h] > 0
+        return (up != (f[1:, :h] > 0)) | (up != (f[:w, 1:] > 0))
+
     def defences(self, level: int, side_edge: str | None = None):
-        """Trenches, wire, bunkers, MG nests and mines for the defender."""
-        if level <= 0 or not self.att:
+        """Trenches, wire, bunkers, MG nests and mines for whoever holds this ground.
+
+        They follow the front (front.py), not the sheet: the main line runs some way behind it, wandering
+        and zigzagging as dug lines do, with its wire and mines out toward the enemy - and it runs on
+        into the next piece of ground, because the front does."""
+        d = self._own_depth()
+        if level <= 0 or d is None:
             return
         r = self.rng
-        # main line at 55-70% depth (from attacker edge)
-        lines = 1 + (level >= 2) + (level >= 3 and r.random() < 0.6)
-        depths = sorted(r.uniform(0.52, 0.72) for _ in range(lines))
-        for li, depth in enumerate(depths):
-            self._trench_line(depth, level, first=(li == 0))
+        t = self.m.t
+        wd = self.world
+        w, h = self.w, self.h
+        core = d[:w, :h]
+        if not (core < 240).any() or not (core > 20).any():
+            return                               # (the line is nowhere near: nobody dug here)
+        gxe, gye = np.meshgrid(np.arange(self.ox, self.ox + w + 1, dtype=np.int64),
+                               np.arange(self.oy, self.oy + h + 1, dtype=np.int64), indexing="ij")
+        wander = 10 * terrain.field(wd.seed, 131, self.ox, self.oy, w + 1, h + 1, 1 / 160.0)
+        zig = (terrain.hash01(gxe // 5, gye // 5, wd.seed + 133) - 0.5) * 7
+        base = d - wander - zig
+        lines = 1 + (level >= 2) + (level >= 3 and terrain.ihash(self.home.seed, 135) % 10 < 6)
+        wire_off = 5 + terrain.ihash(wd.seed, 137) % 5
+        tr = T.ID[self.key("trench")]
+        roadish = np.isin(t, [T.ID[k] for k in ("road", "rubble", "rubble_light")])
+        can_dig = (T.DIG[t] | roadish) & (T.WATER[t] == 0) & (~self.protected | (t == T.ID["road"]))
+        rnd, rnd2 = self.rand(141), self.rand(142)
+        for li in range(lines):
+            L0 = 34 + 38 * li
+            cut = self._contour(base - L0) & can_dig & (rnd > 0.015)
+            t[cut] = tr
+            # the line in lengths a section holds
+            left = {(int(x), int(y)) for x, y in np.argwhere(cut)}
+            while left:
+                seg, todo = [], [left.pop()]
+                while todo and len(seg) < 30:
+                    x, y = todo.pop()
+                    seg.append((x, y))
+                    for dx in (-1, 0, 1):
+                        for dy in (-1, 0, 1):
+                            if (x + dx, y + dy) in left:
+                                left.discard((x + dx, y + dy))
+                                todo.append((x + dx, y + dy))
+                left.update(todo)
+                if len(seg) >= 4:
+                    mid = seg[len(seg) // 2]
+                    self.positions.append(dict(kind="trench", x=mid[0], y=mid[1], tiles=seg))
+            # parapet sandbags on the side the enemy is
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                sx = slice(max(0, dx), w + min(0, dx))
+                sy = slice(max(0, dy), h + min(0, dy))
+                ox_ = slice(max(0, -dx), w + min(0, -dx))
+                oy_ = slice(max(0, -dy), h + min(0, -dy))
+                # (the tile at [sx, sy] is the trench tile at [ox_, oy_]'s neighbour in direction (dx, dy))
+                bag = cut[ox_, oy_] & (core[sx, sy] < core[ox_, oy_] - 0.3) & T.WALK[t[sx, sy]] & (t[sx, sy] != tr) & \
+                    (rnd2[sx, sy] < 0.14 * level)
+                t[sx, sy][bag] = T.ID["sandbags"]
+            if li == 0:
+                # the wire belt in front, and the mines in front of the wire
+                free = T.WALK[t] & ~self.protected & (t != tr)
+                wire = self._contour(base - (L0 - wire_off)) & free & (rnd < 0.8)
+                t[wire] = T.ID["wire"]
+                if level >= 2:
+                    t[self._contour(base - (L0 - wire_off - 1)) & free & (rnd < 0.5)] = T.ID["wire"]
+                if level >= 2 or "minefields" in self.spec.get("special", ()):
+                    f = (base - (L0 - wire_off - 2))[:w, :h]
+                    field = (f < 0) & (f > -4 * level) & free & (t != T.ID["wire"]) & (rnd2 < 0.05 * level)
+                    for x, y in np.argwhere(field):
+                        self.add_mine(int(x), int(y), "smine" if rnd[x, y] < 0.3 else "ap")
+                    t[self._contour(base - (L0 - wire_off - 1)) & free & (rnd2 > 0.996)] = T.ID["sign"]
+        main = (base[:w, :h] - 34)
+        inside = np.zeros((w, h), bool)
+        inside[4:-4, 4:-4] = True
+        free = inside & ~self.protected
+
+        def spots(lo, hi):
+            pts = [(int(x), int(y)) for x, y in np.argwhere(free & (main > lo) & (main < hi))]
+            r.shuffle(pts)
+            return pts[:40]
         # bunkers
         nb = {1: 0, 2: r.randint(1, 2), 3: r.randint(2, 4)}.get(level, 0)
-        for _ in range(nb):
-            self._bunker(r.uniform(0.5, 0.68), r.uniform(0.1, 0.9))
+        for x, y in spots(-6, 30)[:nb * 4]:
+            if nb and self._bunker(x, y, self._facing(d, x, y)):
+                nb -= 1
         # MG nests
-        for _ in range(level + r.randint(0, 2)):
-            self._mg_nest(r.uniform(0.5, 0.75), r.uniform(0.05, 0.95))
+        for x, y in spots(-8, 40)[:level + r.randint(0, 2)]:
+            self._mg_nest(x, y, self._facing(d, x, y))
         # foxholes
-        for _ in range(8 * level + r.randint(0, 8)):
-            x, y = self.point_at_depth(r.uniform(0.5, 0.85), r.uniform(0.02, 0.98))
-            if 0 < x < self.w - 1 and 0 < y < self.h - 1 and T.DIG[self.m.t[x, y]] and not self.protected[x, y]:
-                self.m.t[x, y] = T.ID["foxhole"]
+        for x, y in spots(-6, 90)[:8 * level + r.randint(0, 8)]:
+            if T.DIG[t[x, y]]:
+                t[x, y] = T.ID["foxhole"]
                 self.positions.append(dict(kind="foxhole", x=x, y=y))
-        # AT obstacles on roads
+        # AT obstacles where a road comes up to the line
         if level >= 2:
             for rd in self.roads:
                 for x, y in rd:
-                    d = self.depth_coord(x, y)
-                    if 0.45 < d < 0.5 and r.random() < 0.4:
+                    if -14 < main[x, y] < -9 and r.random() < 0.4:
                         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                             xx, yy = x + dx * 2, y + dy * 2
-                            if 0 < xx < self.w - 1 and 0 < yy < self.h - 1 and T.WALK[self.m.t[xx, yy]]:
-                                self.m.t[xx, yy] = T.ID["teeth" if r.random() < 0.5 else "hedgehog"]
+                            if 0 < xx < w - 1 and 0 < yy < h - 1 and T.WALK[t[xx, yy]]:
+                                t[xx, yy] = T.ID["teeth" if r.random() < 0.5 else "hedgehog"]
         # AT ditch (deep defence belts)
-        if level >= 3 and self.m.biome in ("steppe", "farmland") and r.random() < 0.6:
-            self._line_feature(r.uniform(0.35, 0.45), "atditch", gap_every=35)
-
-    def _line_points(self, depth, jitter=4, zig=5):
-        pts = []
-        a = self.att
-        n = self.w if a in ("N", "S") else self.h
-        off = 0
-        for i in range(n):
-            if i % zig == 0:
-                off = self.rng.randint(-jitter, jitter)
-            lat = i / (n - 1)
-            x, y = self.point_at_depth(depth, lat)
-            if a in ("N", "S"):
-                y += off
-            else:
-                x += off
-            pts.append((x, y))
-        # connect consecutive points
-        full = []
-        for p, q in zip(pts, pts[1:]):
-            for pt in tcod.los.bresenham(p, q)[:-1]:
-                full.append((int(pt[0]), int(pt[1])))
-        return full
-
-    def _line_feature(self, depth, key, gap_every=40):
-        pts = self._line_points(depth, jitter=1, zig=20)
-        for i, (x, y) in enumerate(pts):
-            if gap_every and (i % gap_every) < 3:
-                continue
-            if 0 <= x < self.w and 0 <= y < self.h and not self.protected[x, y]:
-                self.m.t[x, y] = T.ID[key]
-
-    def _trench_line(self, depth, level, first=True):
-        r = self.rng
-        pts = self._line_points(depth)
-        tr = T.ID[self.key("trench")]
-        segs = []
-        cur = []
-        for i, (x, y) in enumerate(pts):
-            if not (1 <= x < self.w - 1 and 1 <= y < self.h - 1):
-                continue
-            k = self.get(x, y)
-            if T.WATER[self.m.t[x, y]] or not (T.DIG[self.m.t[x, y]] or k in ("road", "rubble", "rubble_light")):
-                if cur:
-                    segs.append(cur)
-                    cur = []
-                continue
-            if self.protected[x, y] and k not in ("road",):
-                continue
-            # occasional gaps in the line
-            if r.random() < 0.015:
-                if cur:
-                    segs.append(cur)
-                cur = []
-                continue
-            self.m.t[x, y] = tr
-            cur.append((x, y))
-        if cur:
-            segs.append(cur)
-        fx, fy = {"N": (0, -1), "S": (0, 1), "W": (-1, 0), "E": (1, 0)}[self.att]
-        for seg in segs:
-            if len(seg) < 4:
-                continue
-            mid = seg[len(seg) // 2]
-            self.positions.append(dict(kind="trench", x=mid[0], y=mid[1], tiles=seg))
-            # parapet sandbags facing the enemy
-            for x, y in seg:
-                if r.random() < 0.25 * level:
-                    xx, yy = x + fx, y + fy
-                    if 0 < xx < self.w - 1 and 0 < yy < self.h - 1 and T.WALK[self.m.t[xx, yy]] \
-                            and self.m.t[xx, yy] != tr:
-                        self.m.t[xx, yy] = T.ID["sandbags"]
-        # wire belt in front
-        if first and level >= 1:
-            wire_depth_off = r.randint(5, 9)
-            for x, y in pts:
-                xx, yy = x + fx * wire_depth_off, y + fy * wire_depth_off
-                if 0 < xx < self.w - 1 and 0 < yy < self.h - 1 and not self.protected[xx, yy] \
-                        and T.WALK[self.m.t[xx, yy]] and r.random() < 0.8:
-                    self.m.t[xx, yy] = T.ID["wire"]
-                    if level >= 2 and r.random() < 0.6:
-                        x2, y2 = xx + fx, yy + fy
-                        if 0 < x2 < self.w - 1 and 0 < y2 < self.h - 1 and T.WALK[self.m.t[x2, y2]]:
-                            self.m.t[x2, y2] = T.ID["wire"]
-            # minefield in front of the wire
-            if level >= 2 or "minefields" in self.spec.get("special", ()):
-                dens = 0.05 * level
-                for x, y in pts:
-                    for k in range(wire_depth_off + 2, wire_depth_off + 2 + 4 * level):
-                        xx, yy = x + fx * k, y + fy * k
-                        if 0 < xx < self.w - 1 and 0 < yy < self.h - 1 and r.random() < dens \
-                                and T.WALK[self.m.t[xx, yy]] and not self.protected[xx, yy]:
-                            self.add_mine(xx, yy, "smine" if r.random() < 0.3 else "ap")
-                    if r.random() < 0.004:
-                        xx, yy = x + fx * (wire_depth_off + 1), y + fy * (wire_depth_off + 1)
-                        if 0 < xx < self.w - 1 and 0 < yy < self.h - 1 and T.WALK[self.m.t[xx, yy]]:
-                            self.m.t[xx, yy] = T.ID["sign"]
+        if level >= 3 and self.home.country in ("steppe", "farmland") and terrain.ihash(self.home.seed, 139) % 10 < 6:
+            gap = terrain.hash01(self.gx // 12, self.gy // 12, wd.seed + 143) < 0.08
+            t[self._contour(base - 6) & ~self.protected & ~gap & T.WALK[t]] = T.ID["atditch"]
 
     def add_mine(self, x, y, kind):
         side = self.spec.get("defender_side")
@@ -995,37 +1114,30 @@ class Gen:
             mn.known.add(side)
         self.m.mines[(x, y)] = mn
 
-    def _bunker(self, depth, lat):
+    def _bunker(self, x, y, face):
         r = self.rng
         style = "log_bunker" if self.m.biome in ("jungle", "forest") or self.m.climate in ("tropical",) \
             and r.random() < 0.6 else "bunker"
         bw, bh = r.randint(5, 7), r.randint(5, 6)
-        if self.att in ("E", "W"):
+        if face in ("E", "W"):
             bw, bh = bh, bw
-        for _k in range(10):
-            x, y = self.point_at_depth(depth, lat)
-            x -= bw // 2
-            y -= bh // 2
-            if self.area_free(x - 1, y - 1, x + bw + 1, y + bh + 1):
-                break
-            # (not on a house, a road or the river: along the line a little)
-            depth = min(0.9, max(0.3, depth + r.uniform(-0.03, 0.03)))
-            lat = min(0.95, max(0.05, lat + r.uniform(-0.1, 0.1)))
-        else:
-            return
+        x -= bw // 2
+        y -= bh // 2
+        if not self.area_free(x - 1, y - 1, x + bw + 1, y + bh + 1):
+            return None                          # (not on a house, a road or the river)
+        was, self.att = self.att, face           # (its embrasures look where the enemy is)
         b = self.building(x, y, bw, bh, style)
+        self.att = was
         if b:
-            n = len([p for p in self.positions if p["kind"] == "bunker"]) + 1
             label = f"bunker {r.choice(['WN', 'Stp', 'B', 'DOT'])}-{r.randint(1, 99)}"
             self.positions.append(dict(kind="bunker", x=x + bw // 2, y=y + bh // 2, rect=b, name=label))
             self.poi.append((label, x + bw // 2, y + bh // 2, 6))
-            del n
+        return b
 
-    def _mg_nest(self, depth, lat):
-        x, y = self.point_at_depth(depth, lat)
+    def _mg_nest(self, x, y, face):
         if not (3 < x < self.w - 3 and 3 < y < self.h - 3) or self.protected[x, y]:
             return
-        fx, fy = {"N": (0, -1), "S": (0, 1), "W": (-1, 0), "E": (1, 0)}[self.att]
+        fx, fy = {"N": (0, -1), "S": (0, 1), "W": (-1, 0), "E": (1, 0)}[face]
         self.m.t[x, y] = T.ID["foxhole"] if T.DIG[self.m.t[x, y]] else self.m.t[x, y]
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
@@ -1072,11 +1184,13 @@ class Gen:
         n = self.noise(0.04, octaves=2, salt=31)
         depth_len = self.h if sea_edge in ("N", "S") else self.w
         lat_len = self.w if sea_edge in ("N", "S") else self.h
-        sea_d = r.randint(18, 26)
-        bands = [("deep", sea_d), ("surf", 3), ("shallow", r.randint(8, 12)),
-                 ("wet_sand", r.randint(12, 18)), ("sand", r.randint(10, 16))]
+        # (the beach is one beach: every piece of this coast has the same bands of sea and sand)
+        wr = random.Random(terrain.ihash(self.world.seed, 71))
+        sea_d = wr.randint(18, 26)
+        bands = [("deep", sea_d), ("surf", 3), ("shallow", wr.randint(8, 12)),
+                 ("wet_sand", wr.randint(12, 18)), ("sand", wr.randint(10, 16))]
         if self.m.climate != "volcanic":
-            bands.append(("shingle", r.randint(2, 4)))
+            bands.append(("shingle", wr.randint(2, 4)))
         else:
             bands = [(b if b != "sand" else "ash", d) for b, d in bands]
             bands = [(b if b != "wet_sand" else "ash", d) for b, d in bands]
@@ -1096,7 +1210,7 @@ class Gen:
                     d += 1
         # bluffs: scrub, tall grass, rock outcrops with draws (gaps)
         bluff0 = total
-        bluff_d = r.randint(8, 14)
+        bluff_d = wr.randint(8, 14)
         draws = [r.randint(10, lat_len - 10) for _ in range(r.randint(2, 4))]
         for lat in range(lat_len):
             in_draw = any(abs(lat - dr) < 4 for dr in draws)
@@ -1164,358 +1278,359 @@ class Gen:
         return self.w - 1 - d, lat
 
     # ---------------------------------------------------------------- terrain features
-    def ridges(self, amount=0.08, key="cliff", scale=0.03, salt=40):
-        n = self.noise(scale, octaves=3, salt=salt)
-        ridge = np.abs(n) < amount
-        ridge &= ~self.protected
-        # passes
-        n2 = self.noise(0.1, salt=salt + 1)
-        ridge &= n2 < 0.45
-        self.m.t[ridge] = T.ID[key]
-        return ridge
+    # ---------------------------------------------------------------- the countries
+    # Each lays its own ground, fields and woods on the part of the sheet that is its country (`w`), from
+    # the world's noise and its cell's own dice: so it comes out the same from whichever sheet it is seen.
+    def land_sea(self, w, c):
+        self.m.t[w] = T.ID["deep"]
+        self.m.t[w & (self.shore == 2)] = T.ID["shallow"]
+        self.protected |= w
 
-    def lakes(self, amount=0.08, salt=50):
-        n = self.noise(0.025, octaves=3, salt=salt)
-        lake = (n > 1 - amount * 2.5) & ~self.protected
-        shore = (n > 1 - amount * 2.5 - 0.06) & ~lake & ~self.protected
-        self.m.t[lake] = T.ID[self.key("deep")]
-        self.m.t[shore] = T.ID[self.key("water")]
-        self.protected |= lake
+    def _shore(self):
+        """Where the land meets a sea that is not a landing beach: a strand, and the shallows off it."""
+        t = self.m.t
+        strand = (self.shore == 1) & ~self.protected & T.WALK[t] & ~T.FLOOR[t]
+        t[strand] = T.ID["ash" if self.m.climate == "volcanic" else "sand"]
+        t[strand & (self.rand(88) < 0.25)] = T.ID["ash" if self.m.climate == "volcanic" else "wet_sand"]
 
-    # ---------------------------------------------------------------- biomes
-    def gen_farmland(self):
-        self.base_ground()
-        self.road_network(self.rng.randint(1, 4))
-        style = self.rng.choice(["open", "fenced", "fenced", "walls", "hedged", "open"])
-        self.fields(style=style, min_size=self.rng.randint(12, 20), max_size=self.rng.randint(26, 40))
-        self.forests(amount=self.rng.uniform(0.06, 0.2))
-        vx, vy = self.w // 2 + self.rng.randint(-40, 40), self.h // 2 + self.rng.randint(-25, 25)
-        self.village(vx, vy, n=self.rng.randint(3, 11), spread=self.rng.randint(18, 36))
-        if self.rng.random() < 0.25:                     # a second hamlet across the fields
-            hx, hy = self.rng.randint(20, self.w - 30), self.rng.randint(15, self.h - 25)
-            self.village(hx, hy, n=self.rng.randint(2, 5), styles=("farmhouse", "barn", "shed"),
-                         church=False, spread=10)
-        for _ in range(self.rng.randint(0, 3)):
-            ox, oy = self.rng.randint(10, self.w - 30), self.rng.randint(10, self.h - 25)
-            if self.area_free(ox, oy, ox + 18, oy + 12):
-                self.orchard(ox, oy, 18, 12)
-        self.scatter("hay", 0.002, self.mask_where(["wheat", "plowed"]))
-        if self.rng.random() < 0.4:
-            self.scatter("plowed_ridges", 0.05, self.mask_where(["plowed"]))
-        self.scatter(self.key("tree"), 0.004)
+    def land_farmland(self, w, c):
+        L = c.land
+        self.base_ground(w)
+        self.fields(w, style=L["style"], min_size=L["small"], max_size=L["big"])
+        self.forests(w, amount=L["woods"])
+        self.scatter("hay", 0.002, w & self.mask_where(["wheat", "plowed"]))
+        if L["ridged"]:
+            self.scatter("plowed_ridges", 0.05, w & self.mask_where(["plowed"]))
+        self.scatter(self.key("tree"), 0.004, w)
 
-    def gen_bocage(self):
-        self.base_ground(tall_amt=0.1)
-        self.road_network(self.rng.randint(1, 3), sunken=self.rng.random() < 0.8)
-        self.fields(style="bocage", min_size=self.rng.randint(10, 16), max_size=self.rng.randint(22, 34))
-        for _ in range(self.rng.randint(1, 4)):
-            fx, fy = self.rng.randint(15, self.w - 30), self.rng.randint(15, self.h - 25)
-            self.village(fx, fy, n=self.rng.randint(2, 5), styles=("farmhouse", "barn", "shed"),
-                         church=self.rng.random() < 0.25, spread=self.rng.randint(8, 16))
-            if self.rng.random() < 0.6:
-                self.poi.append(("the farm", fx, fy, 9))
-        for _ in range(self.rng.randint(1, 4)):
-            ox, oy = self.rng.randint(10, self.w - 25), self.rng.randint(10, self.h - 20)
-            if self.area_free(ox, oy, ox + 14, oy + 10):
-                self.orchard(ox, oy, 14, 10)
-        self.forests(amount=self.rng.uniform(0.03, 0.12))
-        self.scatter("haystack", 0.0012)
-        self.scatter("gate", 0.001)
+    def land_bocage(self, w, c):
+        L = c.land
+        self.base_ground(w, tall_amt=0.1)
+        self.fields(w, style="bocage", min_size=L["small"], max_size=L["big"])
+        self.forests(w, amount=L["woods"])
+        self.scatter("haystack", 0.0012, w)
+        self.scatter("gate", 0.001, w)
 
-    def gen_forest(self):
-        self.base_ground(tall_amt=0.05)
-        if self.rng.random() < 0.8:
-            self.road_network(1)
-        self.forests(amount=self.rng.uniform(0.4, 0.7), density=self.rng.uniform(0.35, 0.6), scale=0.02,
-                     bush=self.rng.uniform(0.3, 0.55),
+    def land_forest(self, w, c):
+        L = c.land
+        self.base_ground(w, tall_amt=0.05)
+        self.forests(w, amount=L["woods"], density=L["density"], scale=0.02,
+                     bush=L["bush"],
                      tree=self.key("tree2") if self.m.climate != "summer" else "pine",
                      tree2=self.key("tree"))
-        # clearings
-        for _ in range(self.rng.randint(2, 7)):
-            cx, cy = self.rng.randint(15, self.w - 15), self.rng.randint(15, self.h - 15)
-            rad = self.rng.randint(5, 12)
-            for x in range(cx - rad, cx + rad):
-                for y in range(cy - rad, cy + rad):
-                    if (x - cx) ** 2 + (y - cy) ** 2 < rad * rad and 0 < x < self.w - 1 and 0 < y < self.h - 1 \
-                            and not self.protected[x, y]:
-                        self.m.t[x, y] = T.ID[self.key("ground") if self.rng.random() < 0.8 else self.key("tall")]
-            self.poi.append(("the clearing", cx, cy, 8))
-        if self.m.climate == "summer" and self.rng.random() < 0.5:
-            self.lakes(0.05)
-        self.scatter("log", 0.004)
-        self.scatter("boulder", 0.002)
-        if self.rng.random() < 0.4:
-            vx, vy = self.rng.randint(30, self.w - 30), self.rng.randint(25, self.h - 25)
-            self.village(vx, vy, n=self.rng.randint(2, 5), styles=("izba", "barn", "shed")
-                         if self.m.climate == "winter" else ("farmhouse", "barn", "shed"), church=False)
+        if self.m.climate == "summer" and L["lakes"]:
+            self.lakes(w, 0.05)
+        self.scatter("log", 0.004, w)
+        self.scatter("boulder", 0.002, w)
         # tree bursts - shattered trees
-        self.scatter("dead_tree", 0.004, self.mask_where([self.key("tree"), self.key("tree2"), "pine"]))
-        if self.rng.random() < 0.35:                    # a burnt patch, and the men who cut it
-            bx, by = self.rng.randint(20, self.w - 40), self.rng.randint(20, self.h - 30)
-            for _ in range(self.rng.randint(30, 70)):
-                x, y = bx + self.rng.randint(-12, 12), by + self.rng.randint(-9, 9)
-                if 0 < x < self.w - 1 and 0 < y < self.h - 1 and not self.protected[x, y]:
-                    self.m.t[x, y] = T.ID["burnt" if self.rng.random() < 0.6 else "dead_tree"]
-            for _ in range(3):
-                x, y = bx + self.rng.randint(-8, 8), by + self.rng.randint(-6, 6)
-                if not self.protected[x, y]:
-                    self.m.t[x, y] = T.ID["cordwood"]
-            self.poi.append(("the burnt clearing", bx, by, 8))
+        self.scatter("dead_tree", 0.004, w & self.mask_where([self.key("tree"), self.key("tree2"), "pine"]))
 
-    def gen_village(self):
-        self.gen_farmland_light()
-        cx, cy = self.w // 2 + self.rng.randint(-20, 20), self.h // 2 + self.rng.randint(-12, 12)
-        izba = self.spec.get("east", False)
-        styles = ("izba", "izba", "barn", "shed") if izba else ("farmhouse", "house", "barn", "shed")
-        if self.m.climate == "desert":
-            styles = ("desert_house",)
-        if self.m.climate == "tropical":
-            styles = ("hut", "hut", "house")
-        self.village(cx, cy, n=self.rng.randint(10, 18), styles=styles,
-                     ruin=self.spec.get("ruin", 0.1), spread=30)
+    def land_village(self, w, c):
+        self.land_farmland_light(w, c)
 
-    def gen_farmland_light(self):
-        self.base_ground()
-        self.road_network(self.rng.randint(2, 3))
-        self.fields(style=self.rng.choice(["open", "fenced"]))
-        self.forests(amount=0.08)
+    def land_farmland_light(self, w, c):
+        self.base_ground(w)
+        self.fields(w, style=c.land.get("style", "open"))
+        self.forests(w, amount=0.08)
 
-    def gen_town(self, ruin=None):
-        self.base_ground()
-        ruin = self.spec.get("ruin", 0.12) if ruin is None else ruin
-        mx, my = self.rng.randint(8, 25), self.rng.randint(8, 20)
-        self.town(ruin=ruin, region=(mx, my, self.w - mx, self.h - my))
-        # outskirts
-        self.forests(amount=0.05)
-        # roads leading out
-        for e in (self.spec.get("roads") or []):
-            self.road(self.road_point(e), (self.w // 2, self.h // 2), key="cobble")
+    def land_town(self, w, c):
+        # the outskirts: market gardens and small fields up to the last houses
+        self.base_ground(w)
+        self.fields(w, style=c.land.get("style", "fenced"), min_size=10, max_size=22)
+        self.forests(w, amount=0.05)
 
-    def gen_city_ruins(self):
-        self.base_ground(tall_amt=0.02, mud_amt=0.2)
-        self.m.t[:] = np.where(self.m.t == T.ID[self.key("ground")], T.ID["rubble_light"], self.m.t)
-        self.town(ruin=self.rng.uniform(0.35, 0.6), block=(12, 18), region=(3, 3, self.w - 3, self.h - 3))
-        self.scatter("crater", 0.02, self.mask_where(["cobble", "rubble_light", "dirt", "mud"]))
-        self.scatter("rubble_heavy", 0.01)
-        self.scatter("wreck", 0.002)
-        self.scatter("dead_tree", 0.003)
-        # barricades, and the wire and wreckage dragged across the streets between them
-        for _ in range(self.rng.randint(4, 10)):
-            x, y = self.rng.randint(5, self.w - 6), self.rng.randint(5, self.h - 6)
-            horiz = self.rng.random() < 0.5
-            for k in range(self.rng.randint(3, 6)):
-                xx, yy = (x + k, y) if horiz else (x, y + k)
-                if T.WALK[self.m.t[xx, yy]] and not T.FLOOR[self.m.t[xx, yy]]:
-                    self.m.t[xx, yy] = T.ID[self.rng.choice(["sandbags", "rubble_heavy", "hedgehog", "crates"])]
-        for _ in range(self.rng.randint(3, 7)):
-            x, y = self.rng.randint(5, self.w - 6), self.rng.randint(5, self.h - 6)
-            horiz = self.rng.random() < 0.5
-            for k in range(self.rng.randint(4, 9)):
-                xx, yy = (x + k, y) if horiz else (x, y + k)
-                if not (0 <= xx < self.w and 0 <= yy < self.h):
-                    continue
-                if T.WALK[self.m.t[xx, yy]] and not T.FLOOR[self.m.t[xx, yy]] and self.rng.random() < 0.7:
-                    self.m.t[xx, yy] = T.ID["wire"]
-        # tram lines down two long streets, and a burnt tram on one
-        for _ in range(2):
-            if self.rng.random() < 0.5:
-                yy = self.rng.randint(10, self.h - 11)
-                for xx in range(3, self.w - 3):
-                    if self.m.t[xx, yy] in (T.ID["cobble"], T.ID["paved"]):
-                        self.m.t[xx, yy] = T.ID["rail"]
-            else:
-                xx = self.rng.randint(10, self.w - 11)
-                for yy in range(3, self.h - 3):
-                    if self.m.t[xx, yy] in (T.ID["cobble"], T.ID["paved"]):
-                        self.m.t[xx, yy] = T.ID["rail"]
-        # cellars under the courtyards, and the grates the people hid in
-        for b in self.m.buildings[:]:
-            x0, y0, bw, bh = b[:4]
-            if bw >= 6 and bh >= 6 and self.rng.random() < 0.35 and \
-                    -1 in (self.m.__dict__.get("storey_plan") or {}).get(tuple(b[:4]), {}):
-                self.m.t[x0 + bw // 2, y0 + bh // 2] = T.ID["trapdoor"]
+    def land_city_ruins(self, w, c):
+        self.base_ground(w, tall_amt=0.02, mud_amt=0.2)
+        t = self.m.t
+        t[w & ~self.protected & (t == T.ID[self.key("ground")])] = T.ID["rubble_light"]
+        streets = w & self.mask_where(["cobble", "rubble_light", "dirt", "mud"])
+        crater = (self.rand(1201) < 0.02) & streets
+        t[crater] = T.ID["crater"]
+        self.scatter("rubble_heavy", 0.01, w)
+        self.scatter("wreck", 0.002, w)
+        self.scatter("dead_tree", 0.003, w)
 
-    def gen_factory(self):
-        self.base_ground(tall_amt=0.02, mud_amt=0.3)
-        self.m.t[:] = np.where(self.m.t == T.ID[self.key("ground")], T.ID["rubble_light"], self.m.t)
-        self.factory_district(ruin=self.rng.uniform(0.25, 0.55))
-        self.scatter("crater", 0.02, self.mask_where(["rubble_light", "dirt", "mud", "rail"]))
+    def land_factory(self, w, c):
+        self.base_ground(w, tall_amt=0.02, mud_amt=0.3)
+        t = self.m.t
+        t[w & ~self.protected & (t == T.ID[self.key("ground")])] = T.ID["rubble_light"]
 
-    def gen_steppe(self):
-        self.base_ground(tall_amt=0.3)
+    def land_steppe(self, w, c):
+        self.base_ground(w, tall_amt=0.3)
         if self.m.climate == "summer":
-            self.fields(style="open", min_size=30, max_size=70)
-            crops = self.mask_where(["wheat", "corn"])
+            self.fields(w, style="open", min_size=30, max_size=70)
+            crops = w & self.mask_where(["wheat", "corn"])
             self.scatter("sunflower", 0.8, crops & (self.noise(0.05, salt=77) > 0.3))
-        self.road_network(self.rng.randint(1, 2))
-        # balkas: winding gullies of scrub and trees
-        for _ in range(self.rng.randint(1, 3)):
-            s = self.edge_point(self.rng.choice("NSEW"))
-            e = (self.rng.randint(20, self.w - 20), self.rng.randint(20, self.h - 20))
-            n = self.noise(0.08, salt=90)
-            cost = (1 + (n + 1) * 10).astype(np.int32)
-            path = tcod.path.path2d(cost, start_points=[s], end_points=[e], cardinal=2, diagonal=3)
-            for x, y in path:
-                for dx in range(-2, 3):
-                    for dy in range(-2, 3):
-                        xx, yy = x + dx, y + dy
-                        if 0 < xx < self.w - 1 and 0 < yy < self.h - 1 and not self.protected[xx, yy]:
-                            rr = self.rng.random()
-                            self.m.t[xx, yy] = T.ID[self.key("bush") if rr < 0.45 else
-                                                    self.key("tree") if rr < 0.55 else self.key("tall")]
-            self.poi.append(("the balka", e[0], e[1], 8))
-        self.forests(amount=0.04)
-        vx, vy = self.rng.randint(30, self.w - 30), self.rng.randint(25, self.h - 25)
-        self.village(vx, vy, n=self.rng.randint(4, 9), styles=("izba", "izba", "barn", "shed"),
-                     spread=18)
-        self.scatter("hay", 0.001)
+        # balkas: winding gullies of scrub and trees, down the ravines the lie of the land cuts (relief.py)
+        balka = (np.abs(self.noise(0.018, octaves=3, salt=903)) < 0.016) & self._where(w)
+        rr = self.rand(91)
+        t = self.m.t
+        t[balka & (rr < 0.45)] = T.ID[self.key("bush")]
+        t[balka & (rr >= 0.45) & (rr < 0.55)] = T.ID[self.key("tree")]
+        t[balka & (rr >= 0.55)] = T.ID[self.key("tall")]
+        self.forests(w, amount=0.04)
+        self.scatter("hay", 0.001, w)
 
-    def gen_desert(self):
-        self.base_ground(tall_amt=0.12, mud_amt=0.15)
-        self.road_network(self.rng.randint(0, 2))
-        # escarpment
-        if self.rng.random() < 0.6:
-            self.ridges(amount=0.03, key="cliff", scale=0.02)
-        self.scatter("boulder", 0.004)
-        self.scatter("scrub", 0.03)
-        if self.rng.random() < 0.3:
-            self.scatter("salt_pan", 0.006, self.mask_where(["sand"]))
-        if self.rng.random() < 0.4:                     # a cistern and its trough
-            cx, cy = self.rng.randint(20, self.w - 20), self.rng.randint(20, self.h - 20)
-            self.m.t[cx, cy] = T.ID["well"]
-            self.m.t[cx + 1, cy] = T.ID["water_trough"]
-            self.poi.append(("the cistern", cx, cy, 6))
-        # small stone buildings / fort
-        if self.rng.random() < 0.5:
-            cx, cy = self.rng.randint(30, self.w - 30), self.rng.randint(25, self.h - 25)
-            self.village(cx, cy, n=self.rng.randint(1, 4), styles=("desert_house",), church=False,
-                         spread=8)
-            self.poi.append(("the bir", cx, cy, 8))
-        if self.rng.random() < 0.3:
-            ox, oy = self.rng.randint(20, self.w - 20), self.rng.randint(20, self.h - 20)
-            for _ in range(20):
-                x, y = ox + self.rng.randint(-6, 6), oy + self.rng.randint(-5, 5)
-                if 0 < x < self.w - 1 and 0 < y < self.h - 1:
-                    self.m.t[x, y] = T.ID["palm"]
-        self.poi.append(("the ridge", self.w // 2 + self.rng.randint(-30, 30),
-                         self.h // 2 + self.rng.randint(-20, 20), 10))
+    def land_desert(self, w, c):
+        L = c.land
+        self.base_ground(w, tall_amt=0.12, mud_amt=0.15)
+        if L.get("scarp"):                   # the escarpment
+            self.ridges(w, amount=0.03, key="cliff", scale=0.02)
+        self.scatter("boulder", 0.004, w)
+        self.scatter("scrub", 0.03, w)
+        if L.get("salt"):
+            self.scatter("salt_pan", 0.006, w & self.mask_where(["sand"]))
 
-    def gen_hills(self):
-        self.base_ground(tall_amt=0.25, mud_amt=0.25)
-        self.road_network(self.rng.randint(1, 2))
-        self.ridges(amount=0.035, key="cliff", scale=0.025)
-        self.scatter("boulder", 0.006)
-        self.forests(amount=0.12, density=0.35)
+    def land_hills(self, w, c):
+        L = c.land
+        self.base_ground(w, tall_amt=0.25, mud_amt=0.25)
+        self.ridges(w, amount=0.035, key="cliff", scale=0.025)
+        self.scatter("boulder", 0.006, w)
+        self.forests(w, amount=0.12, density=0.35)
         if self.m.climate in ("mediterranean", "desert"):
-            self.fields(style=self.rng.choice(("walls", "terrace", "walls")), min_size=10, max_size=20,
-                        region=(10, 10, self.w // 2, self.h // 2))
-        if self.rng.random() < 0.5:
-            self.scatter("plowed_ridges", 0.02, self.mask_where([self.key("ground")]))
-        if self.rng.random() < 0.45:
-            self.scatter("sheepfold", 0.004, self.mask_where([self.key("ground"), "grass", "grass_dry"]))
-        for _ in range(self.rng.randint(0, 2)):
-            sx, sy = self.rng.randint(25, self.w - 30), self.rng.randint(20, self.h - 25)
-            for _ in range(self.rng.randint(6, 12)):
-                x, y = sx + self.rng.randint(-5, 5), sy + self.rng.randint(-4, 4)
-                if 0 < x < self.w - 1 and 0 < y < self.h - 1 and not self.protected[x, y]:
-                    self.m.t[x, y] = T.ID["sheepfold" if self.rng.random() < 0.5 else "tall_grass"]
-        vx, vy = self.rng.randint(30, self.w - 30), self.rng.randint(25, self.h - 25)
-        st = ("farmhouse", "farmhouse", "shed") if self.m.climate != "tropical" else ("hut",)
-        self.village(vx, vy, n=self.rng.randint(2, 5), styles=st, church=False, spread=12)
-        self.poi.append((f"Hill {self.rng.randint(80, 600)}", self.w // 2 + self.rng.randint(-40, 40),
-                         self.h // 2 + self.rng.randint(-25, 25), 10))
+            # terraced and walled plots on the slopes that face the right way
+            self.fields(w & (self.noise(0.012, salt=95) > 0.1), style=L.get("style", "walls"),
+                        min_size=10, max_size=20)
+        if L.get("ridged"):
+            self.scatter("plowed_ridges", 0.02, w & self.mask_where([self.key("ground")]))
+        if L.get("sheep"):
+            self.scatter("sheepfold", 0.004, w & self.mask_where([self.key("ground"), "grass", "grass_dry"]))
 
-    def gen_mountain(self):
-        self.m.t[:] = T.ID["rock_ground"]
+    def land_mountain(self, w, c):
+        t = self.m.t
+        ok = self._where(w)
+        t[ok] = T.ID["rock_ground"]
         n = self.noise(0.05, salt=5)
-        self.m.t[n > 0.45] = T.ID[self.key("tall")]
-        self.m.t[n < -0.5] = T.ID[self.key("ground")]
-        self.road_network(1)
-        self.ridges(amount=0.07, key="cliff", scale=0.028)
-        self.ridges(amount=0.03, key="cliff", scale=0.05, salt=45)
-        self.scatter("boulder", 0.02)
-        self.scatter("scrub", 0.03)
-        self.forests(amount=0.08, density=0.3, tree="olive" if self.m.climate == "mediterranean" else None)
-        for _ in range(self.rng.randint(1, 3)):
-            vx, vy = self.rng.randint(25, self.w - 25), self.rng.randint(20, self.h - 20)
-            self.village(vx, vy, n=self.rng.randint(1, 3), styles=("farmhouse", "shed"),
-                         church=False, spread=8, ruin=0.4)
-        self.poi.append((f"Point {self.rng.randint(400, 700)}", self.rng.randint(40, self.w - 40),
-                         self.rng.randint(30, self.h - 30), 8))
+        t[ok & (n > 0.45)] = T.ID[self.key("tall")]
+        t[ok & (n < -0.5)] = T.ID[self.key("ground")]
+        self.ridges(w, amount=0.07, key="cliff", scale=0.028)
+        self.ridges(w, amount=0.03, key="cliff", scale=0.05, salt=45)
+        self.scatter("boulder", 0.02, w)
+        self.scatter("scrub", 0.03, w)
+        self.forests(w, amount=0.08, density=0.3, tree="olive" if self.m.climate == "mediterranean" else None)
 
-    def gen_abbey(self):
-        self.gen_mountain()
-        cx, cy = self.w // 2, self.h // 2
-        self.protected[cx - 30:cx + 30, cy - 20:cy + 20] = False
-        self.m.t[cx - 28:cx + 28, cy - 18:cy + 18] = T.ID["rock_ground"]
-        self.building(cx - 24, cy - 14, 48, 28, "abbey", ruin=0.55)
-        self.building(cx - 8, cy - 10, 16, 20, "church", ruin=0.6)
-        self.poi.append(("the abbey", cx, cy, 14))
-        self.scatter("crater_big", 0.01, self.mask_where(["rock_ground", "rubble_light", "rubble"]))
+    def land_abbey(self, w, c):
+        self.land_mountain(w, c)
 
-    def gen_marsh(self):
-        self.base_ground()
+    def land_marsh(self, w, c):
+        self.base_ground(w)
         n = self.noise(0.04, salt=60)
-        self.m.t[n > 0.1] = T.ID["marsh"]
-        self.m.t[n > 0.45] = T.ID[self.key("water")]
-        self.m.t[n > 0.7] = T.ID[self.key("deep")]
-        self.road_network(1)       # a causeway
-        self.forests(amount=0.08)
-        if self.rng.random() < 0.5:
-            self.village(self.rng.randint(30, self.w - 30), self.rng.randint(25, self.h - 25),
-                         n=self.rng.randint(2, 4), church=False)
-        self.poi.append(("the causeway", *self.roads[0][len(self.roads[0]) // 2], 8)
-                        if self.roads else ("the marsh", self.w // 2, self.h // 2, 10))
+        ok = self._where(w)
+        t = self.m.t
+        t[ok & (n > 0.1)] = T.ID["marsh"]
+        t[ok & (n > 0.45)] = T.ID[self.key("water")]
+        t[ok & (n > 0.7)] = T.ID[self.key("deep")]
+        self.wet.append((np.where(w, np.clip((n - 0.25) / 0.2, 0.0, 1.0), 0.0), None))
+        self.forests(w, amount=0.08)
 
-    def gen_jungle(self):
-        self.base_ground(tall_amt=0.35)
+    def land_jungle(self, w, c):
+        self.base_ground(w, tall_amt=0.35)
         n = self.noise(0.035, salt=70)
-        mask = n > -0.35
-        r = np.random.default_rng(self.seed + 71)
-        rnd = r.random((self.w, self.h))
-        self.m.t[mask & (rnd < 0.62)] = T.ID["jungle"]
-        self.m.t[mask & (rnd >= 0.62) & (rnd < 0.72)] = T.ID["tree"]
-        self.m.t[mask & (rnd >= 0.72) & (rnd < 0.8)] = T.ID["palm"]
-        self.m.t[(n > 0.55) & (rnd < 0.3 + self.rng.uniform(0, 0.25))] = T.ID["bamboo"]
-        if self.rng.random() < 0.5:                     # old paddies gone to seed
-            px, py = self.rng.randint(20, self.w - 40), self.rng.randint(20, self.h - 30)
-            for x in range(px, px + self.rng.randint(10, 22)):
-                for y in range(py, py + self.rng.randint(6, 12)):
-                    if 0 < x < self.w - 1 and 0 < y < self.h - 1 and not self.protected[x, y] \
-                            and self.rng.random() < 0.8:
-                        self.m.t[x, y] = T.ID["paddy" if self.rng.random() < 0.5 else "paddy_stubble"]
-        # trails
-        for _ in range(self.rng.randint(1, 3)):
-            a, b = self.rng.choice([("N", "S"), ("E", "W"), ("N", "E"), ("S", "W")])
-            self.road(self.edge_point(a), self.edge_point(b), key="dirt", meander=25)
-        if self.rng.random() < 0.6:
-            self.river(self.rng.choice("hv"), self.rng.uniform(0.3, 0.7), width=self.rng.randint(3, 5))
-        self.ridges(amount=0.025, key="cliff", scale=0.03)
-        if self.rng.random() < 0.5:
-            vx, vy = self.rng.randint(30, self.w - 30), self.rng.randint(25, self.h - 25)
-            for x in range(vx - 14, vx + 14):
-                for y in range(vy - 10, vy + 10):
-                    if 0 < x < self.w - 1 and 0 < y < self.h - 1 and not self.protected[x, y]:
-                        self.m.t[x, y] = T.ID["kunai" if self.rng.random() < 0.3 else "grass"]
-            self.village(vx, vy, n=self.rng.randint(3, 6), styles=("hut",), church=False, spread=10)
-        self.poi.append(("the ridge", self.rng.randint(40, self.w - 40), self.rng.randint(30, self.h - 30), 9))
+        ok = self._where(w)
+        mask = ok & (n > -0.35)
+        rnd = self.rand(71)
+        t = self.m.t
+        t[mask & (rnd < 0.62)] = T.ID["jungle"]
+        t[mask & (rnd >= 0.62) & (rnd < 0.72)] = T.ID["tree"]
+        t[mask & (rnd >= 0.72) & (rnd < 0.8)] = T.ID["palm"]
+        t[ok & (n > 0.55) & (rnd < 0.3 + c.land.get("bamboo", 0.1))] = T.ID["bamboo"]
+        self.ridges(w, amount=0.025, key="cliff", scale=0.03)
 
-    def gen_volcanic(self):
-        self.m.t[:] = T.ID["ash"]
+    def land_volcanic(self, w, c):
+        t = self.m.t
+        ok = self._where(w)
+        t[ok] = T.ID["ash"]
         n = self.noise(0.05, salt=80)
-        self.m.t[n > 0.4] = T.ID["rock_ground"]
-        self.m.t[n < -0.55] = T.ID["scrub"]
-        self.ridges(amount=0.04, key="cliff", scale=0.03)
-        self.scatter("boulder", 0.015)
-        self.scatter("dead_tree", 0.004)
-        if self.rng.random() < 0.5:
-            y = self.rng.randint(30, self.h - 30)
-            self.m.t[10:self.w - 10, y:y + 6] = T.ID["runway"]
-            self.protected[10:self.w - 10, y:y + 6] = True
-            self.poi.append(("the airfield", self.w // 2, y + 3, 12))
-        self.road_network(1)
-        # spider holes everywhere
-        self.scatter("spider_hole", 0.004, self.mask_where(["ash", "rock_ground"]) & self.defender_half())
+        t[ok & (n > 0.4)] = T.ID["rock_ground"]
+        t[ok & (n < -0.55)] = T.ID["scrub"]
+        self.ridges(w, amount=0.04, key="cliff", scale=0.03)
+        self.scatter("boulder", 0.015, w)
+        self.scatter("dead_tree", 0.004, w)
+        self.scatter("spider_hole", 0.004, w & self.mask_where(["ash", "rock_ground"]))
+
+    def ground(self):
+        """Everything that is the world's and not this sheet's: water, roads, streets, and each country's land."""
+        self._streams()
+        self._rivers()
+        self._roads()
+        self._rails()
+        self._urban()
+        for i, c in enumerate(self.cells):
+            w = self.cid == i
+            if w.any():
+                getattr(self, f"land_{c.country}", self.land_farmland)(w, c)
+        self._shore()
+        self._sunken()
+
+    # ---------------------------------------------------------------- what stands on this sheet alone
+    def _patches(self):
+        """The small things of the country this sheet lies in: an orchard, a clearing, a cistern.  They are
+        put down whole, inside the sheet, so none of them needs the sheet next door."""
+        r = self.rng
+        b = self.home.country
+        cl = self.m.climate
+        t = self.m.t
+        k = self.k
+
+        def spot(mx=20, my=20):
+            return r.randint(min(mx, self.w // 3), self.w - min(mx, self.w // 3) - 1), \
+                r.randint(min(my, self.h // 3), self.h - min(my, self.h // 3) - 1)
+
+        def inside(x, y):
+            return 0 < x < self.w - 1 and 0 < y < self.h - 1 and not self.protected[x, y]
+        hx, hy = self.home.hub[0] - self.ox, self.home.hub[1] - self.oy
+        if b not in ("sea", "town", "city_ruins", "factory", "abbey") and 5 <= hx < self.w - 5 and 5 <= hy < self.h - 5 \
+                and len(self.roads) >= 2:
+            self.poi.append(("the crossroads", hx, hy, 7))
+        orchards = 0
+        if b in ("farmland", "farmland_light"):
+            orchards = r.randint(0, 3)
+        elif b == "bocage":
+            orchards = r.randint(1, 4)
+        if k >= 1.3 and b in ("farmland", "bocage", "village", "hills") and cl not in ("winter", "desert"):
+            orchards += int((k - 1) * 1.5 + r.random())
+        for _ in range(orchards):
+            ox, oy = spot(25, 20)
+            if self.area_free(ox, oy, ox + 14, oy + 10):
+                self.orchard(ox, oy, 14, 10)
+        if k >= 1.3 and b in ("steppe", "farmland", "hills", "marsh"):
+            for _ in range(int(k - 1 + r.random())):
+                x, y = spot()
+                self.poi.append((r.choice(("the copse", "the gully", "the rise", "the crossroads")), x, y, 8))
+        if b == "forest":
+            for _ in range(r.randint(2, 7)):
+                cx, cy = spot(15, 15)
+                rad = r.randint(5, 12)
+                for x in range(cx - rad, cx + rad):
+                    for y in range(cy - rad, cy + rad):
+                        if (x - cx) ** 2 + (y - cy) ** 2 < rad * rad and inside(x, y):
+                            t[x, y] = T.ID[self.key("ground") if r.random() < 0.8 else self.key("tall")]
+                self.poi.append(("the clearing", cx, cy, 8))
+            if r.random() < 0.35:                    # a burnt patch, and the men who cut it
+                bx, by = spot(40, 30)
+                for _ in range(r.randint(30, 70)):
+                    x, y = bx + r.randint(-12, 12), by + r.randint(-9, 9)
+                    if inside(x, y):
+                        t[x, y] = T.ID["burnt" if r.random() < 0.6 else "dead_tree"]
+                for _ in range(3):
+                    x, y = bx + r.randint(-8, 8), by + r.randint(-6, 6)
+                    if inside(x, y):
+                        t[x, y] = T.ID["cordwood"]
+                self.poi.append(("the burnt clearing", bx, by, 8))
+        elif b == "steppe":
+            balka = np.argwhere((np.abs(self.noise(0.018, octaves=3, salt=903)) < 0.016)[8:-8, 8:-8])
+            if len(balka):
+                x, y = balka[r.randrange(len(balka))]
+                self.poi.append(("the balka", int(x) + 8, int(y) + 8, 8))
+        elif b == "desert":
+            if r.random() < 0.4:                     # a cistern and its trough
+                cx, cy = spot()
+                if inside(cx, cy) and inside(cx + 1, cy):
+                    t[cx, cy] = T.ID["well"]
+                    t[cx + 1, cy] = T.ID["water_trough"]
+                    self.poi.append(("the cistern", cx, cy, 6))
+            if r.random() < 0.3:
+                ox, oy = spot()
+                for _ in range(20):
+                    x, y = ox + r.randint(-6, 6), oy + r.randint(-5, 5)
+                    if inside(x, y):
+                        t[x, y] = T.ID["palm"]
+            self.poi.append(("the ridge", self.w // 2 + r.randint(-30, 30) * self.w // 270,
+                             self.h // 2 + r.randint(-20, 20) * self.h // 180, 10))
+        elif b == "hills":
+            for _ in range(r.randint(0, 2)):
+                sx, sy = spot(30, 25)
+                for _ in range(r.randint(6, 12)):
+                    x, y = sx + r.randint(-5, 5), sy + r.randint(-4, 4)
+                    if inside(x, y):
+                        t[x, y] = T.ID["sheepfold" if r.random() < 0.5 else "tall_grass"]
+            self.poi.append((f"Hill {r.randint(80, 600)}", self.w // 2 + r.randint(-40, 40) * self.w // 270,
+                             self.h // 2 + r.randint(-25, 25) * self.h // 180, 10))
+        elif b in ("mountain", "abbey"):
+            x, y = spot(40, 30)
+            self.poi.append((f"Point {r.randint(400, 700)}", x, y, 8))
+            if b == "abbey":
+                cx, cy = self.w // 2, self.h // 2
+                self.protected[cx - 30:cx + 30, cy - 20:cy + 20] = False
+                t[cx - 28:cx + 28, cy - 18:cy + 18] = T.ID["rock_ground"]
+                self.building(cx - 24, cy - 14, 48, 28, "abbey", ruin=0.55)
+                self.building(cx - 8, cy - 10, 16, 20, "church", ruin=0.6)
+                self.poi.append(("the abbey", cx, cy, 14))
+                self.scatter("crater_big", 0.01, self.mask_where(["rock_ground", "rubble_light", "rubble"]))
+        elif b == "marsh":
+            self.poi.append(("the causeway", *self.roads[0][len(self.roads[0]) // 2], 8)
+                            if self.roads else ("the marsh", self.w // 2, self.h // 2, 10))
+        elif b == "jungle":
+            if r.random() < 0.5:                     # old paddies gone to seed
+                px, py = spot(40, 30)
+                for x in range(px, px + r.randint(10, 22)):
+                    for y in range(py, py + r.randint(6, 12)):
+                        if inside(x, y) and r.random() < 0.8:
+                            t[x, y] = T.ID["paddy" if r.random() < 0.5 else "paddy_stubble"]
+            self.poi.append(("the ridge", *spot(40, 30), 9))
+        elif b == "volcanic":
+            if r.random() < 0.5:
+                y = r.randint(30, max(31, self.h - 30))
+                t[10:self.w - 10, y:y + 6] = T.ID["runway"]
+                self.protected[10:self.w - 10, y:y + 6] = True
+                self.poi.append(("the airfield", self.w // 2, y + 3, 12))
+        elif b == "factory":
+            self.factory_district(ruin=r.uniform(0.25, 0.55))
+            self.scatter("crater", 0.02, self.mask_where(["rubble_light", "dirt", "mud", "rail"]))
+        elif b == "city_ruins":
+            # barricades, and the wire and wreckage dragged across the streets between them
+            for _ in range(r.randint(4, 10)):
+                x, y = r.randint(5, self.w - 12), r.randint(5, self.h - 12)
+                horiz = r.random() < 0.5
+                for j in range(r.randint(3, 6)):
+                    xx, yy = (x + j, y) if horiz else (x, y + j)
+                    if T.WALK[t[xx, yy]] and not T.FLOOR[t[xx, yy]]:
+                        t[xx, yy] = T.ID[r.choice(["sandbags", "rubble_heavy", "hedgehog", "crates"])]
+            for _ in range(r.randint(3, 7)):
+                x, y = r.randint(5, self.w - 15), r.randint(5, self.h - 15)
+                horiz = r.random() < 0.5
+                for j in range(r.randint(4, 9)):
+                    xx, yy = (x + j, y) if horiz else (x, y + j)
+                    if T.WALK[t[xx, yy]] and not T.FLOOR[t[xx, yy]] and r.random() < 0.7:
+                        t[xx, yy] = T.ID["wire"]
+            # cellars under the courtyards, and the grates the people hid in
+            for bld in self.m.buildings[:]:
+                x0, y0, bw, bh = bld[:4]
+                if bw >= 6 and bh >= 6 and r.random() < 0.35 and \
+                        -1 in (self.m.__dict__.get("storey_plan") or {}).get(tuple(bld[:4]), {}):
+                    t[x0 + bw // 2, y0 + bh // 2] = T.ID["trapdoor"]
+
+    # ---------------------------------------------------------------- villages: made once, laid where they fall
+    def _features(self):
+        for f in self.world.features_near(self.ox, self.oy, self.w, self.h):
+            self.stamp(feature(self.world, f))
+
+    def stamp(self, s):
+        """Lay a village's own sheet on this one: the part of it that falls here."""
+        dx, dy = s["x0"] - self.ox, s["y0"] - self.oy
+        sw, sh = s["t"].shape
+        x0, y0, x1, y1 = max(0, dx), max(0, dy), min(self.w, dx + sw), min(self.h, dy + sh)
+        if x0 >= x1 or y0 >= y1:
+            return
+        dst = (slice(x0, x1), slice(y0, y1))
+        src = (slice(x0 - dx, x1 - dx), slice(y0 - dy, y1 - dy))
+        ch = s["changed"][src]
+        self.m.t[dst][ch] = s["t"][src][ch]
+        self.protected[dst] |= s["prot"][src]
+        for (bx, by, bw, bh, style) in s["buildings"]:
+            lx, ly = bx + dx, by + dy
+            if lx >= 1 and ly >= 1 and lx + bw < self.w - 1 and ly + bh < self.h - 1:
+                self.m.buildings.append((lx, ly, bw, bh, style))
+                n = s["storeys"].get((bx, by, bw, bh))
+                if n is not None:
+                    self.m.__dict__.setdefault("storeys", {})[(lx, ly, bw, bh)] = n
+                plan = s["plans"].get((bx, by, bw, bh))
+                if plan is not None:
+                    self.m.__dict__.setdefault("storey_plan", {})[(lx, ly, bw, bh)] = {
+                        z: arr.copy() for z, arr in plan.items()}
+        for name, x, y, rad in s["poi"]:
+            if 5 <= x + dx < self.w - 5 and 5 <= y + dy < self.h - 5:
+                self.poi.append((name, x + dx, y + dy, rad))
 
     # ---------------------------------------------------------------- installations
     INSTALLATION_NAMES = {
@@ -1969,42 +2084,6 @@ class Gen:
             self._mg_nest_at(x0 + r.randint(4, sw - 5), y0 + r.randint(4, sh - 5))
 
     # ---------------------------------------------------------------- objectives
-    def _fill_out(self, b):
-        """A bigger battlefield is more of the same country: outlying farms and hamlets, orchards,
-        copses - not the standard one's features spread thin."""
-        k = self.k
-        if k < 1.3 or b in ("town", "city_ruins", "factory", "abbey", "sea", "volcanic", "desert"):
-            return
-        r = self.rng
-        cl = self.m.climate
-        if self.spec.get("east") or b == "steppe":
-            styles = ("izba", "barn", "shed")
-        elif cl == "tropical" or b == "jungle":
-            styles = ("hut",)
-        elif cl == "desert":
-            styles = ("desert_house",)
-        else:
-            styles = ("farmhouse", "barn", "shed")
-        for _ in range(int((k - 1) * 2.2 + r.random())):
-            for _try in range(12):
-                x, y = r.randint(20, self.w - 20), r.randint(16, self.h - 16)
-                if self.area_free(x - 10, y - 8, x + 10, y + 8) and not self.protected[x, y]:
-                    break
-            else:
-                continue
-            self.village(x, y, n=r.randint(1, 4), styles=styles, church=False, spread=9)
-            if r.random() < 0.5:
-                self.poi.append((r.choice(("the farm", "the outlying farm", "the hamlet")), x, y, 8))
-        if b in ("farmland", "bocage", "village", "hills") and cl not in ("winter", "desert"):
-            for _ in range(int((k - 1) * 1.5 + r.random())):
-                ox, oy = r.randint(10, self.w - 25), r.randint(10, self.h - 20)
-                if self.area_free(ox, oy, ox + 14, oy + 10):
-                    self.orchard(ox, oy, 14, 10)
-        if b in ("steppe", "farmland", "hills", "marsh"):
-            for _ in range(int(k - 1 + r.random())):
-                x, y = r.randint(20, self.w - 20), r.randint(20, self.h - 20)
-                self.poi.append((r.choice(("the copse", "the gully", "the rise", "the crossroads")), x, y, 8))
-
     def pick_objectives(self, n=None):
         n = n or self.rng.randint(3, 4) + (1 if self.k >= 1.8 else 0) + (1 if self.k >= 3.5 else 0)
         poi = list(self.poi)
@@ -2059,42 +2138,20 @@ class Gen:
         spec = self.spec
         sea = spec.get("sea_edge")
         if sea and b != "sea":
-            self.base_ground()
-            self.beach(sea)
-            inland = self.beach_inland
-            # generate inland terrain in the remainder using the inland biome
-            sub = spec.get("inland", "bocage")
-            region = {"N": (0, inland + 2, self.w, self.h), "S": (0, 0, self.w, self.h - inland - 2),
-                      "W": (inland + 2, 0, self.w, self.h), "E": (0, 0, self.w - inland - 2, self.h)}[sea]
-            if sub == "bocage":
-                self.fields(style="bocage", region=region, min_size=12, max_size=24)
-            elif sub in ("volcanic",):
-                pass
-            else:
-                self.fields(style="open", region=region)
-            self.forests(amount=0.08)
-            cx = (region[0] + region[2]) // 2 + self.rng.randint(-30, 30)
-            cy = (region[1] + region[3]) // 2 + self.rng.randint(-10, 10)
-            if sub not in ("volcanic", "jungle"):
-                self.village(cx, cy, n=self.rng.randint(3, 7), styles=("farmhouse", "house", "barn"))
-            if sub == "volcanic":
-                self.scatter("spider_hole", 0.003, self.mask_where(["ash", "rock_ground"]))
-                self.scatter("boulder", 0.006, self.mask_where(["ash"]))
-            if sub == "jungle":
-                self.forests(amount=0.35, tree="palm", tree2="tree")
-        else:
-            getattr(self, f"gen_{b}", self.gen_farmland)()
-            self._fill_out(b)
+            self.beach(sea)                       # the shore first: the country behind keeps off the sand
+        self.ground()                             # the world's own: water, roads, streets, each country's land
+        if self.home.sea:
+            from .relief import make as relief
+            relief(self)
+            self.m.init_hp()
+            self.m.refresh()
+            self.m.gen_positions = self.positions
+            return self.m
+        self._features()                          # the villages that lie on this ground (terrain.plan)
+        self._patches()                           # this sheet's own orchards, clearings, works
         self.regional()                           # the country's own: vines, birches, dunes, reeds, cane
-        if spec.get("river") and b not in ("sea",):
-            orient = spec["river"]
-            pos = spec.get("river_pos", self.rng.uniform(0.35, 0.65))
-            self.river(orient, pos)
-            self.bridge_over(orient, pos)
-            self._clear_flooded_buildings()
         from . import landmarks
-        if b != "sea":
-            landmarks.place(self)                 # windmills, stations, châteaux, cemeteries... (landmarks.py)
+        landmarks.place(self)                     # windmills, stations, châteaux, cemeteries... (landmarks.py)
         self.defences(self.fort)
         landmarks.fortify(self)
         for kind, side in spec.get("installations", []):
@@ -2113,14 +2170,11 @@ class Gen:
         from .plan import tag_objectives
         tag_objectives(self.m)                    # what each objective is: height, crossing, village...
         self.dress_slopes()
-        # clear edges so units can enter: first/last rows walkable where possible
-        self._clear_spawn_edges()
         self.m.init_hp()
         self.m.refresh()
         self.m.gen_positions = self.positions
         return self.m
 
-    # ---------------------------------------------------------------- the country's own
     def regional(self):
         """What makes this country look like itself: Italian vineyards and cypresses behind dry-stone walls,
         birch woods in Russia, spruce plantations in the Hürtgen, Norman apple orchards, dunes and wadis and
@@ -2130,7 +2184,7 @@ class Gen:
         clim = m.climate
         lang = self.spec.get("lang")
         east = self.spec.get("east")
-        rnd = np.random.default_rng(self.seed + 501).random((self.w, self.h))
+        rnd = self.rand(501)
         free = ~self.protected
 
         def swap(src, dst, p, mask=None):
@@ -2161,9 +2215,9 @@ class Gen:
             ridges = np.abs(self.noise(0.035, octaves=2, salt=511)) < 0.05
             swap("sand", "dune", 1.0, ridges)
             swap("scrub", "camelthorn", 0.7)
-            if self.rng.random() < 0.75:
-                a, b = self.rng.choice([("N", "S"), ("E", "W"), ("N", "E"), ("W", "S")])
-                self.road(self.edge_point(a), self.edge_point(b), width=2, key="wadi", meander=30, salt=512)
+            # the wadis: dry beds that wander on across the desert (the world's, so they never stop at an edge)
+            wadi = (np.abs(self.noise(1 / 190.0, salt=512)) < 0.012) & free & T.WALK[t]
+            t[wadi] = T.ID["wadi"]
         wet = np.isin(t, [T.ID[k] for k in ("shallow", "marsh", "paddy") if k in T.ID])
         if wet.any():
             edge = np.zeros(t.shape, bool)
@@ -2190,7 +2244,7 @@ class Gen:
             return
         t = m.t
         g = np.hypot(np.gradient(e, axis=0), np.gradient(e, axis=1))
-        rnd = np.random.default_rng(self.seed + 520).random((self.w, self.h))
+        rnd = self.rand(520)
         free = ~self.protected
         ground = np.isin(t, [T.ID[k] for k in ("rock_ground", "grass_dry", "grass", "ash", "scrub", "tall_grass_dry")
                              if k in T.ID])
@@ -2204,40 +2258,39 @@ class Gen:
                 if x + 1 < self.w and free[x + 1, y] and T.WALK[t[x + 1, y]]:
                     t[x + 1, y] = T.ID["tomb"]
 
-    def _clear_flooded_buildings(self):
-        """The river runs where it runs: nobody built a house in it.  Whatever the river (or the road to its
-        bridge) cut through goes, and the ground is as it was."""
-        m = self.m
-        water = T.WATER[m.t] >= 1
-        roadish = np.isin(m.t, [T.ID[k] for k in ("road", "bridge", "cobble", "paved")])
-        keep = []
-        gid = T.ID[self.key("ground")]
-        for b in m.buildings:
-            x0, y0, bw, bh, style = b
-            wsub = water[x0:x0 + bw, y0:y0 + bh]
-            rsub = roadish[x0:x0 + bw, y0:y0 + bh]
-            # a road through its walls (not its door): the house is gone too
-            edge = np.zeros((bw, bh), bool)
-            edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
-            cut = wsub.any() or (rsub & edge).sum() > 2
-            if cut:
-                t = m.t[x0:x0 + bw, y0:y0 + bh]
-                dry = ~wsub & ~rsub
-                t[dry] = gid
-                (m.__dict__.get("storeys") or {}).pop((x0, y0, bw, bh), None)
-            else:
-                keep.append(b)
-        m.buildings = keep
-
-    def _clear_spawn_edges(self):
-        m = self.m
-        for edge in ("N", "S", "E", "W"):
-            for x, y in m.edge_tiles(edge, 2):
-                d = m.tile(x, y)
-                if not d.walk and d.key not in ("deep", "cliff") and not d.key.startswith("wall") \
-                        and d.key not in ("embrasure", "window"):
-                    m.t[x, y] = T.ID[self.key("ground")]
+_FEATURES: dict = {}
 
 
+def feature(world, f):
+    """A village on its own sheet: the country that lies under it, then its houses.  Made once and kept, so
+    every piece of ground it lies across is given the same village."""
+    key = (world.seed, world.cw, world.ch, f["seed"], f["x"], f["y"])
+    s = _FEATURES.get(key)
+    if s is None:
+        c = world.cell(*f["cell"])
+        hx, hy = f["hx"], f["hy"]
+        spec = dict(c.d, biome=c.country, w=2 * hx + 1, h=2 * hy + 1, origin=(f["x"] - hx, f["y"] - hy),
+                    seed=f["seed"], world=world, private=True)
+        spec.pop("sea_edge", None)
+        g = Gen(spec)
+        g.ground()
+        before, shut = g.m.t.copy(), g.protected.copy()
+        g.rng = random.Random(f["seed"])
+        if f.get("clear"):                          # the village's clearing in the jungle
+            for x in range(hx - 14, hx + 14):
+                for y in range(hy - 10, hy + 10):
+                    if 0 < x < g.w - 1 and 0 < y < g.h - 1 and not g.protected[x, y]:
+                        g.m.t[x, y] = T.ID[f["clear"] if g.rng.random() < 0.3 else "grass"]
+        built = g.village(hx, hy, n=f["n"], styles=f["styles"], ruin=f["ruin"] or 0.0, church=f["church"],
+                          spread=f["spread"])
+        if built and f.get("poi"):
+            g.poi.append((f["poi"], hx, hy, 9 if f["poi"] == "the farm" else 8))
+        s = dict(x0=f["x"] - hx, y0=f["y"] - hy, t=g.m.t, changed=g.m.t != before, prot=g.protected & ~shut,
+                 buildings=list(g.m.buildings), storeys=dict(g.m.__dict__.get("storeys") or {}),
+                 plans=dict(g.m.__dict__.get("storey_plan") or {}), poi=list(g.poi))
+        if len(_FEATURES) > 96:
+            _FEATURES.clear()
+        _FEATURES[key] = s
+    return s
 def generate(spec: dict) -> GameMap:
     return Gen(spec).run()

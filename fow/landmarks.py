@@ -250,32 +250,15 @@ def windmill(gen):
 
 
 def station(gen):
-    """A railway right across the sector, the station and its platform, goods wagons on the siding."""
+    """The station on the railway that crosses this ground (the line is the world's: mapgen.Gen._rails), its
+    platform, goods wagons on the siding.  No railway, no station."""
     t = gen.m.t
-    horiz = gen.w >= gen.h
     r = gen.rng
-    if horiz:
-        a, b = (0, int(gen.h * r.uniform(0.3, 0.7))), (gen.w - 1, int(gen.h * r.uniform(0.3, 0.7)))
-    else:
-        a, b = (int(gen.w * r.uniform(0.3, 0.7)), 0), (int(gen.w * r.uniform(0.3, 0.7)), gen.h - 1)
-    cost = np.full(t.shape, 2, np.int32)
-    cost[~T.WALK[t]] = 8
-    roadish = np.isin(t, [_t(k) for k in ROADISH])
-    cost[gen.protected & ~roadish] = 0
-    cost[roadish] = 3
-    cost[T.WATER[t] >= 1] = 12
-    cost[t == _t("cliff")] = 0
-    path = tcod.path.path2d(cost, start_points=[a], end_points=[b], cardinal=2, diagonal=0)
-    pts = [tuple(int(v) for v in p) for p in path]
-    if len(pts) < (gen.w if horiz else gen.h) * 0.8:
+    lines = [pts for pts in gen.__dict__.get("rails", ()) if len(pts) >= 40]
+    if not lines:
         return False
-    for x, y in pts:
-        k = T.DEFS[int(t[x, y])].key
-        if k in ("road", "paved", "cobble"):
-            continue                                        # a level crossing
-        t[x, y] = _t("bridge" if T.WATER[t[x, y]] else "rail")
-        gen.protected[x, y] = True
-    gen.__dict__.setdefault("rails", []).append(pts)
+    pts = max(lines, key=len)
+    horiz = abs(pts[-1][0] - pts[0][0]) >= abs(pts[-1][1] - pts[0][1])
     # the station: halfway along, where the ground beside the line is free
     mid = len(pts) // 2
     for off in range(0, len(pts) // 3, 3):

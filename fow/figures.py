@@ -13,6 +13,8 @@ any ground.  Everything comes from the soldier's kit:
               medic's armband, greatcoats and snow smocks, field dressings
   pose        standing, kneeling, prone, aiming, hands up, down and bleeding
   facing      left or right, from where he last moved or fired
+  the man     the tone of his skin, his build, his hair when he's bareheaded (looks.py:
+              a handful of each, so a company still shares its sprites)
 """
 from __future__ import annotations
 
@@ -20,6 +22,8 @@ import math
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
+
+from .looks import figure, figure_parts
 
 S = 3                    # master pixels per logical pixel
 G = 32                   # logical grid
@@ -59,10 +63,6 @@ TROPICAL = {"usa": ((92, 108, 76), (88, 102, 72)), "japan": ((150, 136, 92), (14
             "australia": ((96, 108, 74), (90, 102, 70)), "uk": ((92, 104, 72), (88, 98, 68)),
             "india": ((96, 106, 74), (90, 100, 70))}
 CREW = {"germany": (36, 36, 40), "ussr": (62, 66, 76), "usa": (104, 100, 72), "uk": (96, 88, 64)}
-SKINS = {"india": [(150, 102, 70), (132, 88, 60), (166, 116, 80)],
-         "japan": [(214, 178, 132), (200, 164, 120), (222, 188, 142)],
-         "china": [(212, 176, 130), (198, 162, 118), (220, 186, 140)]}
-SKIN_DEFAULT = [(218, 174, 138), (204, 158, 122), (190, 142, 106), (226, 186, 150)]
 
 HELMET_STYLE = {"helmet_m1": "m1", "helmet_brodie": "brodie", "stahlhelm": "stahlhelm", "ssh40": "ssh",
                 "adrian": "adrian", "type90": "type90", "m33_it": "m33", "wz31": "wz31", "tanker_helmet": "tanker",
@@ -178,7 +178,7 @@ def look(a, game) -> tuple:
     face = 1 if getattr(a, "face", 1) >= 0 else -1
     clim = game.map.climate if getattr(game, "map", None) is not None else "summer"
     crew = a.role == "tank_crew"
-    skin = a.id % len(SKINS.get(a.nation, SKIN_DEFAULT))
+    skin = figure(a, helm == "bare")         # (his own skin, build and - bareheaded - hair: looks.py)
     return (a.nation, clim, crew, skin, helm, wshape, sling, back, rigk, coat, stick, frag, binos, shovel, medic,
             bandaged, bleeding, pose, face)
 
@@ -434,8 +434,9 @@ def paint_figure(key) -> np.ndarray:
         helmc = mix(helmc, (230, 232, 236), 0.75)
     elif coat == "coat":
         jacket = shade(mix(jacket, (110, 104, 88), 0.3), 0.92)
-    skin = (SKINS.get(nation, SKIN_DEFAULT))[skin_i % len(SKINS.get(nation, SKIN_DEFAULT))]
+    skin, size, hair, long_hair = figure_parts(skin_i)
     f = Fig()
+    f.hair = (hair, long_hair)
     f.glow = Fig() if (act == "fire" and fr == 0) or (act == "mortar" and fr == 1) else None   # flash: over the outline
     flat = pose in ("prone", "prone_aim", "downed")
     if act == "sleep":
@@ -454,6 +455,15 @@ def paint_figure(key) -> np.ndarray:
         _upright(f, key, jacket, trousers, helmc, webc, boots, skin, act, fr)
     img = f.img
     over = f.glow.img if f.glow is not None else None
+    if size != (1.0, 1.0):
+        # a tall man, a short one, a thickset one: the same drawing, a few parts in a hundred bigger or smaller
+        # from where he stands (a man lying down is longer, not taller)
+        tall, broad = size if flat is False else (size[1], size[0])
+        ax, ay = MS / 2, 29.6 * S
+        box = (1 / broad, 0, ax - ax / broad, 0, 1 / tall, ay - ay / tall)
+        img = img.transform(img.size, Image.AFFINE, box, resample=Image.BICUBIC)
+        if over is not None:
+            over = over.transform(over.size, Image.AFFINE, box, resample=Image.BICUBIC)
     if face < 0:
         img = img.transpose(Image.FLIP_LEFT_RIGHT)
         if over is not None:
@@ -486,7 +496,14 @@ def _finish(img, flat, over=None):
 
 def _head(f, hx, hy, skin, helm, helmc, medic, bandage=False, nation="", k=KH):
     """Head at (hx, hy) = centre, facing right; k scales it."""
+    hair, long_hair = getattr(f, "hair", (None, False))
+    if hair is not None and long_hair:                   # a woman's, to the collar behind
+        f.ell(hx - 3.3 * k, hy - 1.6 * k, hx + 0.2 * k, hy + 3.6 * k, hair)
     f.ell(hx - 2.6 * k, hy - 2.6 * k, hx + 2.6 * k, hy + 2.8 * k, skin)
+    if hair is not None and helm == "bare":              # bareheaded: the hair he was hiding
+        f.poly([(hx - 2.5 * k, hy + 0.2 * k), (hx - 2.7 * k, hy - 1.2 * k), (hx - 1.8 * k, hy - 2.6 * k),
+                (hx + 0.6 * k, hy - 2.8 * k), (hx + 2.0 * k, hy - 2.1 * k), (hx + 2.3 * k, hy - 1.4 * k),
+                (hx + 0.6 * k, hy - 1.7 * k), (hx - 0.9 * k, hy - 1.3 * k), (hx - 1.5 * k, hy + 0.2 * k)], hair)
     f.rect(hx + 1.2 * k, hy - 0.4 * k, hx + 2.3 * k, hy + 0.3 * k, shade(skin, 0.55))          # eye / brow shadow
     f.rect(hx - 0.8 * k, hy + 2.2 * k, hx + 1.8 * k, hy + 3.4 * k, shade(skin, 0.85))          # chin/neck
     c = helmc

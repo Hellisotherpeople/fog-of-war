@@ -1,179 +1,161 @@
 """Men who could not get out of a cellar, a section jammed behind itself, a tank stopped at a corner,
 and specialists who fired through a hold-fire: the AI audit's regressions."""
 import os
-import sys
-import tempfile
 
-os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
-os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
-os.environ.setdefault("FOW_HOME", tempfile.mkdtemp(prefix="fow_home_"))
+from scene import enemy, field, house, man, objective, play, put, section, until, vehicle
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from fow import actions as A  # noqa: E402
-from fow import ai as AI  # noqa: E402
-from fow import floors as F  # noqa: E402
-from fow import tiles as T  # noqa: E402
-from fow.constants import BIG  # noqa: E402
-from fow.entities import Vehicle  # noqa: E402
-from fow.game import Game  # noqa: E402
+from fow import actions as A
+from fow import ai as AI
+from fow import floors as F
+from fow import tiles as T
+from fow.constants import BIG
+from fow.entities import Item, Vehicle
 
 
-def _game(seed=3):
-    return Game("bocage44", "usa", "rifleman", seed=seed, setup={"battlefield": "standard", "seamless": False})
+def a_section(g, n=5, **kw):
+    """A rifle section of yours in the middle of the field, led by its own sergeant: (squad, a rifleman of it)."""
+    sq = section(g, 30, 20, n, **kw)
+    g.brains[sq.side].update(force=True)
+    return sq, sq.members[1]
 
 
-def _cellar(g):
-    """A house with a trapdoor and a cellar: (rect, trapdoor, another cellar tile)."""
-    m = g.map
-    for rect, storeys in F.plans(m).items():
-        door = F.trapdoor_in(m, rect)
-        if -1 not in storeys or door is None:
-            continue
-        x0, y0, bw, bh = rect
-        for x in range(x0, x0 + bw):
-            for y in range(y0, y0 + bh):
-                if (x, y) != door and F.walkable(m, x, y, -1) and m.walk[x, y] and \
-                        max(abs(x - door[0]), abs(y - door[1])) >= 2:
-                    return rect, door, (x, y)
-    raise AssertionError("no house with a cellar on this field")
-
-
-def _put(g, a, x, y, z):
-    g.pop_actor_at(a)
-    o = g.actor_at(x, y, z)
-    if o is not None and o is not a:
-        g.pop_actor_at(o)
-        o.x, o.y = g.player.x, g.player.y        # (out of the way: the test only needs the tile)
-    a.x, a.y, a.z = x, y, z
-    a.suppression = 0
-    a.ai.pop("shelled", None)
-    g.set_actor_at(a)
-
-
-def _man(g):
-    return next(a for a in g.actors if a.side == g.player.side and not a.is_player and a.active and
-                not a.downed and a.vehicle is None and a.squad is not None and a.squad.leader is not a)
-
-
+# ------------------------------------------------------------------ the cellar
 def test_a_man_in_the_cellar_walks_to_the_trapdoor_and_comes_up():
-    g = _game()
-    _rect, door, spot = _cellar(g)
-    a = _man(g)
-    _put(g, a, spot[0], spot[1], -1)
-    if g.soldier_at.get(door) is not None:
-        g.pop_actor_at(g.soldier_at[door])
-    for _ in range(60):
-        if a.z == 0:
-            break
-        F.ai_act(g, a, None, a.squad)
-    assert a.z == 0 and (a.x, a.y) == door
-    assert g.soldier_at.get(door) is a
+    g = field()
+    hs = house(g, 20, 20, cellar=True)
+    a = man(g, 12, 12)
+    put(g, a, 22, 24, -1)                         # (the far corner of the cellar from the trapdoor)
+    until(g, lambda: a.z == 0, 60, step=lambda: F.ai_act(g, a, None, a.squad))
+    assert a.pos == hs.trapdoor and g.soldier_at.get(hs.trapdoor) is a
+    assert not g.soldier_at_z
 
 
 def test_a_cellar_whose_trapdoor_was_blown_in_still_lets_men_out():
-    g = _game()
-    rect, door, spot = _cellar(g)
-    a = _man(g)
-    _put(g, a, spot[0], spot[1], -1)
-    g.map.set(door[0], door[1], T.DEFS[T.INTO[T.ID["trapdoor"]]].key)
+    g = field()
+    hs = house(g, 20, 20, cellar=True)
+    a = man(g, 12, 12)
+    put(g, a, 22, 24, -1)
+    g.map.set(*hs.trapdoor, T.DEFS[T.INTO[T.ID["trapdoor"]]].key)
     g.map.refresh()
-    assert F.trapdoor_in(g.map, rect) is None
-    for _ in range(60):
-        if a.z == 0:
-            break
-        F.ai_act(g, a, None, a.squad)
-    assert a.z == 0 and g.soldier_at.get((a.x, a.y)) is a
+    assert F.trapdoor_in(g.map, hs.rect) is None
+    until(g, lambda: a.z == 0, 60, step=lambda: F.ai_act(g, a, None, a.squad))
+    assert g.soldier_at.get(a.pos) is a and not g.soldier_at_z
 
 
 def test_nobody_climbs_onto_a_tile_somebody_is_standing_on():
-    g = _game()
-    _rect, door, _spot = _cellar(g)
-    below, above = _man(g), None
-    above = next(a for a in g.actors if a.side == below.side and a is not below and not a.is_player and
-                 a.active and a.vehicle is None)
-    _put(g, below, door[0], door[1], -1)
-    _put(g, above, door[0], door[1], 0)
+    g = field()
+    hs = house(g, 20, 20, cellar=True)
+    door = hs.trapdoor
+    below, above = man(g, 12, 12), man(g, 13, 12)
+    put(g, below, *door, -1)
+    put(g, above, *door, 0)
     assert A.climb(g, below, 1) is None
-    assert below.z == -1 and g.actor_at(door[0], door[1], -1) is below and g.soldier_at[door] is above
+    assert below.z == -1 and g.actor_at(*door, -1) is below and g.soldier_at[door] is above
     assert A.climb(g, above, -1) is None
     assert above.z == 0 and g.soldier_at[door] is above
+    put(g, above, 12, 12)                         # (and with the way clear he comes up)
+    assert A.climb(g, below, 1) and below.z == 0
 
 
+# ------------------------------------------------------------------ getting about
 def test_a_section_leader_goes_through_his_own_men():
-    g = _game()
-    sq = next(s for s in g.squads if s.side == g.player.side and s.leader is not None and not s.leader.is_player
-              and len(s.active_members()) >= 3 and all(not mm.is_player for mm in s.members))
+    g = field()
+    sq, mate = a_section(g, 3)
     lead = sq.leader
-    mate = next(mm for mm in sq.active_members() if mm is not lead)
-    other = next(mm for mm in sq.active_members() if mm is not lead and mm is not mate)
-    spot = next((lead.x + dx, lead.y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)
-                if (dx or dy) and g.map.walk[lead.x + dx, lead.y + dy] and
-                (lead.x + dx, lead.y + dy) not in g.vehicle_at)
-    _put(g, mate, spot[0], spot[1], 0)
-    for mm in (lead, mate, other):
+    for mm in sq.members:
         mm.ai["swapped"] = g.turn                # (they have all just changed places with someone)
-    was = lead.pos
-    assert A.move(g, lead, spot[0] - lead.x, spot[1] - lead.y)
+    was, spot = lead.pos, mate.pos
+    assert A.move(g, lead, spot[0] - was[0], spot[1] - was[1])
     assert lead.pos == spot and mate.pos == was
     # ... but two riflemen still don't shuffle back and forth
-    assert A.move(g, mate, lead.x - mate.x, lead.y - mate.y) is None
+    other = sq.members[2]
+    assert A.move(g, other, lead.x - other.x, lead.y - other.y) is None
+    assert lead.pos == spot
 
 
 def test_progress_is_ground_covered_not_the_maps_figure():
-    g = _game()
-    sq = next(s for s in g.squads if s.order.kind in ("attack", "move") and s.leader is not None
-              and not s.leader.is_player and not s.player_led and s.kind == "rifle")
+    g = field()
+    sq, _ = a_section(g, 4, order="attack")
+    sq.order.target = (55, 20)
     lead = sq.leader
+    advance = lambda: AI.move_with_squad(g, lead, sq, "advance")      # noqa: E731
     lead.ai["prog"] = (1, g.turn - 100, (sq.order.kind, sq.order.obj, sq.order.target, sq.order.issued))
-    AI.move_with_squad(g, lead, sq, "advance")
-    prog = lead.ai["prog"]
-    assert len(prog) == 5 and prog[1] == g.turn      # (an old three-field record is measured afresh)
-    x, y = lead.x, lead.y
+    advance()
+    since = lead.ai["prog"][1]
+    assert len(lead.ai["prog"]) == 5 and since == g.turn      # (an old three-field record is measured afresh)
+    g.turn += 10
     for _ in range(3):
-        AI.move_with_squad(g, lead, sq, "advance")
-    if max(abs(lead.x - x), abs(lead.y - y)) < 4:
-        assert lead.ai["prog"][1] == prog[1]         # (standing about isn't progress, whatever the map says)
+        advance()
+    assert lead.ai["prog"][1] == since             # (three steps: the map's figure has changed, he has got nowhere much)
+    put(g, lead, lead.x + 4, lead.y)
+    advance()
+    assert lead.ai["prog"][1] == g.turn            # four tiles of ground is getting somewhere
 
 
 def test_positions_go_to_the_nearest_man():
-    g = _game()
-    sq = next(s for s in g.squads if s.order.kind == "defend" and len(s.active_members()) >= 5
-              and not s.player_led)
+    g = field()
+    sq, _ = a_section(g, 5, order="defend")
+    for k, mm in enumerate(sq.members):           # (strung out across the field, not standing in a row)
+        put(g, mm, 22 + 4 * k, 14 + 3 * (k % 2) * k)
     AI.assign_positions(g, sq)
-    by_id = {mm.id: mm for mm in sq.members}
-    rifles = [(by_id[i], p) for i, p in sq.positions.items()
-              if not (by_id[i].weapon and by_id[i].weapon.t.cat in ("lmg", "hmg"))]
-    assert len(rifles) >= 3
-    # the first spot handed to a rifleman went to the rifleman nearest it
-    spots = list(sq.positions.values())
-    first = next(p for p in spots if any(q == p for _mm, q in rifles))
-    owner = next(mm for mm, q in rifles if q == first)
-    d = lambda mm: (mm.x - first[0]) ** 2 + (mm.y - first[1]) ** 2   # noqa: E731
-    assert d(owner) == min(d(mm) for mm, _q in rifles)
+    assert len(set(sq.positions.values())) == 5
+    # each spot, in the order they were handed out, went to the nearest man still without one
+    rest = {mm.id: mm for mm in sq.members}
+    for mid, spot in sq.positions.items():
+        d = lambda mm: (mm.x - spot[0]) ** 2 + (mm.y - spot[1]) ** 2   # noqa: E731
+        assert d(rest[mid]) == min(d(mm) for mm in rest.values())
+        del rest[mid]
 
 
 def test_a_refused_tile_is_routed_round():
-    g = _game()
+    g = field()
     brain = g.brains[g.player.side]
-    brain.update(force=True)
-    cost = brain.vehicle_cost(2, False)
-    xs, ys = (cost > 0).nonzero()
-    start, goal = (int(xs[0]), int(ys[0])), (int(xs[-1]), int(ys[-1]))
+    start, goal, block = (10, 20), (50, 20), (11, 20)
     plain = brain.vehicle_map(goal[0], goal[1], 2, False)
-    block = next((start[0] + dx, start[1] + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)
-                 if (dx or dy) and g.map.in_bounds(start[0] + dx, start[1] + dy)
-                 and plain[start[0] + dx, start[1] + dy] < BIG // 2)
+    assert plain[start] < BIG // 2 and plain[block] < BIG // 2
     alt = brain.vehicle_detour(goal[0], goal[1], 2, False, False, {block: g.turn})
-    assert alt[block] >= BIG // 2 and plain[block] < BIG // 2
+    assert alt[block] >= BIG // 2 and alt[start] < BIG // 2
     assert brain.vehicle_detour(goal[0], goal[1], 2, False, False, {block: g.turn}) is alt     # (kept, not redrawn)
     assert brain.vehicle_detour(goal[0], goal[1], 2, False, False, {}) is plain
 
 
+def test_a_way_round_a_long_hedge_is_found():
+    """Four tiles off as the crow flies, with a wall between that runs further than the first look reaches."""
+    g = field()
+    for y in range(9, 40):
+        g.map.set(22, y, "wall_brick")
+    g.map.refresh()
+    a = man(g, 20, 24)
+    g.brains[a.side].update(force=True)
+    until(g, lambda: a.pos == (24, 24), 80, step=lambda: AI.path_step(g, a, 24, 24, margin=10))
+
+
+def test_a_man_walks_round_a_parked_vehicle_instead_of_into_it():
+    g = field()
+    tank = vehicle(g, 23, 20, facing=2)           # (broadside across his way)
+    assert {(23, 19), (23, 20), (23, 21)} <= set(tank.cells())
+    a = man(g, 20, 20)
+    g.brains[a.side].update(force=True)
+    near = lambda: max(abs(a.x - 26), abs(a.y - 20)) <= 1      # noqa: E731
+    until(g, near, 40, step=lambda: AI.path_step(g, a, 26, 20))
+    assert a.pos not in g.vehicle_at
+
+
+def test_a_man_missing_from_the_roster_snapshot_can_still_pick_a_step():
+    g = field()
+    a = man(g, 30, 20)
+    brain = g.brains[a.side]
+    brain.update(force=True)
+    g.actor_array()
+    assert g._arr_index.pop(a.id, None) is not None
+    AI.best_step(g, a, [(brain.home, 1.0)])         # (an unsigned slot of -1 was an OverflowError)
+
+
+# ------------------------------------------------------------------ tanks
 def test_a_sherman_backs_off_a_tigers_front_and_the_tiger_does_not():
-    g = _game()
-    sherman = Vehicle("m4", "allies", "usa", 40, 40, 0)
-    tiger = Vehicle("tiger", "axis", "germany", 60, 40, 4)
+    g = field()
+    sherman = Vehicle("m4", "allies", "usa", 20, 20, 0)
+    tiger = Vehicle("tiger", "axis", "germany", 40, 20, 4)
     assert AI.outgunned(g, sherman, [tiger]) is tiger
     assert AI.outgunned(g, tiger, [sherman]) is None
     tiger.dead = True
@@ -181,56 +163,67 @@ def test_a_sherman_backs_off_a_tigers_front_and_the_tiger_does_not():
 
 
 def test_the_tank_gunner_uses_high_explosive_on_a_gun():
-    g = _game()
-    sherman = Vehicle("m4", "allies", "usa", 40, 40, 0)
-    gun = next(vid for vid, vt in __import__("fow.data.vehicles", fromlist=["VEHICLES"]).VEHICLES.items()
-               if vt.vtype == "atgun")
-    pak = Vehicle(gun, "axis", "germany", 60, 40, 4)
+    from fow.data.vehicles import VEHICLES
+    g = field()
+    sherman = Vehicle("m4", "allies", "usa", 20, 20, 0)
+    gun = next(vid for vid, vt in VEHICLES.items() if vt.vtype == "atgun" and "germany" in vt.nations)
+    pak = Vehicle(gun, "axis", "germany", 40, 20, 4)
     assert AI.vehicle_choose_target(g, sherman, [pak]) == (pak, "he")
     sherman.he = 0
     tgt, ammo = AI.vehicle_choose_target(g, sherman, [pak])
     assert ammo != "he"
 
 
+def test_a_man_with_a_charge_runs_at_the_tank_instead_of_raising():
+    from fow.data.items import ITEMS
+    g = field()
+    _sq, a = a_section(g)
+    tid = next(k for k, t in ITEMS.items() if t.kind == "grenade" and t.gtype in ("at", "molotov"))
+    assert a.add_item(Item(tid)) is not None
+    tiger = Vehicle("tiger", "axis", "germany", a.x, a.y + 8, 0)
+    d0 = AI.dist(a, tiger)
+    assert AI.assault_tank(g, a, [tiger])           # (it used to hand best_step a bare point and blow up)
+    assert AI.dist(a, tiger) < d0
+    assert AI.assault_munition(g, a) is not None    # (and he has not thrown it from out there)
+
+
+# ------------------------------------------------------------------ fire control
 def test_hold_fire_binds_the_flamethrower_and_the_mortar():
-    g = _game()
-    a = _man(g)
-    sq = a.squad
+    g = field()
+    sq, _ = a_section(g, 2)
+    flamer = man(g, 30, 22, role="flamethrower", squad=sq)
+    tube = man(g, 30, 24, role="mortarman", squad=sq)
+    assert flamer.weapon.t.cat == "flamer" and tube.weapon.t.cat == "mortar" and tube.ammo_for(tube.weapon)
+    near = enemy(g, 36, 22)                         # in the flamethrower's reach, outside self-defence range
+    far = enemy(g, 30, 24 + tube.weapon.t.min_rng + 4)
     sq.order.roe = "hold"
-    a.hit_turn = -999
-    for mm in sq.members:
-        mm.hit_turn = -999
-    enemy = next(e for e in g.actors if e.side != a.side and e.active and e.vehicle is None)
-    ex, ey = enemy.x, enemy.y
-    try:
-        enemy.x, enemy.y = a.x + 6, a.y           # (in a flamethrower's reach, outside self-defence range)
-        assert AI.roe_allows(g, a, enemy) is False
+    assert AI.roe_allows(g, flamer, near) is False
+    assert AI.flamer_act(g, flamer, [near], sq) is None
+    assert AI.mortar_act(g, tube, [far], sq) is None
+    assert flamer.fired_turn != g.turn and tube.fired_turn != g.turn
+    sq.order.roe = "free"                           # (and told they may, both do)
+    assert AI.flamer_act(g, flamer, [near], sq) and flamer.fired_turn == g.turn
+    assert AI.mortar_act(g, tube, [far], sq) and tube.fired_turn == g.turn
 
-        class W:                                  # a stand-in flamethrower: only what flamer_act reads
-            loaded = 5
 
-            class t:
-                rng = 8
-                kind = "gun"
-                cat = "flamer"
-
-        real = a.weapon
-        import unittest.mock as mock
-        with mock.patch.object(type(a), "weapon", new_callable=mock.PropertyMock, return_value=W):
-            assert AI.flamer_act(g, a, [enemy], sq) is None
-        assert a.weapon is real
-        assert AI.mortar_act(g, a, [enemy], sq) is None or a.ammo_for(a.weapon) is None
-    finally:
-        enemy.x, enemy.y = ex, ey
+def test_an_escort_does_not_wait_for_ever_on_a_prisoner_who_cannot_come():
+    g = field()
+    a = man(g, 30, 20)
+    g.brains[a.side].update(force=True)
+    pw = enemy(g, 40, 20)
+    pw.state = "surrendered"
+    a.ai["escort_prisoner"] = pw.id
+    assert AI.prisoner_escort_act(g, a) and a.ai["escort_prisoner"] == pw.id      # (he gives him a moment)
+    a.ai["escort_wait"] = g.turn - 500
+    assert AI.prisoner_escort_act(g, a) is None and "escort_prisoner" not in a.ai
+    a.ai["escort_prisoner"] = pw.id
+    pw.body.hp["l_leg"] = pw.body.hp["r_leg"] = 0
+    assert pw.downed
+    assert AI.prisoner_escort_act(g, a) is None and "escort_prisoner" not in a.ai
+    assert pw.ai.get("pw_order") == "stay"
 
 
 # ------------------------------------------------------------------ the drills do what their cards say
-def _section(g):
-    return next(s for s in g.squads if s.side == g.player.side and s.kind == "rifle" and s.leader is not None
-                and not s.leader.is_player and len(s.active_members()) >= 5
-                and all(not mm.is_player for mm in s.members))
-
-
 def test_every_drill_modifier_is_read_by_something():
     import glob
     import re
@@ -249,8 +242,8 @@ def test_every_drill_modifier_is_read_by_something():
 
 def test_a_probe_comes_back_when_it_has_drawn_fire():
     from fow import doctrine
-    g = _game()
-    sq = _section(g)
+    g = field()
+    sq, _ = a_section(g)
     start = sq.anchor()
     g.turn += 10
     sq.order = doctrine.make(g, "probe", (start[0] + 20, start[1]), sq)
@@ -266,11 +259,10 @@ def test_a_probe_comes_back_when_it_has_drawn_fire():
 
 def test_auftragstaktik_hands_the_leader_a_mission():
     from fow import doctrine
-    g = _game()
-    sq = _section(g)
+    g = field()
+    sq, _ = a_section(g)
     anc = sq.anchor()
     sq.order = doctrine.make(g, "auftragstaktik", (anc[0] + 15, anc[1]), sq)
-    sq.rep.pop("intent", None)
     AI.squad_update(g, sq)
     it = sq.rep["intent"]
     assert it["mission"] == "seize" and it["freedom"] == "free" and tuple(it["target"]) == (anc[0] + 15, anc[1])
@@ -278,119 +270,83 @@ def test_auftragstaktik_hands_the_leader_a_mission():
 
 def test_break_contact_falls_back_on_the_point_not_the_map_edge():
     from fow import doctrine
-    g = _game()
-    sq = _section(g)
-    g.brains[sq.side].update(force=True)
-    a = next(mm for mm in sq.active_members() if mm is not sq.leader)
-    m = g.map
-    point = next((a.x + dx, a.y + dy) for dx, dy in ((8, 0), (-8, 0), (0, 8), (0, -8), (6, 6), (-6, -6))
-                 if m.in_bounds(a.x + dx, a.y + dy) and m.walk[a.x + dx, a.y + dy])
+    g = field()
+    sq, a = a_section(g)
+    home = g.brains[sq.side].home
+    point = (a.x, a.y + 8) if home[a.x, a.y + 8] > home[a.x, a.y] else (a.x, a.y - 8)     # (away from the rear)
     sq.order = doctrine.make(g, "break_contact", point, sq)
     sq.state = "retreat"
     sq.rph = [a.id % 2, g.turn]                    # (his half is the one moving)
-    d0 = max(abs(a.x - point[0]), abs(a.y - point[1]))
     for _ in range(6):
         AI.retreat_act(g, a, [])
     assert a.active                                # (still on the field)
-    assert max(abs(a.x - point[0]), abs(a.y - point[1])) < d0
+    assert max(abs(a.x - point[0]), abs(a.y - point[1])) <= 3
 
 
 def test_fire_and_movement_bounds_and_a_storm_party_goes_in():
     from fow import doctrine
     from fow.brain import Contact
-    g = _game()
-    sq = _section(g)
+    g = field()
+    sq, _ = a_section(g)
     anc = sq.anchor()
     brain = g.brains[sq.side]
-    brain.contacts.clear()
     for k in range(3):
         brain.contacts[-900 - k] = Contact(-900 - k, anc[0] + 10 + k, anc[1], g.turn, "mg" if k == 0 else "inf")
+    # (a sergeant who has read it right: what the section then does is the drill's doing, not a blunder's)
+    sq.rep["mind"] = dict(q=6.0, err=None, fire=True, smoke=False, until=g.turn + 600, leader=sq.leader.id,
+                          player=False)
+    sq.order = AI.Order("attack", target=(anc[0] + 30, anc[1]), issued=g.turn)
+    assert {AI.decide_engagement(g, sq) for _ in range(40)} == {"engaged"}       # no drill: a base of fire first
+    sq.rep.pop("fight", None)
     sq.order = doctrine.make(g, "fire_and_movement", (anc[0] + 30, anc[1]), sq)
     assert {AI.decide_engagement(g, sq) for _ in range(40)} <= {"bound", "assault"}
     sq.order = doctrine.make(g, "stoss", (anc[0] + 30, anc[1]), sq)
     assert {AI.decide_engagement(g, sq) for _ in range(10)} == {"assault"}
 
 
-def test_the_commonwealth_leader_can_reach_for_bite_and_hold():
+def test_the_commonwealth_leader_can_reach_for_bite_and_hold(monkeypatch):
     from fow import doctrine, skills
-    g = _game()
-    sq = _section(g)
+    g = field()
+    sq, _ = a_section(g)
+    monkeypatch.setattr(skills, "level", lambda a, k: 6.0)
+    reach = lambda: {doctrine.ai_choice(g, sq, "attack", roll=k / 50) for k in range(50)}      # noqa: E731
+    assert reach() == {"fire_and_movement", None}
     sq.nation = "uk"
-    real_level, real_random = skills.level, g.rng.random
-    try:
-        skills.level = lambda a, k: 6.0
-        g.rng.random = lambda: 0.4
-        assert doctrine.ai_choice(g, sq, "attack") == "bite_and_hold"
-        g.rng.random = lambda: 0.1
-        assert doctrine.ai_choice(g, sq, "attack") == "fire_and_movement"
-        g.rng.random = lambda: 0.9
-        assert doctrine.ai_choice(g, sq, "attack") is None
-    finally:
-        skills.level, g.rng.random = real_level, real_random
+    assert reach() == {"fire_and_movement", "bite_and_hold", None}
 
 
-def test_a_way_round_a_long_hedge_is_found():
-    """Four tiles off as the crow flies, with a hedge between that runs further than the first look reaches."""
-    g = _game()
-    m = g.map
-    a = _man(g)
-    bx, by = next((x, y) for x in range(12, m.w - 12) for y in range(22, m.h - 22)
-                  if m.building_at(x, y) is None and m.building_at(x + 4, y) is None)
-    for x in range(bx - 3, bx + 8):
-        for y in range(by - 20, by + 21):
-            m.set(x, y, "grass")
-            o = g.soldier_at.get((x, y))
-            if o is not None and o is not a:
-                g.pop_actor_at(o)
-                o.x, o.y = g.player.x, g.player.y
-    for y in range(by - 15, by + 16):
-        m.set(bx + 2, y, "wall_brick")
-    m.refresh()
-    g.brains[a.side].update(force=True)
-    _put(g, a, bx, by, 0)
-    a.ai.pop("path", None)
-    assert AI.path_step(g, a, bx + 4, by, margin=10)
-    assert a.pos != (bx, by)
-
-
-def test_the_plans_orders_carry_the_armys_drills_without_touching_the_dice():
+def test_the_plans_orders_carry_the_armys_drills_without_touching_the_dice(monkeypatch):
     from fow import doctrine, plan, skills
-    g = _game()
-    sq = _section(g)
+    g = field()
+    objective(g, 50, 20)
+    sq, _ = a_section(g)
     sq.nation = "germany"
-    real = skills.level
-    try:
-        skills.level = lambda a, k: 7.0
-        state = g.rng.getstate()
-        seen = set()
-        for turn in range(40):
-            g.turn += 1
-            sq.rep.pop("intent", None)
-            plan._order(g, sq, "attack", 0)
-            seen.add(sq.order.drill)
-            assert sq.order.kind == "attack" and sq.order.obj == 0 and sq.order.src == "ai"
-        assert g.rng.getstate() == state               # (the plan's roll is its own)
-        assert "schwerpunkt" in seen and None in seen
-        # a fire ambush chosen for the defence stays an ambush until it is sprung
-        sq.last_contact = g.turn
-        o = doctrine.ai_order(g, sq, "defend", 0, 6, roll=0.05)
-        assert o.drill == "feuerueberfall" and o.kind == "ambush" and o.roe == "hold" and o.obj == 0
-    finally:
-        skills.level = real
+    monkeypatch.setattr(skills, "level", lambda a, k: 7.0)
+    state = g.rng.getstate()
+    seen = set()
+    for turn in range(40):
+        g.turn += 1
+        sq.rep.pop("intent", None)
+        plan._order(g, sq, "attack", 0)
+        seen.add(sq.order.drill)
+        assert sq.order.kind == "attack" and sq.order.obj == 0 and sq.order.src == "ai"
+    assert g.rng.getstate() == state               # (the plan's roll is its own)
+    assert "schwerpunkt" in seen and None in seen
+    # a fire ambush chosen for the defence stays an ambush until it is sprung
+    sq.last_contact = g.turn
+    o = doctrine.ai_order(g, sq, "defend", 0, 6, roll=0.05)
+    assert o.drill == "feuerueberfall" and o.kind == "ambush" and o.roe == "hold" and o.obj == 0
 
 
 def test_an_officers_own_banzai_waits_until_they_have_met_the_enemy():
     from fow import doctrine
-    g = _game()
-    sq = _section(g)
+    g = field()
+    sq, _ = a_section(g)
     sq.nation = "japan"
-    g.turn += 200
     sq.last_contact = g.turn - 150
-    for mm in sq.members:
-        mm.visible = []
-        mm.ai.pop("fired_on", None)
     o = doctrine.make(g, "banzai", None, sq)
-    o.kind, o.obj, o.src = "attack", 0, "ai"
+    o.kind, o.obj, o.src = "attack", None, "ai"
+    o.target = (50, 20)
     sq.order = o
     sq.state = "advance"
     AI.squad_update(g, sq)
@@ -400,133 +356,47 @@ def test_an_officers_own_banzai_waits_until_they_have_met_the_enemy():
     assert sq.state == "banzai"
 
 
-def test_a_man_with_a_charge_runs_at_the_tank_instead_of_raising():
-    from fow.data.items import ITEMS
-    from fow.entities import Item
-    g = _game()
-    a = _man(g)
-    g.brains[a.side].update(force=True)
-    tid = next(k for k, t in ITEMS.items() if t.kind == "grenade" and t.gtype in ("at", "molotov"))
-    assert a.add_item(Item(tid)) is not None
-    m = g.map
-    spot = next((a.x + dx, a.y + dy) for dx, dy in ((8, 0), (-8, 0), (0, 8), (0, -8), (7, 7), (-7, -7), (7, -7), (-7, 7))
-                if m.in_bounds(a.x + dx, a.y + dy) and m.walk[a.x + dx, a.y + dy])
-    tiger = Vehicle("tiger", "axis" if a.side == "allies" else "allies", "germany", spot[0], spot[1], 0)
-    a.suppression = 0
-    a.ai.pop("assault_t", None)
-    if a.squad is not None:
-        a.squad.order.roe = "free"
-    d0 = AI.dist(a, tiger)
-    c = AI.assault_tank(g, a, [tiger])              # (it used to hand best_step a bare point and blow up)
-    assert c is None or c > 0
-    assert AI.assault_munition(g, a) is not None and AI.dist(a, tiger) <= d0
+def test_an_order_whose_objective_number_has_gone_does_not_stop_the_commander():
+    from fow.commander import commander_update
+    g = field()
+    objective(g, 50, 20)
+    sq, _ = a_section(g)
+    sq.order = AI.Order("defend", obj=8, radius=6, issued=g.turn)
+    commander_update(g, sq.side)
+    assert sq.order.obj in (None, 0)
 
 
-def test_a_man_missing_from_the_roster_snapshot_can_still_pick_a_step():
-    g = _game()
-    a = _man(g)
-    brain = g.brains[a.side]
-    brain.update(force=True)
-    g.actor_array()
-    g.__dict__.setdefault("_arr_index", {}).pop(a.id, None)
-    AI.best_step(g, a, [(brain.home, 1.0)])         # (an unsigned slot of -1 was an OverflowError)
-
-
-def test_an_escort_does_not_wait_for_ever_on_a_prisoner_who_cannot_come():
-    g = _game()
-    a = _man(g)
-    g.brains[a.side].update(force=True)
-    pw = next(e for e in g.actors if e.side != a.side and e.active and e.vehicle is None)
-    pw.state = "surrendered"
-    a.ai["escort_prisoner"] = pw.id
-    a.ai["escort_wait"] = g.turn - 500
-    assert AI.prisoner_escort_act(g, a) is None and "escort_prisoner" not in a.ai
-    a.ai["escort_prisoner"] = pw.id
-    pw.body.hp["l_leg"] = pw.body.hp["r_leg"] = 0
-    if pw.downed:
-        assert AI.prisoner_escort_act(g, a) is None and "escort_prisoner" not in a.ai
-        assert pw.ai.get("pw_order") == "stay"
-
-
+# ------------------------------------------------------------------ houses and menus
 def test_a_storey_tile_belongs_to_the_house_whose_floor_it_is():
     """Two houses whose boxes overlap: the one drawn last used to own every tile of the overlap, and the
     upstairs of the other read as air."""
     import numpy as np
-    g = _game()
+    g = field()
     m = g.map
-    a_rect, b_rect = (40, 40, 8, 8), (46, 40, 8, 8)            # (two columns shared)
+    a_rect, b_rect = (20, 20, 8, 8), (26, 20, 8, 8)            # (two columns shared)
     m.buildings = [a_rect + ("house",), b_rect + ("house",)]
     m.storeys = {a_rect: 3, b_rect: 2}
-    fl = T.ID["floor_stone_up"] if "floor_stone_up" in T.ID else T.ID["floor_stone"]
+    fl = T.ID["floor_stone_up"]
     pa = {1: np.full((8, 8), fl, np.uint16), 2: np.full((8, 8), fl, np.uint16)}
     pb = {1: np.zeros((8, 8), np.uint16)}
     pb[1][2:, :] = fl                                          # (its own floor starts past the shared wall)
     m.storey_plan = {a_rect: pa, b_rect: pb}
+    assert F.tile_at(m, 26, 24, 1) is not None                 # A's floor, inside B's box
+    assert F.tile_at(m, 27, 24, 2) is not None                 # A's second floor, where B has none
+    assert F.tile_at(m, 30, 24, 1) is not None                 # B's own floor
+    assert F.tile_at(m, 30, 24, 2) is None                     # and nothing above it
+    assert m.building_at(26, 24, 1)[0] == a_rect and m.building_at(30, 24, 1)[0] == b_rect
+    m.buildings.reverse()                                      # (the frame moved: they are listed the other way round)
     m.__dict__.pop("_bidx", None)
-    assert F.tile_at(m, 46, 44, 1) is not None                 # A's floor, inside B's box
-    assert F.tile_at(m, 47, 44, 2) is not None                 # A's second floor, where B has none
-    assert F.tile_at(m, 50, 44, 1) is not None                 # B's own floor
-    assert F.tile_at(m, 50, 44, 2) is None                     # and nothing above it
-    assert m.building_at(46, 44, 1)[0] == a_rect and m.building_at(50, 44, 1)[0] == b_rect
-    m.buildings.reverse()                                      # (the frame moved: the order they were listed in changed)
-    m.__dict__.pop("_bidx", None)
-    assert F.tile_at(m, 46, 44, 1) is not None and F.tile_at(m, 47, 44, 2) is not None
-
-
-def test_a_man_walks_round_a_parked_vehicle_instead_of_into_it():
-    g = _game()
-    m = g.map
-    a = _man(g)
-    bx, by = next((x, y) for x in range(14, m.w - 14) for y in range(14, m.h - 14)
-                  if m.building_at(x, y) is None and m.building_at(x + 6, y) is None)
-    for x in range(bx - 4, bx + 11):
-        for y in range(by - 6, by + 7):
-            m.set(x, y, "grass")
-            o = g.soldier_at.get((x, y))
-            if o is not None and o is not a:
-                g.pop_actor_at(o)
-                o.x, o.y = g.player.x, g.player.y
-    m.refresh()
-    for v in list(g.vehicles):
-        g.lift_vehicle(v)
-    g.vehicles[:] = []
-    truck = Vehicle("m4", "allies", "usa", bx + 3, by, 2)       # (broadside across his way)
-    g.add_vehicle(truck)
-    g.place_vehicle(truck)
-    assert g.vehicle_at
-    g.brains[a.side].update(force=True)
-    _put(g, a, bx, by, 0)
-    a.ai.pop("path", None)
-    for _ in range(40):
-        if max(abs(a.x - (bx + 6)), abs(a.y - by)) <= 1:
-            break
-        AI.path_step(g, a, bx + 6, by)
-    assert max(abs(a.x - (bx + 6)), abs(a.y - by)) <= 1
-    assert (a.x, a.y) not in g.vehicle_at
+    assert F.tile_at(m, 26, 24, 1) is not None and F.tile_at(m, 27, 24, 2) is not None
 
 
 def test_the_dig_menu_opens_and_draws():
     """Its options carried a sentence where the popup wants a colour, and drawing it raised."""
     import tcod
-    from test_smoke import FakeApp
     from fow.constants import SCREEN_H, SCREEN_W
-    from fow.play import PlayState
-    g = _game()
-    p = g.player
-    if p.vehicle is not None:
-        A.exit_vehicle(g, p)
-    fa = FakeApp()
-    ps = PlayState(fa, g)
-    fa.states = [ps]
+    g = field()
+    ps = play(g)
     ps.cmd_dig()
     assert ps.popups and all(o[2] is None or not isinstance(o[2], str) for o in ps.popups[-1].options)
     ps.render(tcod.console.Console(SCREEN_W, SCREEN_H, order="F"))
-
-
-def test_an_order_whose_objective_number_has_gone_does_not_stop_the_commander():
-    from fow.commander import commander_update
-    g = _game()
-    sq = _section(g)
-    sq.order = AI.Order("defend", obj=len(g.map.objectives) + 7, radius=6, issued=g.turn)
-    commander_update(g, sq.side)
-    assert sq.order.obj is None or 0 <= sq.order.obj < len(g.map.objectives)

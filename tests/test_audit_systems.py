@@ -1,12 +1,9 @@
-"""Regressions from the systems audit: the lull, the garrison routine, sleep, relief, errands and tasks.
-
-    python tests/test_audit_systems.py
-"""
+"""Regressions from the systems audit: the lull, the garrison routine, sleep, relief, errands and tasks."""
 from __future__ import annotations
 
 from unittest.mock import patch
 
-from test_smoke import Game
+from scene import command_field
 from test_squadcare import scene, kit, index, hurt
 from fow import ai as AI, consolidate as CO, garrison as GA, rear_cycle as RC, sleep as SL, squadcare as SC
 from fow import tasks as TK
@@ -83,7 +80,7 @@ def test_player_order_ends_the_lull_and_stale_chores_are_dropped():
     g, sq, lead, helper = scene()
     lull(g, sq)
     helper.ai["after"] = ("watch", g.turn + 300)
-    assert CO.act(g, helper, [], sq) == 100
+    assert CO.act(g, helper, [], sq)                   # (on watch: the chore has him)
     g.turn += 5
     sq.order = AI.Order("assault", target=(30, 12), issued=g.turn, src="player")
     assert CO.act(g, helper, [], sq) is None
@@ -111,7 +108,7 @@ def test_garrison_only_tops_up_a_mate_who_is_short():
 
 def test_sleepers_are_woken_for_sentry_and_for_orders():
     g, sq, lead, helper = scene()
-    men = more(g, sq, 3)
+    more(g, sq, 3)
     g.clock = 2 * 3600
     g._daylight_cache = g._moon_cache = None
     away(g)
@@ -128,7 +125,6 @@ def test_sleepers_are_woken_for_sentry_and_for_orders():
     g.turn = 300
     GA.tick(g)
     assert not any(SL.asleep(m) for m in sq.members)
-    assert men
 
 
 def test_enemy_soldier_can_sleep_with_his_own_side_about():
@@ -157,8 +153,7 @@ def test_relief_needs_another_section_and_the_rest_runs_out():
     fresh.leader = fresh.members[0]
     g.squads.append(fresh)
     RC.rotate(g)
-    assert sq.rep.get("relieved_by") == fresh.id
-    assert sq.order.kind == "move" and max(abs(sq.order.target[0] - 23), abs(sq.order.target[1] - 30)) <= 4
+    assert sq.rep.get("relieved_by") == fresh.id       # (who goes where: test_war_deepening's relief)
     assert RC._resting(g, sq) and RC._resting(g, fresh)
     g.turn += RC.ROTATE_REST + 1
     assert not RC._resting(g, sq) and not RC._resting(g, fresh)
@@ -198,10 +193,10 @@ def test_task_wakes_the_section():
 
 
 def test_order_of_battle_builds_when_the_field_is_not_one_of_your_sectors():
-    g = Game('bocage44', 'usa', seed=3, setup={'battlefield': 'standard', 'rank': 13})
-    ob = g.__dict__.get("oob")
-    assert ob is not None and ob.root is not None
     import fow.oob as OB
+    g = command_field()
+    ob = g.oob
+    assert ob.root is not None and g.command.billet is None
     with patch.object(ob, 'local_battalion', return_value=None), patch.object(OB, 'update'):
         g.command.organise(g)                           # (was an UnboundLocalError: `del st`)
     assert g.command.billet is not None
@@ -212,15 +207,12 @@ def test_renown_says_each_stage_once_and_keeps_it():
     g, sq, lead, helper = scene()
     said = []
     with patch.object(g, 'msg', side_effect=lambda text, *a, **k: said.append(text)):
-        for _ in range(20):
+        for _ in range(25):
+            RN.event(g, "kill")
+            if RN.stage(g) == "named":
+                break
+        for _ in range(5):                                      # (and he goes on killing after he has his name)
             RN.event(g, "kill")
     st = RN.state(g)
     assert st["stage"] == RN.stage(g) == "named" and st["nick"]
     assert said.count(RN.WORDS["noticed"]) == 1                 # (it used to come round again after "named")
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("ok", name)

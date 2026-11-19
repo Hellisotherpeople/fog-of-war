@@ -217,6 +217,16 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
         deco.rgba["bg"][ox:ox + w, oy:oy + h, :3] = gcol.astype(np.uint8)
         deco.rgba["bg"][ox:ox + w, oy:oy + h, 3] = np.clip(ga * 235, 0, 255).astype(np.uint8)
 
+    # ---------------------------------------------------------------- an order being chosen: the danger it runs
+    order_plan = ui.order_plan() if ui is not None and getattr(ui, "mode", None) == "order_target" and \
+        hasattr(ui, "order_plan") else None
+    if order_plan is not None or (ui is not None and getattr(ui, "danger_on", lambda: False)()):
+        from . import planview
+        hcol, ha = planview.heat(game, p.side, S[0], S[1])
+        ha = np.where(exp, ha, 0.0)
+        deco.rgba["bg"][ox:ox + w, oy:oy + h, :3] = hcol.astype(np.uint8)
+        deco.rgba["bg"][ox:ox + w, oy:oy + h, 3] = np.clip(ha * 235, 0, 255).astype(np.uint8)
+
     # ---------------------------------------------------------------- decals
     blood = m.blood[S]
     scorch = m.scorch[S]
@@ -802,11 +812,31 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
                 if cam.on_screen(x, y):
                     fx.rgba["ch"][x - x0, y - y0] = bank.item("grenade")
 
+    # ---------------------------------------------------------------- the last order, still pencilled on the ground
+    given = ui.plan_given() if ui is not None and order_plan is None and hasattr(ui, "plan_given") and \
+        getattr(ui, "mode", None) == "normal" else None
+    if given is not None:
+        from . import planview
+        for mx, my, sign, col, al in planview.marks(dict(given, other=None), clk):
+            if cam.on_screen(mx, my) and not fx.rgba["ch"][mx - x0, my - y0]:
+                fx.rgba["ch"][mx - x0, my - y0] = bank.ring("dot" if sign == "dot" else sign)
+                fx.rgba["fg"][mx - x0, my - y0] = col + (al * 2 // 5,)
+
     # ---------------------------------------------------------------- cursor, target line, destination
     if ui is not None:
         if ui.mode != "normal" and ui.cursor is not None:
             cx, cy = ui.cursor
-            if ui.mode in ("target", "throw", "radio_target", "order_target", "flare_target"):
+            if order_plan is not None:
+                # the order as it will be carried out (maneuver.py), not a line from where you stand
+                from . import planview
+                for mx, my, sign, col, al in planview.marks(order_plan, clk):
+                    if cam.on_screen(mx, my):
+                        fx.rgba["ch"][mx - x0, my - y0] = bank.ring("dot" if sign == "dot" else sign)
+                        fx.rgba["fg"][mx - x0, my - y0] = col + (al,)
+                        if al >= 230 and sign == "dot" and 0 <= mx - S[0].start < w and 0 <= my - S[1].start < h:
+                            # (the way itself, laid on the ground as a ribbon in its colour)
+                            deco.rgba["bg"][ox + mx - S[0].start, oy + my - S[1].start] = col + (120,)
+            elif ui.mode in ("target", "throw", "radio_target", "order_target", "flare_target"):
                 ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
                 pts = tcod.los.bresenham((ox, oy), (cx, cy))
                 blocked = False

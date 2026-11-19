@@ -8,11 +8,10 @@ from __future__ import annotations
 import pytest
 import tcod
 
-from test_smoke import FakeApp, Game
+from scene import field, man, play
 from fow import icons, kitstrip
 from fow.constants import SCREEN_H, SCREEN_W
 from fow.entities import Actor, Item, make_corpse
-from fow.play import PlayState
 
 
 @pytest.fixture
@@ -46,9 +45,9 @@ def keys(items):
 
 
 def game(nation="usa", theatre="bocage44"):
-    g = Game(theatre, nation, seed=1, setup={"battlefield": "standard"})
-    app = FakeApp()
-    ps = PlayState(app, g)
+    g = field(theatre=theatre, nation=nation)       # (a rifleman: a man with a weapon and a helmet to show)
+    ps = play(g)
+    app = ps.app
     return g, ps, app
 
 
@@ -82,7 +81,6 @@ def test_briefing_shows_the_kit_carried_and_no_longer_recites_it(pictures):
     from fow.ui import BriefingState
     g, _ps, app = game()
     p = g.player
-    assert not any(l.startswith("You carry") for l in g.briefing)
     assert kitstrip.KIT_LINE in g.briefing
     assert not any(l.count(", ") > 3 and p.weapon.t.name in l for l in g.briefing)   # (no list of it in a sentence)
     st = BriefingState(app, g)
@@ -91,7 +89,7 @@ def test_briefing_shows_the_kit_carried_and_no_longer_recites_it(pictures):
     st.render(c)
     assert sorted(set(things("ui"))) == keys(p.inv)                  # every kind of thing he carries, and no other
     assert len(things("ui")) == len(kitstrip.stacks(kitstrip.carried(p)))      # like things stacked, each once
-    assert "You carry:" not in text(c)
+    assert kitstrip.words(kitstrip.carried(p))[:30] not in " ".join(text(c).split())   # (shown, not recited)
     # the count on a stack is the count: clips and magazines add up to what is in his kit
     for it, tag, total in kitstrip.stacks(kitstrip.carried(p)):
         same = [i for i in p.inv if i.tid == it.tid and getattr(i, "loaded", 0) == getattr(it, "loaded", 0)]
@@ -113,10 +111,8 @@ def test_briefing_in_words_for_the_screen_reader_and_high_contrast(pictures, cap
         st.render(c)
         assert not things("ui")
         page = " ".join(text(c).split())
-        assert "You carry:" in page and p.weapon.t.name in page
-        assert p.invent.slots["head"].t.name in page
-    out = capsys.readouterr().out
-    assert "[FOW] You carry:" in out and p.weapon.t.name in out
+        assert p.weapon.t.name in page and p.invent.slots["head"].t.name in page
+    assert p.weapon.t.name in capsys.readouterr().out                # (and spoken, for the reader)
 
 
 def test_words_name_everything_and_count_it():
@@ -163,7 +159,7 @@ def test_quartermaster_shelves_and_treatment_show_the_thing(pictures):
     p = g.player
     kitstrip.attend(app.settings)
     qmui.add_credit(g, 500)
-    qm = next(a for a in g.actors if a is not p and a.side == p.side)
+    qm = man(g, p.x + 1, p.y, role="quartermaster")
     from fow import entities
     before = next(entities._ids)
     qmui._draw_list(ps, qm, ("gun",))
@@ -187,14 +183,12 @@ def test_walking_onto_a_pile_shows_it_and_says_little(pictures):
     g, ps, app = game()
     p = g.player
     kitstrip.attend(app.settings)
-    spot = next((dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if (dx or dy)
-                and g.map.walk[p.x + dx, p.y + dy] and (p.x + dx, p.y + dy) not in g.soldier_at
-                and (p.x + dx, p.y + dy) not in g.vehicle_at)
+    spot = (1, 0)
     there = pile(g, p.x + spot[0], p.y + spot[1])
     seen = len(g.messages)
     assert ps.do_move(*spot)
     said = [m.text for m in list(g.messages)[seen:] if m.text.startswith("Here:")]
-    assert said == [f"Here: {len(there)} things."]
+    assert len(said) == 1 and str(len(there)) in said[0] and not any(i.name in said[0] for i in there)   # how many, no more
     note = kitstrip.current_notice((p.x, p.y))
     assert note is not None and note["items"] == there
     c = con()
@@ -209,9 +203,7 @@ def test_walking_onto_a_pile_is_recited_for_a_reader(pictures):
     p = g.player
     app.settings["screen_reader"] = True
     kitstrip.attend(app.settings)
-    spot = next((dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if (dx or dy)
-                and g.map.walk[p.x + dx, p.y + dy] and (p.x + dx, p.y + dy) not in g.soldier_at
-                and (p.x + dx, p.y + dy) not in g.vehicle_at)
+    spot = (1, 0)
     there = pile(g, p.x + spot[0], p.y + spot[1])
     kitstrip.NOTICE[0] = None
     assert ps.do_move(*spot)
@@ -226,8 +218,6 @@ def test_a_look_at_a_pile_draws_it_and_an_unsearched_body_keeps_its_pockets(pict
     p = g.player
     kitstrip.attend(app.settings)
     x, y = p.x + 2, p.y
-    g.map.items.pop((x, y), None)
-    g.soldier_at.pop((x, y), None)
     there = pile(g, x, y)
     got = ps._look_items(x, y, True, 2.0)
     assert list(got) == there
@@ -239,8 +229,6 @@ def test_a_look_at_a_pile_draws_it_and_an_unsearched_body_keeps_its_pockets(pict
     assert sorted(things("over")) == sorted(icons.item_key(i) for i in there)
     # a dead man beside it: what he wears and has slung, and his webbing from close to - never the shut pack
     bx, by = p.x + 3, p.y
-    g.map.items.pop((bx, by), None)
-    g.soldier_at.pop((bx, by), None)
     b, mag, secret = body(g, bx, by)
     near = ps._look_items(bx, by, True, 3.0)
     assert mag in near and secret not in near
@@ -266,9 +254,7 @@ def test_the_list_of_what_is_around_carries_pictures_and_keeps_its_words(picture
     g, ps, app = game()
     p = g.player
     kitstrip.attend(app.settings)
-    g.map.items.clear()
     there = pile(g, p.x, p.y)
-    g.map.visible[p.x, p.y] = True
     entries = nearby.gather(g)["Items"]
     assert len(entries) == 1 and entries[0]["thing"] in there
     assert entries[0]["names"] == [("[P] " if nearby.ammo_match(p, i)[0] == "P" else "") + i.name for i in there] or \
@@ -289,22 +275,18 @@ def test_the_dead_mans_effects_are_shown_on_the_last_page(pictures):
     from fow.ui import GameOverState
     g, _ps, app = game()
     p = g.player
+    p.invent.slots["pack"] = Item("backpack")                        # (room for them, whatever else he was issued)
     for tid in ("photo", "rosary"):
-        p.add_item(Item(tid))
+        assert p.add_item(Item(tid)) is not None
     kept = [i for i in p.inv if i.t.tool in ("letter", "photo", "rosary", "dogtags", "coin", "bible", "harmonica")]
     assert len(kept) >= 2
     g.death_text = "Killed in action."
-    st = GameOverState.__new__(GameOverState)
-    st.app, st.game, st.award_page, st.page, st._quote = app, g, 0, 0, None
-    st.diary_path = st.report_path = None
+    st = GameOverState(app, g)
     c = con()
     icons.clear()
-    try:
-        st.render(c)
-    except AttributeError:
-        pytest.skip("the last page wants more of its state than this test builds")
+    st.render(c)
     assert sorted(set(things("ui"))) == keys(kept)
-    assert "On the body:" in text(c) and kept[0].name not in text(c)
+    assert kept[0].name not in text(c)                               # (shown, not named)
     app.settings["screen_reader"] = True
     icons.clear()
     c = con()

@@ -267,7 +267,7 @@ SECTIONS = [
         ("t", "adjutant (orders, reporting in, passes), clerk (pay, mail, your record), military police (directions,"),
         ("t", "or arrest), quartermaster, armourer, cook, chaplain or political officer, surgeon, motor sergeant (a"),
         ("t", "vehicle; a supply run), air operations (flying orders), port director (a ship; the liberty boat)."),
-        ("k", "Enter", "gets on with the orders they give you, even across sectors - then report back"),
+        ("k", "Enter", "gets on with the orders they give you, however far off - then report back"),
     ]),
     ("Aboard ship", [
         ("k", "<|>", "up / down a ladder (or {e} on it)"),

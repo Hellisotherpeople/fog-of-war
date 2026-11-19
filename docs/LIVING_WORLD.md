@@ -1,9 +1,15 @@
 # The moving world
 
-The land world uses unbounded integer coordinates. `streaming.Landscape` assembles the nearby
-terrain into a NumPy/tcod buffer and moves that buffer with the player. Crossing a generation
-cell boundary is an ordinary footstep or vehicle movement, with the same people and vehicle.
-There is no sector-transfer loading screen, replacement squad or free travel time.
+The land world uses unbounded integer coordinates, and the ground itself is a function of them
+(`terrain.py`): the kind of country, its fields, woods, roads, rivers, railways, streets and villages are
+read off where a tile is, so the pieces the ground is kept in show nowhere on it. Countries meet along
+field boundaries that wander; a road runs from village to village; a town is the shape its houses make.
+`streaming.Landscape` assembles the nearby terrain into a NumPy/tcod buffer and moves that buffer with
+the player. Crossing from one kept piece to the next is an ordinary footstep or vehicle movement, with
+the same people and vehicle. There is no transfer screen, replacement squad or free travel time.
+A journey to somewhere far off is planned along the roads (`terrain.World.way`) and walked a leg at a
+time on the ground as it is met. Campaigns saved before the country was redrawn cannot be loaded; the
+game says so and leaves the file alone.
 
 Full tactical activation follows a circle around the player. The allocation is rectangular
 because NumPy, tcod and the existing pathfinding use rectangular arrays; this allocation is
@@ -87,7 +93,10 @@ can affect delivery while radio filtering remains separate. This is an inexpensi
 to a neutral voice model, not the emotional range of an actor or an emotion-trained model.
 No cloud service or new runtime dependency is required.
 
-Audible dialogue also appears as readable captions, including with sound disabled. Visible
+Audible dialogue also appears as readable captions, including with sound disabled. A bubble you can
+read is a line you can hear: a line that loses its voice (too many speaking at once, or said during
+skipped seconds of fast time) is either not drawn or drawn pale and brief, and a line whose slot is
+busy waits for it instead of being dropped. Visible
 soldiers have map bubbles; crew, radio and unseen voices use a strip inside the map. Unseen
 speakers do not reveal an identity or position. Reading time uses the screen clock, and actual
 TTS playback restores or extends the caption. Pending audio retains its world coordinates when

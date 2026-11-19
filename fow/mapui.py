@@ -112,6 +112,7 @@ class MapState:
                 continue
             con.print(ox + x - self.vx0, oy + y - self.vy0, "▮",
                       fg=(120, 190, 255) if v.side == p.side else (255, 95, 75))
+        self._draw_plan(con, ox, oy, vw, vh)
         legend = self._objectives() if p.has_tool("map") is not None else []
         for letter, o, who, mine in legend:
             if not (self.vx0 <= o.x < self.vx0 + vw and self.vy0 <= o.y < self.vy0 + vh):
@@ -344,6 +345,107 @@ class MapState:
             return
         if b == 1:
             self.app.pop()
+
+
+def _arrow(dx, dy) -> str:
+    return ("►" if dx > 0 else "◄") if abs(dx) >= abs(dy) else ("▼" if dy > 0 else "▲")
+
+
+def _plan_marks(game):
+    """The company's plan as it was given to the player's section, as marks for the sheet:
+    (kind, from, to, label, colour).  Its own part is drawn heavier."""
+    from . import plan as PL
+    p = game.player
+    sq = p.squad
+    pl, role = PL.for_squad(game, sq)
+    if pl is None:
+        return []
+    m = game.map
+
+    def spot(key):
+        if key is None:
+            return None
+        if len(key) == 2:
+            x, y = PL.to_local(game, key)
+        else:
+            x, y = key[1], key[2]
+        return (int(x), int(y)) if m.in_bounds(x, y) else None
+
+    def party(r):
+        pts = [s.anchor() for s in game.squads if s.side == p.side and pl["roles"].get(s.id) == r and s.anchor()]
+        return (sum(a[0] for a in pts) // len(pts), sum(a[1] for a in pts) // len(pts)) if pts else None
+    out = []
+    blue, pale, fire, green = (110, 170, 255), (150, 180, 220), (255, 170, 90), (150, 220, 140)
+    main, fix = spot(pl.get("main")), spot(pl.get("fix"))
+    if pl["posture"] == "attack":
+        for r, to, name, col in (("main", main, "MAIN EFFORT", blue), ("fix", fix, "SUPPORTING", pale)):
+            a = party(r)
+            if a and to:
+                out.append(("arrow", a, to, name, col, role == r))
+        a = party("support")
+        if a and main:
+            out.append(("fire", a, main, "FIRE", fire, role == "support"))
+        lim = spot(pl.get("limit"))
+        if lim:
+            out.append(("limit", lim, pl["toward"], "LIMIT OF ADVANCE", (240, 220, 130), False))
+        for n, ph in enumerate(pl.get("phases") or ()):
+            for k in ph:
+                s = spot(k)
+                if s:
+                    out.append(("bound", s, None, str(n + 1), (240, 220, 130), False))
+    else:
+        op = spot(pl.get("outpost"))
+        if op:
+            out.append(("post", op, None, "OUTPOST", pale, role == "outpost"))
+        if main:
+            out.append(("post", main, None, "MAIN LINE", blue, role == "main"))
+        c = spot(pl.get("counter"))
+        res = PL.to_local(game, pl["reserve_at"]) if pl.get("reserve_at") else None
+        if c and res and m.in_bounds(*res):
+            out.append(("fire", res, c, "COUNTER-ATTACK", green, role == "reserve"))
+    if pl.get("reserve_at"):
+        res = PL.to_local(game, pl["reserve_at"])
+        if m.in_bounds(*res):
+            out.append(("post", res, None, "RESERVE", green, role == "reserve"))
+    return out
+
+
+def _draw_plan(self, con, ox, oy, vw, vh):
+    """The plan pencilled on the sheet: the main effort and the supporting attack as arrows, the guns' line of
+    fire, the reserve, the bound each objective falls in and the line the attack stops on."""
+    import tcod
+    g = self.game
+    if g.player.has_tool("map") is None:
+        return
+
+    def put(x, y, s, col, bg=None):
+        sx, sy = ox + x - self.vx0, oy + y - self.vy0
+        if ox <= sx and sx + len(s) <= ox + vw and oy <= sy < oy + vh:
+            con.print(sx, sy, s, fg=col, bg=bg)
+    for kind, a, b, label, col, mine in _plan_marks(g):
+        if kind in ("arrow", "fire"):
+            pts = tcod.los.bresenham(a, b)
+            step = 1 if kind == "arrow" and mine else 2 if kind == "arrow" else 3
+            for n, (x, y) in enumerate(pts[1:-1]):
+                if n % step == 0:
+                    put(int(x), int(y), "▪" if kind == "arrow" and mine else "·", col)
+            if len(pts) > 3:
+                hx, hy = (int(v) for v in pts[-2])
+                put(hx, hy, _arrow(b[0] - a[0], b[1] - a[1]), col)
+                mx, my = (int(v) for v in pts[len(pts) // 2])
+                put(mx + 1, my - 1, label, (20, 20, 20), col)
+        elif kind == "limit":
+            tx, ty = b
+            for k in range(-12, 13):                       # a line across the way the attack is going
+                put(int(a[0] - ty * k + tx * 5), int(a[1] + tx * k + ty * 5), "═" if abs(ty) >= abs(tx) else "║", col)
+            put(int(a[0] + tx * 5) - len(label) // 2, int(a[1] + ty * 5) + 1, label, (20, 20, 20), col)
+        elif kind == "bound":
+            put(a[0] + 1, a[1], label, (20, 20, 20), col)
+        else:
+            put(a[0] - len(label) // 2, a[1] - 1, f"[{label}]" if mine else label, (20, 20, 20), col)
+
+
+MapState._draw_plan = _draw_plan
 
 
 def open_map(app, game, play):

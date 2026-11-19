@@ -1,27 +1,46 @@
 """The moving tactical frame preserves world state, paths and destinations."""
 import pickle
+import random
+import zlib
 from collections import Counter
 from unittest.mock import patch
 import numpy as np
 import pytest
 import tcod
 
-from test_smoke import Game, FakeApp
-from fow import tiles, service, senses
+from scene import Game, enemy, field, man, play, section
+from fow import tiles, service, senses, streaming
 from fow.body import Wound
 from fow.entities import Item
-from fow.play import PlayState
+from fow.gamemap import Objective
 from fow.constants import SCREEN_W, SCREEN_H
 
+_BUILT = {}
 
-def world(seed=42, radius=120, theatre='bocage44'):
-    g = Game(theatre, 'ussr' if theatre == 'stalingrad42' else 'usa', seed=seed,
-             setup={'battlefield':'standard','reality_radius':radius})
-    app = FakeApp()
-    app.settings.update(autosave=False,fast_quiet=False)
-    ps = PlayState(app,g)
-    app.states = [ps]
-    return g, ps, g.landscape
+
+def generated(theatre='bocage44', nation='usa', role='rifleman', seed=42, **setup):
+    """A generated battle on the moving frame, with you a rifleman on foot in it unless told otherwise.
+
+    Generating one is most of a second and most of these tests want the same battle, so each is made
+    once and every caller is handed his own copy of it, as a save loaded.  Nothing here says what the
+    battle holds: a test searches the world it is given, and places what it needs that may not be there.
+    """
+    setup = dict(dict(battlefield='standard', reality_radius=120), **setup)
+    key = (theatre, nation, role, seed, tuple(sorted(setup.items())))
+    if key not in _BUILT:
+        g = Game(theatre, nation, role, seed=seed, setup=setup)
+        assert streaming.ensure(g) is not None
+        _BUILT[key] = zlib.compress(pickle.dumps(g, pickle.HIGHEST_PROTOCOL), 1)    # (forty megabytes, kept as five)
+    g = pickle.loads(zlib.decompress(_BUILT[key]))
+    g._reset_counters()                          # (as a load does: nothing made from here on shares an id)
+    return g
+
+
+def world(seed=42, radius=120, theatre='bocage44', **kw):
+    """That battle, its interface and its landscape."""
+    kw.setdefault('nation', 'ussr' if theatre == 'stalingrad42' else 'usa')
+    g = generated(theatre, seed=seed, reality_radius=radius, **kw)
+    return g, play(g), g.landscape
 
 
 def reframe(g, st, dx=30, dy=0):
@@ -29,6 +48,55 @@ def reframe(g, st, dx=30, dy=0):
     g.player.x += dx
     g.player.y += dy
     return st.refresh(g,force=True)
+
+
+def comrade(g, r=8, **kw):
+    """A man of yours on open ground close by: put there, so no test has to hope for one."""
+    from fow.spawn import free_tile_near
+    return man(g, *free_tile_near(g, g.player.x, g.player.y, r), **kw)
+
+
+def open_ground(g, x, y, r):
+    """Grass with nobody on it for `r` tiles round (x, y): what a test is about to walk or drive over."""
+    g.map.fill(x-r, y-r, x+r+1, y+r+1, 'grass')
+    g.map.refresh()
+    for a in [a for a in g.actors if a.vehicle is None and a is not g.player and max(abs(a.x-x), abs(a.y-y)) <= r]:
+        g.remove_actor(a)
+    mine = g.player.vehicle
+    for v in [v for v in g.vehicles if v is not mine and max(abs(v.x-x), abs(v.y-y)) <= r+8]:
+        g.lift_vehicle(v)
+        g.vehicles.remove(v)
+
+
+def last_tile_east(g, st):
+    """The last tile of your sector due east of you, asked of the landscape a tile at a time
+    (nothing here knows how big a sector is, or where its edges lie)."""
+    x, y = g.player.pos
+    while st.sector_at(g, x+1, y) is g.sector:
+        x += 1
+    return x, y
+
+
+def sector_east(g, st, beyond=5):
+    """The key of a playable sector well off the frame to the east, as the war map has it."""
+    for d in range(beyond, beyond+8):
+        key = (g.sector.x+d, g.sector.y)
+        if key not in st.tactical_keys and g.strategic.at(*key, create=True).playable:
+            return key
+    raise AssertionError('no playable sector off the frame to the east')
+
+
+def ours(g, key, *posts):
+    """That sector held by your side with those posts on the war map's list, and your own map sheet saying
+    so (a post in ground your map shows as the enemy's is no destination, whatever the war map knows)."""
+    from fow import intelligence
+    sec = g.strategic.at(*key, create=True)
+    sec.control = g.player.side
+    sec.installations.extend([kind, g.player.side, True] for kind in posts)
+    # (written on the sheet outright: a report merged in loses to one already there from the same minute)
+    g.player.ai.setdefault('map_reports', {})[tuple(key)] = intelligence._snapshot(
+        g.strategic, sec, g.player.side, g.turn)
+    return sec
 
 
 def test_radio_hunt_survives_a_detachment_leaving_the_detailed_circle():
@@ -67,13 +135,12 @@ def test_player_visibility_uses_only_actors_in_the_current_frame(pos, dormant, v
 def test_reframe_preserves_people_wounds_ammo_terrain_orders_and_ordnance():
     g,ps,st = world()
     p = g.player
-    a = next(a for a in g.actors if a is not p and a.vehicle is None and a.active and
-             abs(a.x-p.x)<30 and abs(a.y-p.y)<30)
+    a = comrade(g)
     original = st.world_pos(*a.pos)
     a.body.wounds.append(Wound('l_arm',1.,'gunshot'))
     a.ai['dig_at'] = a.pos
     a.known[123] = (*a.pos,g.turn,None)
-    ammo = a.weapon.loaded if a.weapon else None
+    ammo = a.weapon.loaded
     px,py = p.pos
     marked = st.world_pos(px,py)
     g.map.set(px,py,'crater',refresh=True)
@@ -87,7 +154,7 @@ def test_reframe_preserves_people_wounds_ammo_terrain_orders_and_ordnance():
     g.map.weather_ground = dict(wet=.8,snow=0.,changed={(px,py):(tiles.ID['grass'],tiles.ID['crater'])})
     reframe(g,st)
     assert st.world_pos(*a.pos) == original and st.actors[a.id] is a
-    assert a.body.bleed_rate() == 1 and (a.weapon.loaded if a.weapon else None) == ammo
+    assert a.body.bleed_rate() == 1 and a.weapon.loaded == ammo
     assert st.world_pos(*a.ai['dig_at']) == original
     assert st.world_pos(*a.known[123][:2]) == original
     assert st.world_pos(*sq.order.target) == original
@@ -106,23 +173,44 @@ def test_reframe_preserves_people_wounds_ammo_terrain_orders_and_ordnance():
 
 def test_live_area_is_radial_and_negative_world_coordinates_are_unbounded():
     g,ps,st = world()
+    p = g.player
     # A chunk boundary cannot contain the active actors; nearby men share one frame.
-    pworld = st.world_pos(*g.player.pos)
-    assert all((st.world_pos(*a.pos)[0]-pworld[0])**2+(st.world_pos(*a.pos)[1]-pworld[1])**2 <= st.radius**2
+    assert len(g.actors) > 1
+    assert all(np.hypot(a.x-p.x, a.y-p.y) <= st.radius
                for a in g.actors if a.vehicle is None and a.ai.get('carried_by') is None)
-    g.player.x,g.player.y = -st.w*3-st.origin[0], -st.h*2-st.origin[1]
-    st.refresh(g,force=True)
-    assert (g.sector.x,g.sector.y) == (-3,-2)
-    assert st.world_pos(*g.player.pos) == (-st.w*3,-st.h*2)
+    start = g.sector
+    far = (-1000, -700)                          # (west and north of anything the war map began with)
+    reframe(g, st, far[0]-st.origin[0]-p.x, far[1]-st.origin[1]-p.y)
+    assert st.world_pos(*p.pos) == far
+    assert g.sector is st.sector_at(g, *p.pos) and g.sector.x < 0 and g.sector.y < 0
+    assert (g.sector.x, g.sector.y) in st.tactical_keys and (start.x, start.y) not in st.tactical_keys
     assert len(st.tactical_keys) < len(st.maps)
-    assert any(isinstance(m,bytes) for m in st.maps.values())
+    assert isinstance(st.maps[(start.x, start.y)], bytes)        # the ground left behind is put away, not lost
+
+
+def plant(g, st, x, y, name='Point 213'):
+    """An objective of the test's own at that tile of the frame, kept by the ground it stands on as a
+    generated one is (so it is still there when the window has moved)."""
+    ob = Objective(name, x, y)
+    ob._world_pos = st.world_pos(x, y)
+    home = st.sector_at(g, x, y)
+    st.preload(g, (home.x, home.y)).objectives.append(ob)
+    g.map.objectives.append(ob)
+    return ob
+
+
+def an_objective(g, st):
+    """The objective nearest you on the frame; one of your own where generation put none in reach."""
+    if not g.map.objectives:
+        plant(g, st, *g.player.pos)
+    return min(g.map.objectives, key=lambda ob: abs(ob.x-g.player.x)+abs(ob.y-g.player.y))
 
 
 def test_reframe_does_not_resurrect_replaced_objective_orders_or_move_impact_history():
     from fow.ai import Order, order_target
     g, ps, st = world()
     sq = g.player.squad
-    ob = min(g.map.objectives, key=lambda ob: abs(ob.x-g.player.x)+abs(ob.y-g.player.y))
+    ob = an_objective(g, st)
     sq.order = Order('attack', obj=g.map.objectives.index(ob))
     g.impacts = [(*g.player.pos, g.turn)]
     impact_world = st.world_pos(*g.player.pos)
@@ -152,40 +240,34 @@ def test_reframe_does_not_resurrect_replaced_objective_orders_or_move_impact_his
 def test_crossing_is_ordinary_movement_with_time_and_same_player_squad():
     from fow import actions
     g,ps,st = world()
-    sec = g.sector
-    wx = (sec.x+1)*st.w-1
-    wy = sec.y*st.h+st.h//2
-    g.player.x,g.player.y = wx-st.origin[0],wy-st.origin[1]
-    st.refresh(g,force=True)
-    p = g.player
-    sq, hp, clock = p.squad,dict(p.body.hp),g.clock
-    g.map.fill(p.x-2,p.y-2,p.x+5,p.y+3,'grass')
-    g.map.refresh()
-    g.soldier_at.pop((p.x+1,p.y),None)
-    g.vehicle_at.pop((p.x+1,p.y),None)
+    p,sec = g.player,g.sector
+    x,y = last_tile_east(g,st)
+    reframe(g,st,x-p.x,y-p.y)
+    assert g.sector is sec
+    here = st.world_pos(*p.pos)
+    sq,clock = p.squad,g.clock
+    open_ground(g,p.x,p.y,4)
     with patch.object(g,'travel',side_effect=AssertionError('sector teleport')):
         cost = actions.move(g,p,1,0)
         assert cost and cost > 0
         ps.act(cost)
-    assert (g.sector.x,g.sector.y) == (sec.x+1,sec.y)
-    assert st.world_pos(*p.pos) == (wx+1,wy)
+    assert g.sector is g.strategic.at(sec.x+1,sec.y)
+    assert st.world_pos(*p.pos) == (here[0]+1,here[1])
     assert p.squad is sq and g.clock > clock
 
 
 def test_preloaded_post_is_fixed_when_reached_and_loss_is_explicit():
     g,ps,st = world()
-    key = (g.sector.x+4,g.sector.y)
-    sec = g.strategic.at(*key,create=True)
-    sec.control = g.player.side
-    sec.installations.append(['motor_pool',g.player.side,True])
+    key = sector_east(g,st,4)
+    sec = ours(g,key,'motor_pool')
     m = st.preload(g,key)
+    # (what the war map lists for a sector, its ground is built with: that is generation's own promise)
     rec = next(r for r in m.gen_positions if r['kind']=='motor_pool' and r['side']==g.player.side)
     dest = service.post_destination(g,sec,rec)
     assert dest['point'] is not None and dest['world']
     ticket = dict(destination=dest)
     target = dest['world']
-    g.player.x,g.player.y = target[0]-st.origin[0],target[1]-st.origin[1]
-    st.refresh(g,force=True)
+    reframe(g,st,target[0]-st.origin[0]-g.player.x,target[1]-st.origin[1]-g.player.y)
     assert service.assigned_destination(g,ticket,('motor_pool',)) is dest
     assert st.world_pos(*dest['point']) == target
     live = next(r for r in g.map.gen_positions if st.world_pos(r['x'],r['y']) == target)
@@ -194,19 +276,33 @@ def test_preloaded_post_is_fixed_when_reached_and_loss_is_explicit():
     assert ticket['destination'] is dest and ticket['destination_lost']
 
 
+def section_off_the_frame(g, st, key):
+    """A section standing in that far sector whose order names an objective of its ground.  Generation
+    usually gives one; failing that, the first section it put there is ordered onto an objective set
+    down where its leader stands."""
+    from fow.ai import Order
+    cm = st.preload(g, key)
+    there = [sq for sq in st.squads.values() if st.squad_key(sq) == key and sq.members]
+    sq = next((sq for sq in there if sq.order.world_objective is not None), None)
+    if sq is None:
+        sq = there[0]
+        ob = Objective('Point 213', 0, 0)
+        ob._world_pos = sq.members[0].pos        # (a man off the frame is kept in world coordinates)
+        cm.objectives.append(ob)
+        sq.order = Order('attack')
+        sq.order.world_objective = ob
+    return sq
+
+
 @pytest.mark.parametrize('role', ['army_group_commander', 'tank_crew'])
 def test_arrival_preserves_preloaded_objectives_after_compression_and_save(tmp_path, role):
-    setup = {'battlefield': 'standard', 'reality_radius': 120}
-    if role == 'tank_crew':
-        setup.update(vehicle='m4', station='driver')
-    g = Game('bocage44', 'usa', role=role, seed=5, setup=setup)
-    PlayState(FakeApp(), g)
+    setup = dict(vehicle='m4') if role == 'tank_crew' else {}
+    g = generated(role=role, seed=5, **setup)
     st = g.landscape
-    key = (g.sector.x + 7, g.sector.y)
-    sector = g.strategic.at(*key, create=True)
+    key = sector_east(g, st, 7)
+    sector = g.strategic.at(*key)
     if role == 'tank_crew':
-        sector.control = g.player.side
-        sector.installations.append(['motor_pool', g.player.side, True])
+        ours(g, key, 'motor_pool')
     cm = st.preload(g, key)
     if role == 'tank_crew':
         workshop = next(r for r in cm.gen_positions if r['kind'] == 'motor_pool'
@@ -217,10 +313,8 @@ def test_arrival_preserves_preloaded_objectives_after_compression_and_save(tmp_p
         ticket['destination'] = service.post_destination(g, sector, workshop)
         workshop_world = ticket['destination']['world']
         assert service.entry(g)['point'] is not None
-    sq = next(sq for sq in st.squads.values() if st.squad_key(sq) == key
-              and sq.order.world_objective is not None)
-    ob = sq.order.world_objective
-    target = (ob.x + key[0]*st.w, ob.y + key[1]*st.h)
+    sq = section_off_the_frame(g, st, key)
+    target = sq.order.world_objective._world_pos
     sid = sq.id
     st.refresh(g, force=True)
     assert isinstance(st.maps[key], bytes)
@@ -249,7 +343,7 @@ def test_arrival_preserves_preloaded_objectives_after_compression_and_save(tmp_p
     if role == 'tank_crew':
         assert g.player.ai['service_order']['destination']['world'] == workshop_world
         assert st.world_pos(*service.entry(g)['point'][:2]) == workshop_world
-    ps = PlayState(FakeApp(), g)
+    ps = play(g)
     for _ in range(3):
         g.world_turn()
     assert all(not senses.player_can_see_actor(g, a) for a in p.squad.members
@@ -259,8 +353,10 @@ def test_arrival_preserves_preloaded_objectives_after_compression_and_save(tmp_p
 
 def test_removed_actor_stays_removed_and_save_restores_identity(tmp_path):
     g,ps,st = world()
-    a = next(a for a in g.actors if a is not g.player)
+    a = comrade(g)
     aid = a.id
+    reframe(g,st,1)                              # (the landscape has him on its roll now)
+    assert st.actors[aid] is a
     g.remove_actor(a)
     reframe(g,st)
     assert aid not in st.actors and a not in g.actors
@@ -275,14 +371,21 @@ def test_removed_actor_stays_removed_and_save_restores_identity(tmp_path):
 def test_buildings_and_rendering_survive_multiple_frames():
     g,ps,st = world(theatre='stalingrad42')
     console = tcod.console.Console(SCREEN_W,SCREEN_H,order='F')
+    stairs = tiles.ID['stairs']
+    seen = 0
     for _ in range(3):
-        for x,y in np.argwhere(g.map.t == tiles.ID['stairs']):
+        if not (g.map.t == stairs).any():        # (no staircase on this frame: one in the first house on it)
+            x,y,w,h = next(b for b in g.map.buildings if g.map.in_bounds(b[0]+b[2]//2,b[1]+b[3]//2))
+            g.map.set(x+w//2,y+h//2,'stairs',refresh=True)
+        for x,y in np.argwhere(g.map.t == stairs):
             assert g.map.building_at(int(x),int(y)) is not None
+            seen += 1
         ps.render(console)
         reframe(g,st,24,5)
         g.player_fov()
         for _ in range(5):
             g.world_turn()
+    assert seen >= 3
 
 
 def test_coarse_simulation_does_not_attrit_the_live_copy():
@@ -291,28 +394,41 @@ def test_coarse_simulation_does_not_attrit_the_live_copy():
     for key,counts in units.items():
         if key in g.strategic.materialized:
             g.strategic.at(*key).units = counts
-    with patch.object(g.strategic,'_attrit',wraps=g.strategic._attrit) as attrit:
+    # (every army starved for the tick: each sector that is counters withers, and so there is attrition to look at)
+    with patch.object(g.strategic,'supply_of',return_value=0.), \
+            patch.object(g.strategic,'_attrit',wraps=g.strategic._attrit) as attrit:
         g.strategic.tick(g.sector,g.local_units())
+    assert attrit.called
     active_counters = {id(u) for key in st.tactical_keys for u in g.strategic.at(*key).units.values()}
     assert all(id(call.args[0]) not in active_counters for call in attrit.call_args_list)
 
 
+def crowd(g, n=40, seed=7):
+    """`n` men of each army scattered over a field, each a section of one."""
+    rng = random.Random(seed)
+    spots = rng.sample([(x,y) for x in range(2,g.map.w-2) for y in range(2,g.map.h-2) if (x,y) != g.player.pos], 2*n)
+    return [man(g,x,y) for x,y in spots[:n]], [enemy(g,x,y) for x,y in spots[n:]]
+
+
 def test_near_spatial_index_matches_exhaustive_queries_after_moves():
-    g,ps,st = world()
+    g = field(120,90,at=(60,45))
+    ours,theirs = crowd(g)
     g.actor_array()
     for a in g.actors[::7]:
-        a.x += 17
+        a.x = (a.x+17) % g.map.w
         g.note_move(a)
     for r in (1,3,7,25,48,70):
         x,y = g.player.pos
         expected = [a for a in g.actors if a.alive and a.vehicle is None and abs(a.x-x)<=r and abs(a.y-y)<=r]
         assert g.near(x,y,r) == expected
+    assert len(g.near(*g.player.pos,70)) > len(g.near(*g.player.pos,7)) > 1
 
 
 def test_dormant_squad_members_do_not_become_casualties_or_trigger_succession():
-    from test_squadcare import scene
     from fow.ai import squad_update
-    g,sq,leader,helper = scene()
+    g = field()
+    sq = section(g,20,20)
+    leader = sq.leader
     strength = sq.strength()
     leader._stream_dormant = True
     assert not leader.active and sq.strength() == strength
@@ -325,9 +441,14 @@ def test_dormant_squad_members_do_not_become_casualties_or_trigger_succession():
 
 
 def test_fire_mission_retains_world_target_across_frames():
+    from fow.data.vehicles import BATTERIES
+    from fow.support import available
     g,ps,st = world()
-    fires = g.support.fires
-    b = next(b for b in fires.batteries if b.kind in ('gun','naval'))
+    fires,p = g.support.fires,g.player
+    # (a battery of your own in your own sector, whatever artillery the war map did or didn't begin with)
+    bt = next(b for b in available(BATTERIES,p.nation,g.year) if not b.naval and not b.rocket
+              and 'mortar' not in b.cal and 'mortar' not in b.name)
+    b = fires._add_battery(g,p.side,p.nation,bt,(g.sector.x,g.sector.y))
     target = (g.player.x+20,g.player.y+5)
     world_target = st.world_pos(*target)
     fires.start(g,b,('map',(g.sector.x,g.sector.y),target),rounds=2,delay=0,silent=True)
@@ -351,7 +472,7 @@ def test_land_scene_survives_ship_return_and_hospital_reassignment():
     from fow.medevac import _back_to_duty
     g,ps,st = world()
     p,sector = g.player,g.sector
-    friend = next(a for a in g.actors if a is not p and a.side == p.side and a.vehicle is None)
+    friend = comrade(g)
     position = st.world_pos(*friend.pos)
     friend.body.wounds.append(Wound('l_arm',.2,'gunshot'))
     g._save_map()
@@ -373,8 +494,8 @@ def test_land_scene_survives_ship_return_and_hospital_reassignment():
 
 def test_coarse_transfer_moves_original_people_without_duplicate_arrivals():
     g,ps,st = world()
-    source = (g.sector.x+7,g.sector.y)
-    dest = (source[0]+1,source[1])
+    source = sector_east(g,st,7)
+    dest = sector_east(g,st,source[0]-g.sector.x+1)
     side = g.player.side
     src = g.strategic.at(*source,create=True)
     dst = g.strategic.at(*dest,create=True)
@@ -383,7 +504,10 @@ def test_coarse_transfer_moves_original_people_without_duplicate_arrivals():
         sector.units = {s:Counter() for s in sector.units}
     src.units[side] = Counter(inf=1)
     st.preload(g,source)
-    sq = next(sq for sq in st.squads.values() if st.squad_key(sq) == source and not getattr(sq,'no_count',False))
+    # (one rifle unit on the war map is one section on its ground: what generation is for)
+    there = [sq for sq in st.squads.values() if st.squad_key(sq) == source and not getattr(sq,'no_count',False)]
+    assert there
+    sq = there[0]
     identities = list(sq.members)
     dst.units[side] = Counter(inf=1)
     moved = st.transfer(g,source,dest,side,Counter(inf=1))
@@ -394,7 +518,8 @@ def test_coarse_transfer_moves_original_people_without_duplicate_arrivals():
 
 
 def test_enemy_spatial_candidates_match_full_scan_including_moving_targets():
-    g,ps,st = world()
+    g = field(120,90,at=(60,45))
+    ours,theirs = crowd(g)
     for a in g.actors[::13]:
         for radius in (12,45,110):
             pos,ents = g.enemy_array(a.side)
@@ -410,54 +535,51 @@ def test_enemy_spatial_candidates_match_full_scan_including_moving_targets():
             assert np.allclose(distances[got], distances[expected])
             assert set(got[distances[got] < distances[expected][-1]]) == \
                 set(expected[distances[expected] < distances[expected][-1]])
-    enemy = next(a for a in g.actors if a.side != g.player.side)
-    enemy.x,enemy.y = g.player.x+1,g.player.y
-    g.note_move(enemy)
+    far = max(theirs,key=lambda a: abs(a.x-g.player.x)+abs(a.y-g.player.y))
     _,ents = g.enemy_array(g.player.side)
-    assert ents.index(enemy) in g.enemy_candidates(g.player,5)
+    assert ents.index(far) not in g.enemy_candidates(g.player,5)
+    far.x,far.y = g.player.x+1,g.player.y
+    g.note_move(far)
+    _,ents = g.enemy_array(g.player.side)
+    assert ents.index(far) in g.enemy_candidates(g.player,5)
 
 
 def test_vehicle_crosses_boundary_through_driving_with_crew_intact():
-    g = Game('kursk43','ussr',role='tank_crew',seed=3,
-             setup={'battlefield':'standard','scenario':'armour','reality_radius':120})
-    app = FakeApp()
-    app.settings.update(autosave=False,fast_quiet=False)
-    ps = PlayState(app,g)
-    app.states = [ps]
-    st,p = g.landscape,g.player
+    g,ps,st = world(seed=3,theatre='kursk43',nation='ussr',role='tank_crew',scenario='armour')
+    p = g.player
     v,crew = p.vehicle,list(p.vehicle.crew_actors)
+    v.player_station = 'driver'                  # (whichever seat the draw gave him, he takes the sticks)
     old = g.sector
-    wx,wy = (old.x+1)*st.w-1,old.y*st.h+st.h//2
-    g.vehicle_at = {pos:other for pos,other in g.vehicle_at.items() if other is not v}
-    v.x,v.y = wx-st.origin[0],wy-st.origin[1]
+    x,y = last_tile_east(g,st)
+    g.lift_vehicle(v)
+    v.x,v.y = x,y
     for a in [p]+crew+list(v.passengers):
         a.x,a.y = v.x,v.y
     st.refresh(g,force=True)
-    g.map.fill(p.x-12,p.y-12,p.x+16,p.y+13,'grass')
-    g.map.refresh()
-    for pos,ob in list(g.vehicle_at.items()):
-        if ob is not v and abs(pos[0]-p.x)<15 and abs(pos[1]-p.y)<15:
-            g.vehicle_at.pop(pos)
-    for pos in list(g.soldier_at):
-        if abs(pos[0]-p.x)<15 and abs(pos[1]-p.y)<15:
-            g.soldier_at.pop(pos)
+    assert g.sector is old
+    open_ground(g,p.x,p.y,14)
     before = g.clock
     with patch.object(g,'travel',side_effect=AssertionError('vehicle teleport')):
         for _ in range(12):
             ps.drive(1,0)
-            if g.sector.x == old.x+1:
+            if g.sector is not old:
                 break
-    assert g.sector.x == old.x+1 and g.clock > before
+    assert g.sector is g.strategic.at(old.x+1,old.y) and g.clock > before
     assert p.vehicle is v and v.crew_actors == crew
     assert all(a.vehicle is v for a in crew)
 
 
 def test_distant_incoming_shell_activates_people_before_impact():
+    from fow.spawn import free_tile_near
     g,ps,st = world()
-    a = next(a for a in st.actors.values() if a.id not in st.active_actors and a.alive and
-             g.map.in_bounds(a.x-st.origin[0],a.y-st.origin[1]))
+    p = g.player
+    # a man on the frame's ground but outside the simulated circle: off the active roll at the next frame
+    a = man(g,*free_tile_near(g,p.x+st.radius+20,p.y,12))
+    st.refresh(g,force=True)
+    assert a.id not in st.active_actors and a not in g.actors and st.actors[a.id] is a
     world_pos = a.pos
     local = (a.x-st.origin[0],a.y-st.origin[1])
+    assert g.map.in_bounds(*local)
     g.schedule_shell(*local,4,30,2,0,0,g.player,'distant impact')
     g.world_turn()
     assert a.id in st.active_actors and st.actors[a.id] is a
@@ -467,7 +589,8 @@ def test_distant_incoming_shell_activates_people_before_impact():
 def test_staff_visit_marks_a_real_route_without_skipping_time():
     g,ps,st = world()
     before = (g.turn,g.clock,st.world_pos(*g.player.pos))
-    destination = (g.sector.x+1,g.sector.y)
+    there = next(n for n in g.strategic.neighbors(g.sector) if n.playable)
+    destination = (there.x,there.y)
     with patch.object(g,'_skip_time',side_effect=AssertionError('time skip')):
         g.go_forward(destination)
     assert (g.turn,g.clock,st.world_pos(*g.player.pos)) == before
@@ -477,11 +600,14 @@ def test_staff_visit_marks_a_real_route_without_skipping_time():
 
 def test_briefed_mission_does_not_expand_with_the_loaded_world():
     from fow import scenarios
-    g = Game('bocage44','usa',seed=42,setup={'scenario':'assault','reality_radius':120})
+    g = Game('bocage44','usa','rifleman',seed=42,setup={'scenario':'assault','reality_radius':120})
     original = list(g.map.objectives)
-    app = FakeApp()
-    ps = PlayState(app,g)
+    assert original and g.mission['kind'] == 'take'      # (an assault is briefed on the ground it starts on)
+    play(g)                                              # (the interface puts the battle on the moving frame)
     st = g.landscape
+    x,y = last_tile_east(g,st)
+    beyond = plant(g,st,x+6,y)                           # ground to take that is on the frame and not in the briefing
+    assert st.sector_at(g,*beyond.pos) is not g.sector and beyond in g.map.objectives
     assert len(scenarios.mission_objectives(g)) == len(original)
     assert set(g.mission['briefed_objectives']) == {o._world_pos for o in original}
     reframe(g,st,24,0)
@@ -493,7 +619,7 @@ def test_briefed_mission_does_not_expand_with_the_loaded_world():
 
 def test_pending_orders_and_lean_direction_survive_frame_change():
     from fow.ai import Order
-    g,ps,st = world(seed=45)                 # (a seed that puts him on foot: a man in a tank has no corner to lean round)
+    g,ps,st = world()
     p = g.player
     p.peek = (1,0)
     p.aim_target = p.pos

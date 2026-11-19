@@ -138,7 +138,10 @@ class InventoryScreen:
         if pane is self.own:
             p = game.player
             wt = p.carried_weight()
-            burden = "light" if wt < 18 else "a fair load" if wt < 26 else "heavy" if wt < 34 else "crushing"
+            from .physique import carry
+            cap = carry(p)                            # (26 kg for an average man; less for a slight one)
+            burden = "light" if wt < cap * 0.7 else "a fair load" if wt < cap else "heavy" if wt < cap * 1.3 else \
+                "crushing"
             con.print(x0 + 2, y0, f" {title} ", fg=UI_HI, bg=UI_BG)
             tag = f" {wt:.1f} kg, {burden} "
             con.print(x0 + w - len(tag) - 2, y0, tag, fg=UI_DIM, bg=UI_BG)

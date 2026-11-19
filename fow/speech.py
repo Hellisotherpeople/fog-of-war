@@ -51,16 +51,18 @@ class Caption:
     expires: float | None = None
     style: str = "talk"            # how it was said: the bubble shows it (see STYLE)
     born: float | None = None
+    voiced: bool | None = None     # True once it sounds; False when it never will (the bubble goes pale)
 
 
 # How a bubble shows the way it was said.  (tint toward, how far): a whisper is dim, an order crisp and
 # pale, a shout bright, a scream red - and it shakes for a moment; a sound that isn't a word has no
-# bubble at all, only the letters.
+# bubble at all, only the letters.  A line with no voice to it is greyer than a mutter.
 STYLE = {"whisper": ((120, 125, 135), .55), "mutter": ((140, 140, 140), .45), "weary": ((150, 150, 150), .3),
          "calm": ((200, 215, 225), .2), "urgent": ((255, 255, 255), .45), "shout": ((255, 240, 150), .35),
          "yell": ((255, 225, 110), .5), "hoarse": ((215, 190, 150), .45), "panic": ((255, 200, 120), .5),
-         "pain": ((255, 150, 130), .5), "scream": ((255, 95, 80), .7)}
+         "pain": ((255, 150, 130), .5), "scream": ((255, 95, 80), .7), "unvoiced": ((120, 120, 120), .55)}
 SHAKE = {"scream": .9, "panic": .5, "pain": .4, "yell": .3}          # seconds a loud bubble trembles
+UNHEARD = 1.5                        # seconds a line that lost its voice stays up
 
 
 def bubble_color(color, style):
@@ -116,9 +118,34 @@ def playing(game, info, turn, duration, event=None):
                 caption.key = key
     for caption in game.__dict__.get("_speech_captions", ()):
         if caption.key == key:
+            caption.voiced = True
             caption.hold = max(caption.hold, duration + 0.5)
             if caption.expires is not None:
                 caption.expires = max(caption.expires, time.monotonic() + duration + 0.5)
+
+
+def voices_on(game) -> bool:
+    prefs = game.__dict__.get("_prefs") or {}
+    return bool(prefs.get("sound", True) and prefs.get("voices", True))
+
+
+def unvoiced(game, info, turn, brief=True):
+    """A line nobody will hear - crowded out of the air, or never said aloud at all: its bubble goes pale,
+    and (brief) is soon gone.  With the voices off every bubble is silent, and none is marked for it."""
+    if not voices_on(game):
+        return
+    key = (info.get("sid"), turn, info.get("caption", info.get("text", "")))
+    for caption in game.__dict__.get("_speech_captions", ()):
+        if caption.key != key or caption.voiced is not None:
+            continue
+        caption.voiced = False
+        caption.color = bubble_color(caption.color, "unvoiced")
+        if caption.style != "voc":
+            caption.style = "unvoiced"
+        if brief:
+            caption.hold = min(caption.hold, UNHEARD)
+            if caption.expires is not None:
+                caption.expires = min(caption.expires, time.monotonic() + UNHEARD)
 
 
 def _overlap(a, b):
@@ -137,8 +164,8 @@ def _paint(con, rect, lines, color, style="talk", age=9.0):
     shake = SHAKE.get(style, 0.0)
     if age < shake and int(age * 14) % 2 and x + w < con.width:
         x += 1                                              # (a scream doesn't sit still)
-    if style in ("whisper", "mutter"):
-        # said under the breath: pale letters on the dark, not a lit bubble
+    if style in ("whisper", "mutter", "unvoiced"):
+        # said under the breath, or not heard at all: pale letters on the dark, not a lit bubble
         con.draw_rect(x, y, w, h, ord(" "), fg=color, bg=(28, 30, 34))
         for row, line in enumerate(lines):
             con.print(x + 1, y + row, line, fg=color, bg=(28, 30, 34))
@@ -201,6 +228,6 @@ def draw(con, game, cam):
             rect = (rect[0], rect[1] - 1, rect[2], rect[3])
         if rect[1] < 0:
             continue
-        _paint(con, rect, lines, caption.color)
+        _paint(con, rect, lines, caption.color, "unvoiced" if caption.voiced is False else "talk")
         occupied.append(rect)
         bottom = rect[1] - 1

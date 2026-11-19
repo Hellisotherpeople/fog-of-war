@@ -332,7 +332,7 @@ def plan_current(game, pl) -> bool:
 
 def book(game) -> list:
     """Received instructions, with authority, governing/active status and reasons; governing order first."""
-    from .duty import REWARD, TASK_TEXT
+    from .duty import REWARD
     p = game.player
     out = []
     if p is None:
@@ -385,7 +385,7 @@ def book(game) -> list:
         how = "shouted" if t["kind"] in ("down", "help", "fire", "come", "gun", "ammo") else "told you"
         returning = (t["kind"] == "scout" and t.get("leg") == "back") or \
             (t["kind"] == "fetch" and p.ai.get("resupplied_turn", -1) >= t["issued"])
-        text = f"Report back to {t['by_name']} with what you brought back." if returning else TASK_TEXT[t["kind"]]
+        text = f"Report back to {t['by_name']} with what you brought back." if returning else duty.told(game, t)
         out.append(dict(key=f"duty:{t.get('uid')}", uid=t.get("uid"),
                         who=f"{t['by_name']}" + (f", {t['by_role'].lower()}" if t.get("by_role") else ""),
                         how=how, text=text + (" (Deadline paused: " + t['compliance'] + ".)" if t.get('compliance') else ""),

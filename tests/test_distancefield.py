@@ -44,13 +44,16 @@ def test_query_does_not_solve_unused_ground_and_save_can_load_without_numba():
 
 
 def test_vehicle_routes_expire_without_changing_distances_or_discarding_used_routes():
-    from test_command_realism import scene
+    from scene import command_field as scene
     g = scene()
+    g.map.fill(40,0,43,108,'deep')                 # a river with one crossing far to the south: a route, not a ruler
+    g.map.refresh()
     b = g.brains[g.player.side]
     b.update(force=True)
     old = b.vehicle_map(20,20,3,False,exact=True)
     kept = b.vehicle_map(25,20,3,False,exact=True)
     assert old is not None and kept is not None
+    assert old[60,20] > 2*old[20,60]               # (forty tiles off either way, but one of them is over the water)
     g.turn += b.MAP_TTL+1
     assert b.vehicle_map(25,20,3,False,exact=True) is kept
     b.update(force=True)

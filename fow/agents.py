@@ -63,6 +63,13 @@ def career_for(game, p) -> str:
         cands = [k for k in cands if k != "greif"] or cands
     elif p.nation == "germany" and "greif" in cands and rng.random() < 0.7:
         return "greif"
+    if p.female:
+        # a woman is one of the careers that took women, as often as they did (the couriers, most of all)
+        from .data.women import AGENTS
+        base = AGENTS.get(p.nation, 0.05)
+        w = [0.0 if CAREERS[k].get("uniform") else CAREERS[k].get("female", base) for k in cands]
+        if sum(w) > 0:                                # (the teams dropped in uniform were men)
+            return rng.choices(cands, w)[0]
     return rng.choice(cands)
 
 

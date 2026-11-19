@@ -63,7 +63,7 @@ class OperationsState:
                   + (f"   ({len(ops.arriving)} group{'s' if len(ops.arriving) != 1 else ''} on the road)"
                      if ops.arriving else ""), fg=(200, 190, 150))
         y = 5
-        con.print(2, y, f"{ech.title():34} {'Sectors':26} {'Men':>7} {'Tanks':>5} {'Guns':>5}  Supply  Orders",
+        con.print(2, y, f"{ech.title():34} {'Ground held':26} {'Men':>7} {'Tanks':>5} {'Guns':>5}  Supply  Orders",
                   fg=UI_DIM)
         y += 1
         divs = self._divs()
@@ -126,8 +126,8 @@ class OperationsState:
         yy = SCREEN_H - 11
         if self.picking:
             kind, cands = self.picking
-            con.print(2, yy, {"attack": "Attack which sector?", "move": "Move to which sector?",
-                              "commit": "Send the reserve to which sector?",
+            con.print(2, yy, {"attack": "Attack where?", "move": "Move to where?",
+                              "commit": "Send the reserve where?",
                               "visit": "Go forward to where?"}[kind] + "  (↑↓, / find, Enter, Esc)",
                       fg=(250, 200, 140))
             top = max(0, min(self.pick_sel - 2, len(cands) - 6))      # (the list scrolls with the choice)

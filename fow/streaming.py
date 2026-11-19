@@ -102,29 +102,6 @@ def remember_objective(sq, m):
     sq.__dict__.pop('_world_objective', None)
 
 
-def _open_water(m):
-    """A sea sector is sea: open water to the horizon (it had been made as the fields of the default country,
-    so a landing's boats came in over wheat).  Nothing is on it but what sails there."""
-    from . import tiles as T
-    m.t[:, :] = T.ID["deep"]
-    m.hp[:, :] = 0
-    m.fire[:, :] = 0
-    m.items.clear()
-    m.mines.clear()
-    m.objectives = []
-    m.labels = []
-    m.lights = []
-    m.buildings = []
-    m.gen_positions = []
-    for name in ("parked", "works", "signs"):
-        if isinstance(getattr(m, name, None), list):
-            setattr(m, name, [])
-    if getattr(m, "elev", None) is not None:
-        m.elev[:, :] = 0
-    m.__dict__.pop("storey_plan", None)
-    m.refresh()
-
-
 class Landscape:
     WORLD_STATE = ('shells','explosives','pending_explosions','smoke_sources','medevac',
                    'field_order','base_order','mission','intel_pending','_counter_battery','agent')
@@ -132,6 +109,7 @@ class Landscape:
         state = dict(self.__dict__)
         state.pop('_terrain_window', None)  # transient padded storage is never duplicated in saves
         state.pop('_dormant_pos', None)
+        state.pop('_way', None)
         return state
 
     def __init__(self, game):
@@ -320,6 +298,24 @@ class Landscape:
         if game.map.in_bounds(x,y):
             return int(x),int(y)
         px,py = game.player.pos
+        # a long way off: by the roads (terrain.World.way), as far along them as this ground goes
+        ox, oy = self.origin
+        goal = (x + ox, y + oy)
+        hit = self.__dict__.get('_way')
+        if hit is None or hit[0] != goal:
+            hit = self._way = (goal, game.world().way((px + ox, py + oy), goal))
+        way = hit[1]
+        if len(way) > 2:
+            near = min(range(len(way)), key=lambda i: (way[i][0]-ox-px)**2 + (way[i][1]-oy-py)**2)
+            m = game.map
+            for wx, wy in reversed(way[near+1:]):
+                lx, ly = int(wx - ox), int(wy - oy)
+                if 16 <= lx < m.w-16 and 16 <= ly < m.h-16 and max(abs(lx-px), abs(ly-py)) > 8:
+                    spot = [(abs(tx-lx)+abs(ty-ly),tx,ty)
+                            for tx in range(lx-6, lx+7) for ty in range(ly-6, ly+7)
+                            if m.walk[tx,ty] and m.water[tx,ty]<2]
+                    if spot:
+                        return min(spot)[1:]
         dx,dy = x-px,y-py
         fractions = [1.]
         for start,delta,size in ((px,dx,game.map.w),(py,dy,game.map.h)):
@@ -356,8 +352,6 @@ class Landscape:
         game.strategic.touch(*key, r=1)
         spec, att, edge = game.sector_spec(sec)
         m = game._load_map(sec) if sec.saved is not None else generate(spec)
-        if sec.biome == "sea" and sec.saved is None:
-            _open_water(m)
         m._stream_exact = True
         self.maps[key] = m
         if not sec.playable:

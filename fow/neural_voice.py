@@ -19,7 +19,7 @@ import wave
 
 import numpy as np
 
-DIR = os.path.join(os.path.expanduser("~"), ".fogofwar", "piper")
+DIR = os.path.join(os.environ.get("FOW_HOME") or os.path.join(os.path.expanduser("~"), ".fogofwar"), "piper")
 BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0"
 
 # per locale: the men's model (the first found or downloaded is used) and a women's model

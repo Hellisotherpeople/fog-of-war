@@ -160,11 +160,11 @@ _nation(
     first=["Ivan", "Nikolai", "Aleksandr", "Sergei", "Vasily", "Mikhail", "Pyotr", "Dmitri",
            "Yakov", "Grigori", "Alexei", "Boris", "Fyodor", "Pavel", "Andrei", "Viktor", "Semyon",
            "Stepan", "Timur", "Rustam", "Taras", "Oleksandr", "Mykola", "Arkady", "Leonid",
-           "Lyudmila", "Roza", "Nina", "Maria"],
+           "Anatoly", "Yevgeny", "Konstantin", "Maksim"],      # (the women's names are data/women.py's)
     last=["Ivanov", "Smirnov", "Kuznetsov", "Popov", "Sokolov", "Lebedev", "Kozlov", "Novikov",
           "Morozov", "Petrov", "Volkov", "Solovyov", "Vasiliev", "Zaytsev", "Pavlov", "Chuikov",
           "Shevchenko", "Kovalenko", "Bondarenko", "Tkachenko", "Nurmagambetov", "Aliyev",
-          "Gelashvili", "Abramov", "Yegorov", "Kantaria", "Pavlichenko", "Shanina", "Orlov"],
+          "Gelashvili", "Abramov", "Yegorov", "Kantaria", "Pavlichenko", "Shanin", "Orlov"],
     doctrine=dict(morale=55, training=4, surrender=0.7, banzai=False, aggression=0.75,
                   cover=0.5, arty=0.85, smg_ratio=0.3),
     shouts=dict(attack=["Urraaa!", "Za Rodinu!", "Vperyod!", "Ni shagu nazad!"],
@@ -385,17 +385,12 @@ def equip_sources(nation: str, year: float) -> list[str]:
     return srcs or [NATIONS[nation]["equip"][0][0]]
 
 
-def random_name(rng: random.Random, nation: str, male: bool = False) -> str:
-    from ..entities import FEMALE_NAMES
+def random_name(rng: random.Random, nation: str, male: bool = True) -> str:
+    """A man's name.  (Who is a woman is decided where she is made, never by what comes out of this list:
+    women.py, which names her from data/women.py.)"""
     n = NATIONS[nation]
     first = rng.choice(n["first"])
-    for _ in range(8):
-        if not (male and first in FEMALE_NAMES):
-            break
-        first = rng.choice(n["first"])
     last = rng.choice(n["last"])
-    if first in FEMALE_NAMES and nation == "ussr":
-        last = feminine_surname(last)
     return f"{first} {last}"
 
 

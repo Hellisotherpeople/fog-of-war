@@ -966,7 +966,7 @@ def board_plane(game, plane):
         if name == "hatch" or name == mine:
             continue
         role = AIRCREW_ROLE.get(name, "air_gunner")
-        a = make_soldier(game, plane.nation, role)
+        a = make_soldier(game, plane.nation, role, post=p.__dict__.get("unit_type"))   # (a women's regiment's crew)
         a.service = "air"
         a.ai["station"] = name
         a.squad = sq

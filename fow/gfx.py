@@ -256,13 +256,19 @@ class Graphics:
         r = self.renderer
         ox, oy = self.origin
         cw, ch = self.cell
-        if len(self._pics) > 900:
-            self._pics.clear()
+        pics = self._pics
+        if len(pics) > 900:
+            # the ones not drawn for longest go (every man has his own face now: looking along a company must
+            # not throw away the kit pictures with them)
+            for old in list(pics)[:300]:
+                del pics[old]
         for x, y, w, h, key in lst:
             pw, ph = int(w * cw), int(h * ch)
             k = (key, pw, ph)
-            tex = self._pics.get(k)
-            if tex is None:
+            tex = pics.pop(k, None)
+            if tex is not None:
+                pics[k] = tex                     # (drawn just now: to the back of the queue)
+            else:
                 try:
                     a = icons.paint(key, pw, ph)
                 except Exception:

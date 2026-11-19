@@ -231,7 +231,7 @@ def act(game, helper, enemies):
     if visible:
         job.update(last_pos=target.pos, last_seen=game.turn, triage=care_need(target)[0])
     elif game.turn - job["last_seen"] > 20 or distance_to(helper, job["last_pos"]) <= 1.5:
-        _cancel(game, helper, "loses sight of you and returns to his squad")
+        _cancel(game, helper, f"loses sight of you and returns to {helper.his} squad")
         return None
     if job["kind"] == "aid":
         # A suddenly critical casualty overrides a routine dressing, regardless of combat reputation.

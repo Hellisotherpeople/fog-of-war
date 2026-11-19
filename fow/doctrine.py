@@ -63,7 +63,7 @@ DRILLS = {
         label="Stosstrupp: storm party", verb="Stosstrupp", nation=("germany",), grade=1, lead=6.5,
         kind="assault", blurb="Two small parties, close in along dead ground, bypass the strongpoint.",
         mods=dict(storm=True, exposure=1.35, fire=0.85), phrase="o_stoss", target=True, radius=5,
-        ground=("cover", "night"), unit=("fallschirmjager", "brandenburg", "commando", "rangers")),
+        ground=("cover", "night"), unit=("fallschirmjager", "brandenburger", "commando", "rangers")),
     # ------------------------------------------------------------------ Soviet
     "maskirovka": dict(
         label="Maskirovka: dummy positions", verb="Maskirovka", nation=("ussr",), grade=2, lead=4.5,

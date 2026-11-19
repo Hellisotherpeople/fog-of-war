@@ -15,9 +15,9 @@ is built deck by deck.
 |---|---|
 | one tile | 2 metres |
 | one turn | 1 second (a normal soldier gets 100 *moves* a turn; walking a tile costs about 100) |
-| a generation cell | 270 × 180 tiles by default (`standard` 180 × 120, `huge` 360 × 240); terrain and strategic accounting only |
+| a piece of ground | 270 × 180 tiles by default (`standard` 180 × 120, `huge` 360 × 240): how the ground is kept, and the war's bookkeeping. It shows nowhere: the country is read off world coordinates (`terrain.py`) and is the same however it is cut |
 | the tactical scene | a moving buffer around a radial simulation; 240-tile radius by default, configurable up to 640 |
-| the strategic map | a grid of sectors that never ends: the front runs on, the rear goes back, countries change |
+| the war map | one sheet of the country that never ends, the line across it read off who holds what (`front.py`, `sitmap.py`) |
 | the strategic tick | every 600 turns (10 minutes): attacks resolve, reserves move, the front shifts |
 | the sky and the sea | a separate world in 100 m units (`fow/skysea.py`), stepped once a second |
 | a ship | built 1:1 from her real length and beam, every deck (`fow/shipyard.py`) |
@@ -36,7 +36,9 @@ bigger battlefields; `oob.py` builds the formations over them).
                 operations.py oob.py  divisions, corps and armies over those sectors, with commanders
                 hierarchy.py        your chain of command up to the head of state, by date
    │
- a sector       mapgen.py           procedural battlefield: terrain by biome, towns, forts, depots
+ the ground     terrain.py          the country as a function of where it is: countries, roads, streets, villages
+                mapgen.py           one piece of it made on a sheet: the world's layers, then what stands there
+                front.py            the line between the sides, as a surface over the country
                 landmarks.py        windmills, stations, châteaux, forts, shrines...: the named places
                 gamemap.py tiles.py the map arrays (terrain, cover, sight, cost, items, mines, fire)
                 going.py            the going in words (the look) and as a tint (X)
@@ -165,7 +167,13 @@ What keeps a big battle quick:
 
 ## The war around you
 
-`streaming.Landscape` places neighboring generation cells into a shared tactical frame. Actor
+The ground is one country. `terrain.World` answers for any world coordinate (which country a spot lies
+in, where the roads between villages run, a town's streets, where a village stands), so `mapgen.Gen`
+makes any rectangle of it the same whichever piece is asked for first; a village is made once on its own
+sheet and laid across whatever pieces it falls on, and the lie of the land (`relief.make`) is read off
+the world with nothing levelled at an edge. `front.Front` turns who holds what into a surface (tiles
+behind one's own line) whose zero is the front: the works are dug along it, and the map draws it.
+`streaming.Landscape` places neighboring pieces into a shared tactical frame. Actor
 activation is radial, with additional space for engaged soldiers, medical work and in-flight
 shells. Normal footsteps and vehicle actions cross sector boundaries. Terrain damage, people,
 orders and equipment persist when the buffer shifts. The strategic layer does not run a second
@@ -332,6 +340,16 @@ vehicles from their real footprints, and soldier figures built from what each ma
 wearing and carrying (`figures.py`), so a Soviet sniper in a winter smock looks like one. Nothing
 is loaded from image files except the fonts.
 
+Every man also has his own looks (`looks.py`): a record of a few dozen small numbers, drawn from a seed
+of his id, name and nation the first time he is looked at (never from `game.rng`) and kept on him as
+`a.looks`. Where his people came from is read off the armies' own name lists and his unit (Soviet
+Central Asia and the Caucasus, Gurkhas, the Maori Battalion, France's African regiments); age, the army's haircut and whether it
+lets him keep a moustache are applied when he is painted, with the day's stubble, dirt, weariness, fear
+and wounds as flags. `looks.portrait(game, a, side)` is the picture key - the face packed one
+character a trait, plus headgear and flags - and `faces.py` paints it (about 8 ms at 90x112, on demand:
+nothing is pre-painted). `looks.figure(a)` is the little that shows on the map - one of eight skin
+tones, five builds and, bareheaded, three hair colours - so a company still shares sprites.
+
 The battlefield moves between turns (`anim.py`). Its clock is wall time, not turns: while nothing is
 pressed the main loop asks `PlayState.frame_interval` how long it may sleep and redraws about fifteen
 times a second (four with Options > Animation off, or the window unfocused); a frame is never a turn.
@@ -462,7 +480,10 @@ the English sounds his language lacks swapped for its nearest ones (`neural_voic
 | `audio.py`, `voice.py`, `neural_voice.py` | synthesised positional sound, spoken lines (system speech, or Piper neural voices) |
 | `mixer.py`, `soundpack.py`, `music.py` | the one-stream mixer and limiter, recorded sound packs, period music |
 | `translate.py`, `data/translations.py` | your own side's lines in English (Options) |
-| `mapgen.py`, `gamemap.py`, `tiles.py` | battlefield generation, map arrays, tile definitions |
+| `terrain.py`, `front.py` | the country as a function of world coordinates (noise, countries, hubs and roads, streets, village plans, long routes by road); the front as a surface over it |
+| `mapgen.py`, `gamemap.py`, `tiles.py` | one piece of the ground made from the world's layers, map arrays, tile definitions |
+| `sitmap.py` | the situation map: the country and the war as the player's map has been told it, sampled and painted (wash, line, counters, arrows) |
+| `maneuver.py`, `planview.py` | what an order will do, settled before it is given (the way, the hand a flank goes round by, who goes and who stays), and that plan drawn on the ground |
 | `spawn.py`, `entities.py` | creating soldiers, squads, vehicles; the classes |
 | `ai.py`, `brain.py`, `commander.py` | squad/soldier/vehicle AI, Dijkstra maps, side commanders |
 | `plan.py` | the company plan per sector: main effort, supporting attack, fire support, reserve, bounds and a limit of advance; outposts, main line, counterattack; objective kinds and values; holding the ground decides the sector |
@@ -493,7 +514,10 @@ the English sounds his language lacks swapped for its nearest ones (`neural_voic
 | `icons.py` | pictures in the interface: painters (kit, body, stance, rounds, a face with its wounds, the ground, sky, map sheet, sight picture...), keys, and the per-frame picture list that `gfx.present` paints, caches and draws under, over and above the consoles |
 | `rear.py` | the living rear: convoys, columns and posts on the supply roads; destroying them cuts the road on the war map (`Strategic.interdict`, supply parents and traffic in `compute_supply`) |
 | `orders.py` | the orders book (all the orders you hold, who gave them, rewards and punishments, carried out) |
+| `looks.py`, `faces.py` | what a man looks like (his face, hair, build; what age, his army's barber and the day do to it) as a seeded record kept on him, the picture key made from it, and the portrait painter; the map figure's skin, build and hair buckets |
 | `people.py` | every soldier's life (home, trade, family, temper, vices), his opinion of you, his buddy, and what things are worth to him (`worth`, `deal`: the same rules for his trades with you and with his mates) |
+| `women.py`, `data/women.py` | who is a woman: rolled once when a person is made (`enlist`, the person's own dice), against where women served by army, job, post or unit, and year (the table: `LINE`, `POSTS`, `REGIMENTS`, the names); never read off a name. The creator's choice (`asked`), civilians (`civilian`), a woman's own words in Russian and Polish (`spoken`), the voice on the radio (`on_the_net`), and `about(a, text)` for English written of a man |
+| `physique.py` | every person's body, `a.physique` (a plain dict: `height` cm, `mass` kg, `strength`, `upper`, `lower`, `carry` kg), drawn once from the person's own dice by sex and army; what follows from it: the load that slows (`Actor.encumbrance`) and stops a sprint (`pace.allowed`), a blow (`melee`), dragging a casualty (`actions.move`), recoil between shots (`combat.recoil_per_round`). Nothing follows from the sex itself |
 | `talk.py` | talking to anyone (E): comrades, the wounded, prisoners; favours, intelligence, trading, gifts |
 | `comrades.py` | what men do for each other unprompted, for every soldier and you among them: warnings, covering fire, a magazine thrown, a hit man dragged in and stayed with, smoke, the gun taken over; a quiet hour's ration, canteen, dressing, spade, watch, tip, story and rumour. `willing` decides it (esteem, nerve, state, habit, what he has seen the man do: `witnessed`, from `heroism.py`); `allow` rations what reaches the player; `ask`/`answer` are offers and requests (Space, E); `lend_hand`/`did_for` are for the autopilot and `duty.good_deed` |
 | `staffwork.py` | rank on top of `comrades.py`: the second's state of the section and what he sees to unasked, an officer's runner, orderly, radio operator and senior NCO (`appoint`, from the men he has), the tray and the single visit (`post`, `call`), requests and decisions with consequences, `returns` (the command counted from the men themselves) |

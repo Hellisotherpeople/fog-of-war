@@ -150,6 +150,13 @@ def _enemy_dir(game, side, key, stance, src):
         return (float(dx), float(dy)) if game.attacker != side else (-float(dx), -float(dy))
     st = game.strategic
     enemy = other_side(side)
+    if st is not None and hasattr(game, "front"):
+        # the way the line lies about here (front.py), not the nearest side of a square
+        ls = _landscape(game)
+        w, h = (ls.w, ls.h) if ls is not None else (game.map.w, game.map.h)
+        who, _depth_here, (ux, uy) = game.front().at(key[0] * w + w // 2, key[1] * h + h // 2)
+        if (ux or uy) and st.at(*key) is not None and st.at(*key).control is not None:
+            return (ux, uy) if who == side else (-ux, -uy)
     v = [0.0, 0.0]
     for dx, dy in DIRS.values():
         n = st.at(key[0] + dx, key[1] + dy) if st is not None else None

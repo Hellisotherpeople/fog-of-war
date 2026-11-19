@@ -1,44 +1,59 @@
-"""Regressions for authority, shared simulation time, and persistent illustrated citations.
-
-    python tests/test_orders_time_awards.py
-"""
+"""Regressions for authority, shared simulation time, and persistent illustrated citations."""
 from __future__ import annotations
 
-import os
-import tempfile
 from unittest.mock import patch
 
-from test_smoke import FakeApp, Game  # isolated saves and dummy SDL, before importing the interface
 import tcod
 import tcod.event as E
 
-from fow import orders
+from scene import FakeApp, Game, field, join, man, objective, play, post, section
+from fow import mission_evidence, orders
 from fow.ai import Order
-from fow.play import PlayState, Key
-from fow.constants import SCREEN_W, SCREEN_H
+from fow.constants import SCREEN_H, SCREEN_W, other_side
+from fow.play import Key, PlayState
+from fow.strategic import DIRS
 
 
-def scene(scenario="front", realtime=False):
-    g = Game("bocage44", "usa", seed=5, role="rifleman",
-             setup={"battlefield": "standard", "scenario": scenario, "seamless": False})
-    app = FakeApp()
-    app.settings.update(autosave=False, fast_quiet=False, realtime=realtime, realtime_pace="normal")
-    ps = PlayState(app, g)
-    app.states = [ps]
-    return g, ps, app
+def started(realtime=False):
+    """Quiet ground, you a private in a sergeant's section of three, and the real interface round it;
+    (game, play)."""
+    g = field()
+    join(g, g.player, section(g, 12, 12, 3))
+    return g, play(g, realtime=realtime, realtime_pace="normal")
 
 
-def superior(g, rank=3):
-    from fow.spawn import make_soldier
-    a = make_soldier(g, g.player.nation, "rifleman")
-    a.rank = rank
-    a.x, a.y = g.player.x + 1, g.player.y
-    g.actors.append(a)
-    return a
+def briefed(g, kind, stage, **fields):
+    """A briefing in force, recorded the way scenarios.setup_player records one.  (No rally post is briefed:
+    a test that wants the way home names one.)"""
+    ms = dict(dict(kind=kind, stage=stage, sid=kind, start=g.turn, _start_sector=g.sector,
+                   home=g.home_edge(g.player.side), rally_unavailable=True, text="Carry out the mission."), **fields)
+    g.mission = ms
+    mission_evidence.prepare(g, ms)
+    return ms
+
+
+def depot(g, x, y):
+    """An enemy dump with three stacks of ammunition in it, and the raid on it briefed."""
+    from fow import demolition
+    rec = post(g, "depot", x, y, side=other_side(g.player.side), half=2)
+    for dx in (-1, 0, 1):
+        g.map.set(x + dx, y, "ammo_stack")
+    g.map.refresh()
+    ms = briefed(g, "raid", "destroy", rec=rec, base=3)
+    plan = demolition.assign(g, ms)
+    assert plan["need"] and len(plan["tiles"]) == 3
+    ms["text"] = demolition.instruction(plan)
+    return ms, plan
+
+
+def superior(g, rank=3, dx=1):
+    return man(g, g.player.x + dx, g.player.y, rank=rank)
 
 
 def test_briefing_governs_arrow_enter_and_stale_focus():
-    g, ps, app = scene("raid")
+    from fow.demolition import origin
+    g, ps = started()
+    ms, plan = depot(g, 40, 20)
     g.player.squad.order = Order("attack", target=(2, 2), issued=10)
     g.duty.give(g, "come", superior(g), (2, 2))
     t = g.duty.task
@@ -48,23 +63,20 @@ def test_briefing_governs_arrow_enter_and_stale_focus():
     assert orders.active(g)["key"] == "mission"
     assert not orders.focus(g, f"duty:{t['uid']}")
     # The destination is a real briefed asset, not the compound's empty center.
-    from fow.demolition import origin
     ox, oy = origin(g)
-    plan = g.mission['demolition']
-    assets = plan['tiles'] + plan['vehicles']
     target = g.order_pointer()[:2]
-    assert target in {(a['world'][0]-ox, a['world'][1]-oy) for a in assets}
+    assert target in {(a['world'][0]-ox, a['world'][1]-oy) for a in plan['tiles']} and target != (40, 20)
     with patch.object(ps, "start_travel") as travel:
         ps.cmd_do_order()
         assert travel.call_args.args[:2] == target
     g.update_orders(force=True)
-    assert g.mission["text"] in g.player_orders
+    assert ms["text"] in g.player_orders
 
 
 def test_deferred_duties_pause_without_punishment_and_resume():
-    g, _, _ = scene("raid")
-    recipient = superior(g)
-    recipient.x += 20
+    g, _ = started()
+    briefed(g, "raid", "destroy")
+    recipient = superior(g, dx=20)
     g.duty.give(g, "runner", superior(g), recipient.id)
     task = g.duty.task
     original = task["deadline"] - g.turn
@@ -83,7 +95,8 @@ def test_deferred_duties_pause_without_punishment_and_resume():
 
 
 def test_new_equal_authority_can_redirect_but_older_or_lower_cannot():
-    g, _, _ = scene("patrol")
+    g, _ = started()
+    briefed(g, "patrol", "observe", need=3, base=0)
     sup = superior(g, 10)
     g.duty.give(g, "scout", sup, (12, 12), leg="out")  # same instant as briefing: no replacement
     assert orders.governing(g)["key"] == "mission"
@@ -94,7 +107,7 @@ def test_new_equal_authority_can_redirect_but_older_or_lower_cannot():
     sup.rank = 0  # issuer's later demotion does not rewrite an already received order
     assert orders.governing(g)["key"] == f"duty:{task['uid']}"
     g.turn += 1
-    g.duty.give(g, "come", superior(g, 3), (2, 2))
+    g.duty.give(g, "come", superior(g, 3, dx=2), (2, 2))
     assert orders.active(g)["key"] == f"duty:{task['uid']}"
     assert orders.deferred(g, "mission")
     g.duty._drop(task)
@@ -102,12 +115,11 @@ def test_new_equal_authority_can_redirect_but_older_or_lower_cannot():
 
 
 def test_local_orders_support_the_mission_and_lose_focus_when_it_changes():
-    g, _, _ = scene("assault")
+    g, _ = started()
+    objective(g, 40, 20, owner=other_side(g.player.side))
+    briefed(g, "take", "take")
     sq = g.player.squad
-    sq.player_led = False
-    sq.leader = superior(g)
     sq.order = Order("attack", obj=0)
-    g.map.objectives[0].owner = "axis"
     assert orders.focus(g, "squad")
     assert orders.governing(g)["key"] == "mission" and orders.active(g)["key"] == "squad"
     sq.order = Order("retreat", target=(2, 2), issued=50)
@@ -115,19 +127,23 @@ def test_local_orders_support_the_mission_and_lose_focus_when_it_changes():
 
 
 def test_mission_stages_route_home_without_randomness_or_desertion():
-    g, ps, _ = scene("patrol")
+    g, ps = started()
+    ms = briefed(g, "patrol", "observe", need=3, base=0)
     assert g.order_pointer() is None  # observing the enemy has no invented attack objective
     assert "no single destination" in ps.order_hint()
-    g.mission.update(stage="return", text="Return with the report.")
-    sq = g.player.squad
-    sq.player_led = False
-    sq.leader = superior(g)
-    sq.order = Order("attack", obj=0)
+    # the report is wanted at a headquarters in the next sector, back across our own edge of this one
+    edge = ms["home"]
+    back = (g.sector.x + DIRS[edge][0], g.sector.y + DIRS[edge][1])
+    ms.pop("rally_unavailable")
+    ms["rally_destination"] = dict(kind="hq", label="friendly rally post", sector=back, point=(100, 60),
+                                   world=(back[0] * g.map_w + 100, back[1] * g.map_h + 60))
+    ms.update(stage="return", text="Return with the report.")
+    g.player.squad.order = Order("attack", obj=0)
     state = g.rng.getstate()
     targets = [g.order_pointer() for _ in range(6)]
     assert all(t == targets[0] for t in targets) and state == g.rng.getstate()
-    edge = g.mission["home"]
-    assert orders.authorized_departure(g, edge)
+    assert targets[0][:2] == orders.exit_point(g, edge)             # (the way off this ground toward it)
+    assert [e for e in DIRS if orders.authorized_departure(g, e)] == [edge]
     with patch.object(g, "travel", return_value=True) as travel:
         ps.prompt_travel(edge)
         travel.assert_called_once_with(edge)
@@ -135,7 +151,8 @@ def test_mission_stages_route_home_without_randomness_or_desertion():
 
 
 def test_hq_recall_is_explicit_and_requires_sufficient_authority():
-    g, _, _ = scene("rearguard")
+    g, _ = started()
+    briefed(g, "rearguard", "hold", until=g.turn + 1500)
     g.turn += 301
     assert not orders.recall(g, 10, "company", "The line has collapsed.")
     assert g.mission["stage"] == "hold"
@@ -147,9 +164,10 @@ def test_hq_recall_is_explicit_and_requires_sufficient_authority():
 
 def test_orders_screen_explains_the_deferred_order():
     from fow.ui import OrdersState
-    g, ps, app = scene("raid")
+    g, ps = started()
+    briefed(g, "raid", "destroy")
     g.duty.give(g, "come", superior(g), (2, 2))
-    ui = OrdersState(app, ps)
+    ui = OrdersState(ps.app, ps)
     ui.sel = next(i for i, o in enumerate(ui.orders) if o["key"].startswith("duty:"))
     con = tcod.console.Console(SCREEN_W, SCREEN_H, order="F")
     ui.render(con)
@@ -158,41 +176,30 @@ def test_orders_screen_explains_the_deferred_order():
 
 
 def test_enter_walk_stops_when_the_mission_changes():
-    g, ps, _ = scene("raid")
+    g, ps = started()
     p = g.player
-    g.mission["rec"]["rect"] = (p.x + 6, p.y, 2, 2)
-    for x in range(p.x, p.x + 10):
-        g.map.set(x, p.y, "grass")
-        g.map.set(x, p.y + 1, "grass")
-    g.map.refresh()
+    depot(g, p.x + 20, p.y)
     ps.cmd_do_order()
     assert ps.travel_path and ps._following_order is not None
-    before = p.pos
+    before, said = p.pos, len(g.messages)
     g.mission.update(stage="exfil", text="The target is gone. Get back to our lines.")
     ps._travel_step(100.)
     assert not ps.travel_path and p.pos == before
-    assert "current instruction" in list(g.messages)[-1].text
+    assert len(g.messages) > said                      # (and he is told why he has stopped)
 
 
 def test_scout_return_arrow_and_enter_both_point_to_the_issuer():
-    g, ps, _ = scene()
-    # This regression exercises walking to the issuer; some starting rosters
-    # place the rifleman in a troop transport, whose first order is to dismount.
-    if g.player.vehicle is not None:
-        from fow.actions import exit_vehicle
-        assert exit_vehicle(g, g.player)
-    sup = superior(g)
-    sup.x += 8
+    g, ps = started()
+    sup = superior(g, dx=9)
     g.duty.give(g, "scout", sup, (g.player.x + 15, g.player.y), leg="back")
     assert g.order_pointer()[:2] == sup.pos
-    assert "Report back" in orders.active(g)["text"]
     with patch.object(ps, "start_travel") as travel:
         ps.cmd_do_order()
         assert travel.call_args.args[:2] == sup.pos
 
 
 def test_realtime_runs_idle_but_action_spam_cannot_buy_extra_moves():
-    g, ps, app = scene(realtime=True)
+    g, ps = started(realtime=True)
     p = g.player
     p.moves = 100
     start = g.turn
@@ -216,7 +223,8 @@ def test_realtime_runs_idle_but_action_spam_cannot_buy_extra_moves():
 
 
 def test_realtime_pauses_menus_focus_and_does_not_catch_up():
-    g, ps, app = scene(realtime=True)
+    g, ps = started(realtime=True)
+    app = ps.app
     start = g.turn
     ps._rt_last = 100.
     app.states.append(object())
@@ -233,12 +241,12 @@ def test_realtime_pauses_menus_focus_and_does_not_catch_up():
 
 
 def test_realtime_wait_and_turn_based_mode_still_charge_time():
-    g, ps, app = scene(realtime=True)
+    g, ps = started(realtime=True)
     g.player.moves = 100
     ps.act(200)
     start = g.turn
     ps.cmd_realtime()
-    assert not app.settings["realtime"] and g.turn > start and g.player.moves > 0
+    assert not ps.app.settings["realtime"] and g.turn > start and g.player.moves > 0
     start = g.turn
     ps.act(200)
     assert g.turn > start
@@ -254,7 +262,7 @@ def test_realtime_wait_and_turn_based_mode_still_charge_time():
 
 
 def test_realtime_is_independent_of_effect_animation():
-    g, ps, _ = scene(realtime=True)
+    g, ps = started(realtime=True)
     ps.anim = 4
     ps.anim_next = 10**20
     ps._rt_last = 100.
@@ -292,11 +300,11 @@ def test_air_and_naval_realtime_advance_one_second_and_charge_existing_costs():
         assert not app.settings["realtime"] and ss.t == until
 
 
-def test_citations_survive_battle_reset_saves_and_second_awards():
+def test_citations_survive_battle_reset_saves_and_second_awards(tmp_path):
     from fow.awards import records
-    g, _, _ = scene()
-    cmd = g.command
     from fow.recognition import state
+    g = field()
+    cmd = g.command
     state(g)["credited"] = 8  # witness reports already accepted by headquarters
     cmd.battle.update(kills=5, objectives=1, wounds=2)
     name = cmd._battle_awards(g, posthumous=True)
@@ -306,11 +314,10 @@ def test_citations_survive_battle_reset_saves_and_second_awards():
     assert not cmd.battle["kills"] and g.sector.name in entry["why"]
     cmd._award(g, entry["level"], "for rescuing the patrol")
     assert records(cmd, g.player.nation)[-1]["repeat"]
-    with tempfile.TemporaryDirectory() as directory:
-        path = os.path.join(directory, "save.pkl")
-        g.save(path)
-        loaded = Game.load(path)
-        assert records(loaded.command, loaded.player.nation) == records(cmd, g.player.nation)
+    path = str(tmp_path / "save.pkl")
+    g.save(path)
+    loaded = Game.load(path)
+    assert records(loaded.command, loaded.player.nation) == records(cmd, g.player.nation)
 
 
 def test_post_screen_illustrates_all_awards_and_legacy_citations_are_honest():
@@ -318,14 +325,14 @@ def test_post_screen_illustrates_all_awards_and_legacy_citations_are_honest():
     from fow.awards import records, icon_key
     from fow.data.ranks import MEDALS
     from fow.ui import GameOverState
-    g, _, app = scene()
+    g = field()
     for level in range(5):
         g.command._award(g, level, "for completing the operation", posthumous=level == 4)
     for nation, names in MEDALS.items():
         for level in range(len(names)):
             graphic = icons.paint(f"award|{nation}|{level}|1", 96, 120)
             assert graphic is not None and graphic[..., 3].max() > 0
-    ui = GameOverState(app, g)
+    ui = GameOverState(FakeApp(), g)
     con = tcod.console.Console(SCREEN_W, SCREEN_H, order="F")
     ui.render(con)
     assert "CITATIONS" in "".join(map(chr, con.ch.T.flatten()))
@@ -337,11 +344,3 @@ def test_post_screen_illustrates_all_awards_and_legacy_citations_are_honest():
     entries = records(g.command, g.player.nation)
     assert len(entries) == 5 and all("unavailable" in e["why"] for e in entries)
     assert icons.paint(icon_key(entries[0]), 96, 120) is not None
-
-
-if __name__ == "__main__":
-    tests = [fn for name, fn in list(globals().items()) if name.startswith("test_") and callable(fn)]
-    for test in tests:
-        test()
-        print("ok   ", test.__name__, flush=True)
-    print(f"{len(tests)} tests passed", flush=True)

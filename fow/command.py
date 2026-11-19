@@ -1311,6 +1311,8 @@ class CommandState:
         elif k == "flank":
             sq.flank_target = o.target
             sq.state = "flank"
+            from . import maneuver
+            maneuver.bind(game, sq, o.target, sq.__dict__.get("rep", {}).pop("flank_side", None))
         elif k in ("hold", "dig"):
             sq.arrived = True
             sq.state = "hold"

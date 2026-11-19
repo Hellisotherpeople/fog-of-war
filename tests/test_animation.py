@@ -5,12 +5,14 @@
 from __future__ import annotations
 
 import pickle
+import time
 from functools import lru_cache
 
-from test_smoke import Game  # noqa: F401  isolated saves and headless SDL before importing renderers
-from test_squadcare import scene
 import numpy as np
 import pytest
+
+import scene
+from scene import play, put, section, vehicle
 
 from fow import anim
 from fow import tiles as T
@@ -37,10 +39,27 @@ def clock():
     anim.hold(held)
 
 
+@pytest.fixture
+def wall_clock(monkeypatch):
+    """The real clock, running a second for every look at it: what must not move with it is seen not to."""
+    class Racing:
+        t = time.monotonic()
+
+        def monotonic(self):
+            self.t += 1.0
+            return self.t
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+    monkeypatch.setattr(anim, "time", Racing())
+
+
 def field():
-    g, sq, lead, helper = scene()
-    g.effects, g.front_marks = [], []
-    g.weather = "clear"
+    """A sergeant and a private of another section on a bare field, you a little way east of them, and the
+    camera on the field's corner."""
+    g = scene.field(48, 48, at=(14, 12))
+    lead, helper = section(g, 6, 12, 2).members
+    g.front_marks = []
     cam = Camera()
     cam.configure(40, 36)
     cam.x0 = cam.y0 = 0
@@ -65,12 +84,14 @@ def sprite_of(layers, cam, a):
 
 def step_to(g, a, x, y, pace="walk"):
     """Move a man a tile the way the simulation leaves him: on the new tile, moved this turn, at that pace."""
-    g.soldier_at.pop(a.pos, None)
-    a.x, a.y = x, y
-    g.soldier_at[a.pos] = a
+    put(g, a, x, y)
     g.turn += 1
     a.moved_turn = g.turn
     a.ai["pace_now"] = pace
+
+
+def tank(g, x=24, y=24, vid="m4"):
+    return vehicle(g, x, y, vid)
 
 
 def snapshot(layers):
@@ -216,10 +237,8 @@ def test_a_step_is_drawn_between_the_two_tiles_and_ends_on_the_new_one():
 
 
 def test_a_vehicle_rolls_between_tiles_and_its_gun_runs_back():
-    from fow.entities import Vehicle
     g, lead, helper, cam = field()
-    v = Vehicle("m4", g.player.side, "usa", 24, 24, 0)
-    g.add_vehicle(v)
+    v = tank(g)
     still = draw(g, cam)
     assert not still.loose
     g.vehicle_at = {k: w for k, w in g.vehicle_at.items() if w is not v}
@@ -335,7 +354,7 @@ def test_drawing_touches_neither_the_dice_nor_anything_saved():
     assert pickle.dumps(g, protocol=4) == before
 
 
-def test_with_animation_off_the_picture_is_still():
+def test_with_animation_off_the_picture_is_still(wall_clock):
     g, lead, helper, cam = field()
     g.map.t[20:30, 4:8] = T.ID["shallow"]
     g.map.t[20:30, 20:24] = T.ID["tree"]
@@ -351,9 +370,7 @@ def test_with_animation_off_the_picture_is_still():
     lead.fired_turn = g.turn
     first = snapshot(draw(g, cam))
     assert not first[1].get(UNITS) and first[0][UNITS][0][helper.x, helper.y]     # on his tile, on the grid
-    import time
     for _ in range(6):
-        time.sleep(0.02)
         assert same(first, snapshot(draw(g, cam)))
     assert anim.now() == 0.0 and anim.interval(True) == 0.25
     # and the man is drawn exactly as he was before there was any animation: the plain pose for his kit
@@ -383,12 +400,8 @@ def test_reduced_motion_moves_men_but_nothing_loops():
 
 
 def test_the_play_state_asks_for_idle_frames_only_when_it_draws_sprites():
-    from test_smoke import FakeApp
-    from fow.play import PlayState
-    fa = FakeApp()
-    g = Game("bocage44", "usa", seed=3, setup={"battlefield": "standard", "seamless": False})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
+    ps = play(scene.field())
+    g = ps.game
     assert ps.frame_interval() == 0.25                                 # no window, no sprites: nothing to animate
     turn, dice = g.turn, g.rng.getstate()
     for _ in range(5):
@@ -453,12 +466,9 @@ def test_a_tracer_flies_as_a_streak_at_the_guns_own_rate_and_strikes_what_it_hit
     assert {"splinter", "spout", "ripple"} <= an.parts.kinds(an.t)
     # a machine gun: a burst of streaks, and a faster gun puts them closer together
     def burst(shot):
-        helper.weapon.t.__dict__  # (the type is shared: read, never written)
+        import types
         an2 = anim.Animator()
         an2.t = 0.0
-        class W:  # a stand-in weapon type with its own rate
-            pass
-        import types
         a = types.SimpleNamespace(weapon=types.SimpleNamespace(t=types.SimpleNamespace(burst=5, shot=shot)))
         fake = types.SimpleNamespace(soldier_at={(1, 1): a}, vehicle_at={}, map=m)
         an2._shot(fake, dict(t=1, kind="tracer", x0=1, y0=1, x1=20, y1=1, mg=True, rocket=False))
@@ -515,7 +525,7 @@ def test_a_hit_a_near_miss_and_a_leaders_signal_each_show_on_the_man():
     g, lead, helper, cam = field()
     a = helper
     draw(g, cam)
-    still = sprite_of(draw(g, cam, 0.05), cam, a)[0]
+    idle = {sprite_of(draw(g, cam, 0.25), cam, a)[0] for _ in range(60)}   # (standing easy: he shifts as he waits)
     seen = {}
     for part in ("torso", "l_leg", "head"):
         draw(g, cam, 2.0)
@@ -526,15 +536,15 @@ def test_a_hit_a_near_miss_and_a_leaders_signal_each_show_on_the_man():
         seen[part] = cp
         assert x != a.x                                                # knocked off his mark for a moment
         assert "blood" in anim.of(g).parts.kinds(anim.of(g).t)
-    assert len(set(seen.values())) == 3 and still not in seen.values()   # a leg, the head, the body: each its own
+    assert len(set(seen.values())) == 3 and not idle & set(seen.values())   # a leg, the head, the body: each its own
     a.body.wounds.clear()
     draw(g, cam, 3.0)
     a.suppression += 30                                                # a near miss
     duck = sprite_of(draw(g, cam, 0.03), cam, a)[0]
-    assert duck != still and duck not in seen.values()
+    assert duck not in idle and duck not in seen.values()
     a.suppression = 0
     draw(g, cam, 3.0)
-    assert sprite_of(draw(g, cam, 0.05), cam, a)[0] in (still, sprite_of(draw(g, cam, 1.0), cam, a)[0])
+    assert sprite_of(draw(g, cam, 0.05), cam, a)[0] in idle            # and he stands easy again
     # the leader's arm when the section's orders change: a different signal for each kind of order
     sq = lead.squad
     signals = {}
@@ -564,7 +574,8 @@ def test_a_man_on_the_move_keeps_stepping_while_you_think_and_chores_have_their_
     for chore in ("rest", "letter", "brew", "clean", "watch"):
         a.ai["chore"] = (chore, g.turn + 500)
         draw(g, cam, 1.0)
-        poses[chore] = frozenset(sprite_of(draw(g, cam, 0.3), cam, a)[0] for _ in range(12))
+        # (seven seconds of each: a sentry holds one pose for four and more)
+        poses[chore] = frozenset(sprite_of(draw(g, cam, 0.3), cam, a)[0] for _ in range(24))
     assert not (poses["rest"] & poses["letter"]) and not (poses["letter"] & poses["brew"]) and \
         not (poses["rest"] & poses["clean"])
     assert all(len(v) >= 2 for v in poses.values())
@@ -614,10 +625,8 @@ def test_a_death_is_played_out_by_its_cause_before_the_body_lies_there():
 
 
 def test_a_tank_brews_up_cooks_off_and_a_kill_seen_goes_up():
-    from fow.entities import Vehicle
     g, lead, helper, cam = field()
-    v = Vehicle("m4", g.player.side, "usa", 24, 24, 0)
-    g.add_vehicle(v)
+    v = tank(g)
     an = anim.of(g)
     draw(g, cam)
     draw(g, cam, 0.1)
@@ -626,9 +635,11 @@ def test_a_tank_brews_up_cooks_off_and_a_kill_seen_goes_up():
     draw(g, cam, 0.05)
     assert {"jet", "fireball", "spark"} <= an.parts.kinds(an.t)
     before = an.parts.count
-    for _ in range(80):
-        draw(g, cam, 0.1)
-    assert "cookoff" in an.parts.kinds() and "column" in an.parts.kinds() and an.parts.count > before
+    seen = set()
+    for _ in range(80):                                                # (forty beats: a round goes off about one in three)
+        draw(g, cam, 0.3)
+        seen |= an.parts.kinds(an.t)
+    assert {"cookoff", "column"} <= seen and an.parts.count > before
     v.dead = True
     n = an.parts.count
     draw(g, cam, 0.05)
@@ -766,9 +777,8 @@ def test_old_figures_make_room_so_a_long_war_does_not_grow_the_bank():
     assert b.figure(keys[0]) in cps                                    # and the evicted man can be painted again
 
 
-def test_the_second_pass_draws_without_touching_the_dice_or_the_save_and_off_is_still_off():
+def test_the_second_pass_draws_without_touching_the_dice_or_the_save_and_off_is_still_off(wall_clock):
     from fow.body import Wound
-    from fow.entities import Vehicle
     g, lead, helper, cam = field()
     g.map.t[20:30, 4:8] = T.ID["shallow"]
     g.map.t[10:14, 16] = T.ID["tree"]
@@ -777,8 +787,7 @@ def test_the_second_pass_draws_without_touching_the_dice_or_the_save_and_off_is_
     g.map.explored[:] = True
     g.weather = "rain"
     g.wind = (1, 1)
-    v = Vehicle("m4", g.player.side, "usa", 24, 24, 0)
-    g.add_vehicle(v)
+    v = tank(g)
     v.burning = 20
     helper.ai["chore"] = ("brew", g.turn + 99)
     anim.MODE = "off"
@@ -803,9 +812,7 @@ def test_the_second_pass_draws_without_touching_the_dice_or_the_save_and_off_is_
     anim.MODE = "off"
     anim.hold(None)
     first = snapshot(draw(g, cam))
-    import time
     for _ in range(4):
-        time.sleep(0.02)
         assert same(first, snapshot(draw(g, cam)))
     assert set(first[1]) <= {FX} and anim.of(g).parts.alive(1e9) == 0 and not anim.of(g).shots   # (only the rain, hung still)
     assert anim.arrival(("a message", 1)) == 0.0
@@ -819,13 +826,6 @@ def test_the_second_pass_draws_without_touching_the_dice_or_the_save_and_off_is_
 
 
 # ================================================================ the third pass: damage, landings, teams, the panel
-def tank(g, x=24, y=24, vid="m4"):
-    from fow.entities import Vehicle
-    v = Vehicle(vid, g.player.side, "usa", x, y, 0)
-    g.add_vehicle(v)
-    return v
-
-
 def hit(g, v, zone, outcome, src=(10, 24)):
     d = v.__dict__.setdefault("dmg", {})
     d.setdefault("events", []).append((g.turn, v.x, v.y, zone, outcome, "ap", "left", src))
@@ -903,7 +903,7 @@ def test_a_tank_slews_burns_by_stages_cooks_off_loses_its_turret_and_is_left_sco
     big = flames()
     assert big > small * 1.4 and np.count_nonzero(draw(g, cam, 0.05)[8].ch) >= 2      # alight from end to end
     # the cook-off, at its own turn and not before; once
-    assert "cookoff" not in an.parts.kinds(an.t) or True
+    assert "cookoff" not in an.parts.kinds()
     n0 = an.parts.count
     g.turn += 5
     draw(g, cam, 0.05)
@@ -963,9 +963,7 @@ def test_a_landing_craft_drops_its_ramp_a_swimming_tank_rides_low_and_the_fleet_
     m.refresh()
     m.visible[:] = True
     m.explored[:] = True
-    g.soldier_at.pop(g.player.pos, None)
-    g.player.x, g.player.y = 20, 40
-    g.soldier_at[g.player.pos] = g.player
+    put(g, g.player, 20, 40)
     lc = tank(g, 20, 28, "lcvp")
     lc.ai["lc"] = "run"
     dd = tank(g, 30, 10, "m4")
@@ -1069,9 +1067,7 @@ def test_weapons_teams_melee_and_work_that_leaves_no_trace():
     idle = {sprite_of(draw(g, cam, 0.3), cam, a)[0] for _ in range(6)}
     # the No. 2 beside a gun that is firing
     b.role, a.role = "lmg_gunner", "lmg_assistant"
-    g.soldier_at.pop(a.pos)
-    a.x, a.y = b.x + 1, b.y
-    g.soldier_at[a.pos] = a
+    put(g, a, b.x + 1, b.y)
     draw(g, cam, 3.0)
     g.turn += 1
     b.fired_turn = g.turn
@@ -1124,7 +1120,8 @@ def test_the_real_actions_tell_the_screen_and_nothing_else_changes():
     g.map.set(a.x + 1, a.y, "wire")
     g.map.refresh()
     g.map.visible[:] = True
-    a.add_item(Item("wirecutters"))
+    a.invent.slots["pack"] = Item("backpack")                          # (room for them, whatever else he was issued)
+    assert a.add_item(Item("wirecutters")) is not None
     draw(g, cam)
     draw(g, cam, 0.1)
     dice = g.rng.getstate()
@@ -1221,7 +1218,7 @@ def test_the_interface_moves_with_restraint_and_not_at_all_when_reduced():
     assert a is not None and not np.array_equal(a, b) and not np.array_equal(b, c)
 
 
-def test_the_third_pass_touches_neither_dice_nor_save_and_off_is_still_off():
+def test_the_third_pass_touches_neither_dice_nor_save_and_off_is_still_off(wall_clock):
     import types
     g, lead, helper, cam = field()
     g.map.t[:, 30:40] = T.ID["shallow"]
@@ -1268,8 +1265,6 @@ def test_the_third_pass_touches_neither_dice_nor_save_and_off_is_still_off():
     anim.MODE = "off"
     anim.hold(None)
     first = snapshot(draw(g, cam))
-    import time
     for _ in range(4):
-        time.sleep(0.02)
         assert same(first, snapshot(draw(g, cam)))
     assert not first[1] and not anim.of(g).bailers and not anim.of(g).chutes     # nothing off the grid at all

@@ -3,29 +3,14 @@ from unittest.mock import patch
 
 import pytest
 
-from test_command_realism import scene, soldier, move
-from test_smoke import Game
+from scene import Game, command_field, move, soldier, vehicle
 from fow import actions, combat, conduct, orders, recognition
-from fow.entities import Item, Vehicle
-
-
-def field():
-    g = scene()
-    g.map.visible[1:65, 1:55] = True
-    g.view_range_cache = 60
-    g.player.hit_turn = -9999
-    g.player.suppression = 0
-    g.player.visible = []
-    return g
+from fow.entities import Item
 
 
 def tank(g):
-    v = Vehicle('m4', g.player.side, g.player.nation, *g.player.pos)
-    g.player.vehicle = v
-    v.player_crewed, v.player_station, v.crew = True, 'driver', 5
-    g.vehicles.append(v)
-    g.place_vehicle(v)
-    return v
+    """You at the sticks of an M4 where you stood, your crew aboard."""
+    return vehicle(g, *g.player.pos, crewed_by_player=True)
 
 
 def shoot(g, victim, lethal=False, repeats=1):
@@ -43,7 +28,7 @@ def shoot(g, victim, lethal=False, repeats=1):
 
 
 def test_one_vehicle_explosion_cannot_make_driver_a_murderer():
-    g = field()
+    g = command_field()
     v = tank(g)
     friends = [soldier(g, 20 + i, 10, role='rifleman') for i in range(3)]
     rep, strikes = g.duty.rep, g.duty.strikes
@@ -57,7 +42,7 @@ def test_one_vehicle_explosion_cannot_make_driver_a_murderer():
 
 @pytest.mark.parametrize('ordered', [False, True])
 def test_aimed_enemy_shell_does_not_become_murder_when_enemy_dies_first(ordered):
-    g = field()
+    g = command_field()
     v = tank(g)
     enemy = soldier(g, 22, 10, nation='germany')
     friend = soldier(g, 22, 11)
@@ -76,7 +61,7 @@ def test_aimed_enemy_shell_does_not_become_murder_when_enemy_dies_first(ordered)
 
 
 def test_repeated_collateral_and_tracks_never_accrue_disciplinary_strikes():
-    g = field()
+    g = command_field()
     v = tank(g)
     for i in range(12):
         friend = soldier(g, 20, 10)
@@ -88,7 +73,7 @@ def test_repeated_collateral_and_tracks_never_accrue_disciplinary_strikes():
 
 
 def test_one_burst_counts_once_and_a_fresh_attack_after_warning_is_required():
-    g = field()
+    g = command_field()
     friend = soldier(g, 14, 10)
     soldier(g, 12, 14)
     shoot(g, friend, repeats=5)
@@ -100,7 +85,7 @@ def test_one_burst_counts_once_and_a_fresh_attack_after_warning_is_required():
 
 
 def test_a_stale_warning_is_not_an_ongoing_armed_attack():
-    g = field()
+    g = command_field()
     friend = soldier(g, 14, 10)
     soldier(g, 12, 14)
     shoot(g, friend)
@@ -110,7 +95,7 @@ def test_a_stale_warning_is_not_an_ongoing_armed_attack():
 
 
 def test_surrender_preserves_rank_and_valor_restores_a_still_held_command():
-    g = field()
+    g = command_field()
     friend = soldier(g, 14, 10)
     soldier(g, 12, 14)
     rank, squad = g.player.rank, g.command.billet_squad
@@ -125,7 +110,7 @@ def test_surrender_preserves_rank_and_valor_restores_a_still_held_command():
 
 @pytest.mark.parametrize('hidden', ['no witness', 'wall', 'dead witness', 'unseen target'])
 def test_an_unseen_killing_cannot_prove_intent(hidden):
-    g = field()
+    g = command_field()
     victim = soldier(g, 14, 10)
     if hidden != 'no witness':
         witness = soldier(g, 12, 14)
@@ -142,7 +127,7 @@ def test_an_unseen_killing_cannot_prove_intent(hidden):
 
 
 def test_arrest_does_not_turn_into_a_death_sentence_for_remaining_in_tank():
-    g = field()
+    g = command_field()
     victim = soldier(g, 14, 10)
     soldier(g, 12, 14)
     shoot(g, victim, lethal=True)
@@ -155,7 +140,7 @@ def test_arrest_does_not_turn_into_a_death_sentence_for_remaining_in_tank():
 
 
 def test_delayed_grenade_keeps_original_aim_and_surviving_witnesses(tmp_path):
-    g = field()
+    g = command_field()
     victim = soldier(g, 14, 10)
     soldier(g, 10, 16)
     grenade = Item('mk2')
@@ -175,7 +160,7 @@ def test_delayed_grenade_keeps_original_aim_and_surviving_witnesses(tmp_path):
 
 
 def test_mortar_splash_keeps_the_enemy_target_when_the_battle_moves_on(tmp_path):
-    g = field()
+    g = command_field()
     enemy = soldier(g, 42, 10, nation='germany')
     friend = soldier(g, 42, 11)
     soldier(g, 30, 15)
@@ -199,7 +184,7 @@ def test_mortar_splash_keeps_the_enemy_target_when_the_battle_moves_on(tmp_path)
 
 
 def test_uncontrolled_crew_fire_is_not_proof_against_the_driver():
-    g = field()
+    g = command_field()
     v = tank(g)
     friend = soldier(g, 18, 10)
     soldier(g, 15, 15)
@@ -211,21 +196,22 @@ def test_uncontrolled_crew_fire_is_not_proof_against_the_driver():
 
 
 def hostile(g):
+    """Shot at one of your own twice, warned between, with a man looking on: returns the victim and the witness."""
     friend = soldier(g, 14, 10)
-    soldier(g, 12, 14)
+    witness = soldier(g, 12, 14)
     shoot(g, friend)
     g.turn += 1
     shoot(g, friend)
     assert g.renegade
     g.turn += 1
+    return friend, witness
 
 
 def test_three_witnessed_enemy_kills_restore_cooperation_and_hq_order():
-    g = field()
-    hostile(g)
+    g = command_field()
+    _, friend = hostile(g)
     from fow.brain import Contact
     from fow.intelligence import local_contacts
-    friend = g.actors[2]
     friend.visible = [g.player]
     g.brains[g.player.side].contacts[g.player.id] = Contact(g.player.id, *g.player.pos, g.turn, 'inf', g.player)
     before = g.duty.ff_incidents
@@ -250,18 +236,16 @@ def test_three_witnessed_enemy_kills_restore_cooperation_and_hq_order():
 
 
 def test_one_witnessed_enemy_vehicle_knockout_restores_cooperation():
-    g = field()
+    g = command_field()
     hostile(g)
-    v = Vehicle('kingtiger', 'axis', 'germany', 20, 10)
-    g.vehicles.append(v)
-    g.place_vehicle(v)
+    v = vehicle(g, 20, 10, 'kingtiger', side='axis')
     combat.destroy_vehicle(g, v, g.player, 'AP hit')
     assert v.dead and not g.renegade
-    assert recognition.state(g)['claims'][-1]['weight'] == 1.2
+    assert recognition.state(g)['claims'][-1]['kind'] == 'kills'      # (and the knockout is on his record)
 
 
 def test_finishing_an_incapacitated_enemy_does_not_restore_trust():
-    g = field()
+    g = command_field()
     hostile(g)
     for _ in range(4):
         enemy = soldier(g, 20, 10, nation='germany')
@@ -273,7 +257,7 @@ def test_finishing_an_incapacitated_enemy_does_not_restore_trust():
 
 @pytest.mark.parametrize('deliberate', [False, True])
 def test_civilian_losses_affect_the_district_but_accidents_do_not_punish_the_player(deliberate):
-    g = field()
+    g = command_field()
     victim = soldier(g, 14, 10, nation='germany')
     victim.ai['civilian'] = True
     soldier(g, 12, 14)
@@ -290,7 +274,7 @@ def test_civilian_losses_affect_the_district_but_accidents_do_not_punish_the_pla
 
 
 def test_unwitnessed_kills_prisoners_and_old_credit_cannot_rehabilitate():
-    g = field()
+    g = command_field()
     g.renegade = True
     g.duty.rep = -60
     for i in range(4):
@@ -306,7 +290,7 @@ def test_unwitnessed_kills_prisoners_and_old_credit_cannot_rehabilitate():
 
 
 def test_witnessed_rescue_restores_trust_without_erasing_other_punishments():
-    g = field()
+    g = command_field()
     hostile(g)
     soldier(g, 20, 10, nation='germany')
     casualty = soldier(g, 11, 10)
@@ -319,9 +303,8 @@ def test_witnessed_rescue_restores_trust_without_erasing_other_punishments():
 
 
 def test_treating_your_deliberate_victim_cannot_buy_rehabilitation():
-    g = field()
-    hostile(g)
-    casualty = g.soldier_at[14, 10]
+    g = command_field()
+    casualty, _ = hostile(g)
     g.player.suppression = 30
     for _ in range(5):
         g.duty.good_deed(g, 'rescue', casualty)
@@ -329,7 +312,7 @@ def test_treating_your_deliberate_victim_cannot_buy_rehabilitation():
 
 
 def test_old_unsubstantiated_accusations_are_repaired_once_on_load(tmp_path):
-    g = field()
+    g = command_field()
     del g.duty.conduct
     g.duty.ff_incidents, g.duty.murders = 5, 3
     g.duty.rep = -150

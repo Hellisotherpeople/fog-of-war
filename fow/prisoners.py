@@ -94,7 +94,7 @@ def search(game, p, a):
     """Search and disarm a prisoner: weapons and ammunition in a pile, papers to you."""
     from .entities import Item
     if a.ai.get("searched"):
-        return 0, "You've already searched him."
+        return 0, f"You've already searched {a.him}."
     taken = []
     papers = []
     for it in list(a.inv):
@@ -120,12 +120,12 @@ def search(game, p, a):
         papers.append(pb)
     bits = []
     if taken:
-        bits.append(f"You pull {', '.join(taken[:3])}{' and more' if len(taken) > 3 else ''} off him and "
+        bits.append(f"You pull {', '.join(taken[:3])}{' and more' if len(taken) > 3 else ''} off {a.him} and "
                     f"throw them down")
     else:
-        bits.append("You pat him down: nothing on him but his clothes")
+        bits.append(f"You pat {a.him} down: nothing on {a.him} but {a.his} clothes")
     if papers:
-        bits.append(f"You pocket his {', '.join(sorted({x.name for x in papers}))}")
+        bits.append(f"You pocket {a.his} {', '.join(sorted({x.name for x in papers}))}")
     return SEARCH_TIME + 4 * len(taken), ". ".join(bits) + "."
 
 
@@ -148,7 +148,7 @@ def treachery_tick(game):
         a.ai.pop("captor", None)
         g = next((i for i in a.inv if i.t.kind == "grenade"), None)
         if g is not None:
-            game.msg(f"{_cap(game.name_of(a))} pulls a grenade from under his tunic!", "death")
+            game.msg(f"{_cap(game.name_of(a))} pulls a grenade from under {a.his} tunic!", "death")
             from .actions import throw
             try:
                 throw(game, a, g, p.x, p.y)
@@ -157,7 +157,7 @@ def treachery_tick(game):
         else:
             gun = next(i for i in a.inv if i.t.kind == "gun")
             a.wield(gun)
-            game.msg(f"{_cap(game.name_of(a))} has a pistol out of his boot!", "death")
+            game.msg(f"{_cap(game.name_of(a))} has a pistol out of {a.his} boot!", "death")
         game.duty.__dict__.setdefault("treachery_seen", 0)
         game.duty.treachery_seen += 1
         return

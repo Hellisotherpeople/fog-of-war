@@ -3,8 +3,9 @@ who his mate is, and what things are worth to him.
 
 life(a) is made the first time anyone asks (seeded by the man, so it's the same man every time) and kept
 on him: the home town his letters come from (flavor.py), the girl in his photograph, the trade he'll go
-back to.  opinion(a) is what he thinks of you, -100..100, moved by what you do (like()): a cigarette, a
-dressing when he was bleeding, carrying him out; asking favours, shooting near him.  buddy() pairs the men
+back to.  (Where the soldier is a woman - women.py - it is her husband or her young man who writes, and the
+trade is one a woman had.)  opinion(a) is what he thinks of you, -100..100, moved by what you do (like()): a
+cigarette, a dressing when he was bleeding, carrying him out; asking favours, shooting near him.  buddy() pairs the men
 of a section, as armies did (the US 'buddy system', the German Kamerad beside you, the Soviet zemlyak).
 
 worth(a, item) is what a thing is worth to him - in the war's currency, cigarettes - and what he'd take
@@ -33,6 +34,24 @@ TRADES = {
     "france": ["was a baker", "farmed", "was a schoolteacher", "worked at Renault"],
     "poland": ["farmed", "was a student in Kraków", "worked in the mine", "was a railwayman"],
     "finland": ["was a lumberjack", "farmed", "was a fisherman"],
+}
+# what a woman did before the war took her: the Red Army's from the kolkhoz, the works and the institute;
+# the others' nurses, clerks and auxiliaries
+HER_TRADES = {
+    "usa": ["was a nurse at the county hospital", "taught school", "was a telephone operator",
+            "kept the books for a lumber yard", "worked the counter at a five-and-dime", "was at college"],
+    "uk": ["was a nurse at the infirmary", "was a typist in the City", "worked in a mill", "was a telephone operator",
+           "taught the infants", "was in service"],
+    "germany": ["was a nurse", "was a typist", "worked on the telephone exchange", "was a kindergarten teacher",
+                "worked on the farm"],
+    "ussr": ["drove a tractor on the kolkhoz", "was a schoolteacher", "was a student at the institute",
+             "worked a lathe at the tractor works", "was a nurse at the district hospital",
+             "worked in a textile mill", "kept the kolkhoz accounts", "was a librarian"],
+    "japan": ["was a nurse", "worked in a textile mill", "farmed rice", "was a schoolteacher"],
+    "italy": ["was a nurse", "was a seamstress", "worked the vineyards", "was a schoolteacher"],
+    "france": ["was a schoolteacher", "was a nurse", "farmed", "was a typist at the mairie"],
+    "poland": ["was a student in Kraków", "was a nurse", "farmed", "was a schoolteacher"],
+    "finland": ["farmed", "was a nurse", "was a schoolteacher", "worked in a shop"],
 }
 PARTNER = {"usa": ["Mary", "Dorothy", "Betty", "Helen", "Ruth", "Jean", "Alice", "Marge"],
            "uk": ["Joan", "Margaret", "Peggy", "Doris", "Edna", "Vera"],
@@ -74,9 +93,14 @@ def life(a) -> dict:
     age = min(58, age)
     town = rng.choice(HOMETOWNS.get(nat) or ["home"])
     married = rng.random() < min(0.75, max(0.08, (age - 19) / 16))
-    partner = rng.choice(PARTNER.get(nat) or PARTNER["usa"])
+    woman = bool(getattr(a, "female", False))
+    names, trades = PARTNER, TRADES
+    if woman:                                      # (a husband or a young man, and the work a woman had)
+        from .data.women import MEN
+        names, trades = MEN, HER_TRADES
+    partner = rng.choice(names.get(nat) or names["usa"])
     kids = rng.choice([0, 0, 1, 1, 2, 3]) if married and age > 22 else 0
-    fam = "married" if married else rng.choice(["a girl", "a girl", "engaged", "nobody", "nobody", "his mother"])
+    fam = "married" if married else rng.choice(["sweetheart", "sweetheart", "engaged", "nobody", "nobody", "mother"])
     temper = rng.choice(TEMPERS)
     if a.role in ("chaplain",):
         temper = "pious"
@@ -84,9 +108,11 @@ def life(a) -> dict:
         temper = "keen"
     faith = rng.choices([f for f, _ in FAITH.get(nat, [("", 1)])], [w for _, w in FAITH.get(nat, [("", 1)])])[0]
     hope = rng.choice(HOPES.get(nat) or ["go home"]).format(partner=partner)
+    if woman:
+        hope = hope.replace(" his ", " her ")
     lf = {
-        "age": age, "town": town, "trade": rng.choice(TRADES.get(nat) or TRADES["usa"]),
-        "family": fam, "partner": partner if fam in ("married", "engaged", "a girl") else "",
+        "age": age, "town": town, "trade": rng.choice(trades.get(nat) or trades["usa"]),
+        "family": fam, "partner": partner if fam in ("married", "engaged", "sweetheart") else "",
         "kids": kids, "temper": temper, "faith": faith, "hope": hope,
         "smoker": rng.random() < 0.78, "drinker": rng.random() < 0.35,
         "souvenirs": rng.random() < {"usa": 0.55, "uk": 0.3, "ussr": 0.45, "canada": 0.35}.get(nat, 0.12),
@@ -99,6 +125,8 @@ def life(a) -> dict:
 def _nick(a, rng, age, town, temper):
     if a.nation not in ("usa", "uk", "canada", "australia", "newzealand") or rng.random() < 0.6:
         return ""
+    if getattr(a, "female", False):
+        return ""                                  # (Pops and Moose are the men's names for each other)
     if a.role == "medic":
         return "Doc"
     if "Texas" in town:
@@ -189,12 +217,18 @@ REPUTE = {
 }
 
 
-def _line(a, table, key, **kw):
-    """From the phrase tables when they have this key, else the plain English above (his own dice)."""
+def _line(a, table, key, of=None, **kw):
+    """From the phrase tables when they have this key, else the plain English above (his own dice).
+    of: the one the line is about, when the English has to say she and her."""
     from .data.phrases import P, lang
     rng = random.Random(zlib.crc32(f"{a.id}:{key}".encode()))
-    lst = (P.get(key) or {}).get(lang(a.nation)) or (P.get(key) or {}).get("en") or table[key]
-    return rng.choice(lst).format(**kw)
+    native = (P.get(key) or {}).get(lang(a.nation))
+    lst = native or (P.get(key) or {}).get("en") or table[key]
+    text = rng.choice(lst).format(**kw)
+    if of is not None and getattr(of, "female", False) and (not native or lang(a.nation) == "en"):
+        from .women import about
+        text = about(of, text)
+    return text
 
 
 def regard(game, a) -> float:
@@ -216,14 +250,14 @@ def leader_words(game, a) -> str:
     ld = a.squad.leader
     n = ld.last_name
     if life(a)["temper"] == "cynical":
-        return _line(a, ABOUT_LEADER, "about_leader_cynic", n=n)
+        return _line(a, ABOUT_LEADER, "about_leader_cynic", of=ld, n=n)
     r = regard(game, a)
     if r >= 25:
-        return _line(a, ABOUT_LEADER, "about_leader_fine", n=n)
+        return _line(a, ABOUT_LEADER, "about_leader_fine", of=ld, n=n)
     if r > -25:
-        return _line(a, ABOUT_LEADER, "about_leader_ok", n=n)
+        return _line(a, ABOUT_LEADER, "about_leader_ok", of=ld, n=n)
     flaw = (ld.__dict__.get("gift") or {}).get("flaw")
-    return _line(a, ABOUT_LEADER, f"about_leader_{flaw}" if flaw else "about_leader_bad", n=n)
+    return _line(a, ABOUT_LEADER, f"about_leader_{flaw}" if flaw else "about_leader_bad", of=ld, n=n)
 
 
 def repute(game, a) -> str | None:
@@ -234,11 +268,11 @@ def repute(game, a) -> str | None:
         return None
     if kind == "hopeless":
         sq = a.squad
-        return _line(a, REPUTE, "repute_hopeless") if sq is not None and sq.rep.get("regard", 0) < -20 else None
+        return _line(a, REPUTE, "repute_hopeless", of=a) if sq is not None and sq.rep.get("regard", 0) < -20 else None
     if kind in ("natural", "dud", "leader"):
-        return _line(a, REPUTE, "repute_" + kind)
+        return _line(a, REPUTE, "repute_" + kind, of=a)
     if a.kills >= 6:
-        return _line(a, REPUTE, "repute_killer")
+        return _line(a, REPUTE, "repute_killer", of=a)
     return None
 
 
@@ -352,7 +386,7 @@ def wants(game, a, n=3) -> list[str]:
     if w is not None and w.t.kind == "gun" and w.t.cal:
         spare = sum(1 for i in a.inv if i.t.kind in ("mag", "clip", "ammo") and i.t.cal == w.t.cal)
         if spare <= 2:
-            out.append(f"ammunition for his {w.t.name}")
+            out.append(f"ammunition for {a.his} {w.t.name}")
         if w.t.kind == "gun" and getattr(w.t, "freq", 10) > 2:
             out.append("a better-made gun")
     if a.body.wounds and a.medical("bandage") is None:
