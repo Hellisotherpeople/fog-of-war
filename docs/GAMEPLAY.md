@@ -360,6 +360,17 @@ posts or seats and the missions she is sent on. Then the station or the seat. Wh
 battleship for a submarine commander, a fighter for a torpedo attack, a navy where there is no sea) stays
 on the list, greyed, with the reason. "Let the navy decide" is always the first line.
 
+**Everyone is someone.** Each person has a face of their own (the look panel, talk, your own pages, the
+creator: `F` there draws another) and a body of their own: height, weight and strength, which decide what
+they can carry before it slows them, how they fare hand to hand, how well they hold a heavy weapon and
+whether they can drag a wounded man clear. Women serve where they served: a large share of Soviet medical
+orderlies and surgeons, signallers, traffic controllers and anti-aircraft crews, partisans, a very few
+snipers (and the graduates of the Central Women's Sniper Training School as a unit you can join), the three
+women's air regiments; nurses, clerks and auxiliaries behind the lines of the other armies; agents;
+half of every town. Nothing about shooting depends on sex: the school's snipers are good because they were
+picked and trained for most of a year. Where the nation, post and year allow it, the creator asks whether
+you are a man or a woman. What is said of a woman, and by one, agrees with her in every language spoken.
+
 **Special units, as rare as they were:** SAS, Commandos, the LRDG, Gurkhas, Chindits, US Rangers,
 Marine Raiders, OSS and SOE agents, the Cichociemni, the First Special Service Force, Navajo code
 talkers, Soviet penal battalions, NKVD troops, naval infantry, the Night Witches, women snipers, the

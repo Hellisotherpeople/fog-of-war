@@ -72,6 +72,8 @@ in any script that plays the game.
 ```sh
 .venv/bin/python -m pytest tests          # or: .venv/bin/python tests/test_smoke.py
 .venv/bin/python tools/longplay.py 3000   # long headless run with invariants checked every turn
+.venv/bin/python tools/fuzz.py all 1 300  # random keys in every theatre (add "allies cmd" for the command screens)
+.venv/bin/python tools/sweep_screens.py   # every menu, box and screen opened and drawn, through the window's own keys
 .venv/bin/python tests/test_expansion.py  # weather, civilians, security, supply, air and sea additions
 .venv/bin/python tests/test_orders_time_awards.py  # authority, real-time pacing and persistent citations
 .venv/bin/python tests/test_identity_loot_ballistics.py  # dialogue, leads, physical loot, condition and ricochets
@@ -81,6 +83,14 @@ in any script that plays the game.
 .venv/bin/python -m pytest tests/test_staff_career.py tests/test_ui_search.py
 .venv/bin/python -m pytest tests/test_doctrine_politics.py  # drills, politics, trace, camps, quotes, binding
 ```
+
+A test builds the situation it is about with `tests/scene.py`: `field()` is a cleared piece of ground with
+the player and his section on it and nothing else arriving; `tank()`, `wounded()`, `enemy()`, `post()`,
+`house()` and `objective()` put on it what the test needs; `play(g)` is the real in-battle interface round it
+(`FakeApp` lives there too). A test that needs a generated world searches it for what it wants; it never
+relies on what a seed happened to make. The fuzzer presses keys at random; `tools/sweep_screens.py` goes
+through the interface on purpose, in 58 situations, and a cut-down run of it is one of the tests - a box that
+cannot be drawn, or a key the window never passes on, fails the suite.
 
 `pytest.ini` runs test files across all cores by default (`pytest-xdist`, from
 `requirements-dev.txt`), which takes the suite from about three minutes to about thirty seconds on
