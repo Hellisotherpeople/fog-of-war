@@ -190,12 +190,22 @@ def interact(ps, kind, person):
     return open_talk(ps, person)
 
 
+def _on_this_ground(game, dest) -> bool:
+    """Is the place on the map you stand on?  (In the moving world a post in the next sector may be: its point
+    has been brought onto the frame.  On a single field a point is that field's own, wherever the field is.)"""
+    if tuple(dest['sector']) == (game.sector.x, game.sector.y):
+        return True
+    landscape = game.__dict__.get('landscape')
+    return bool(dest.get('world')) and landscape is not None and landscape.frame is game.map and \
+        game.map.in_bounds(*dest['point'])
+
+
 def route(game, dest):
     if dest is None:
         return None
     from .service import resolve
     resolve(game, dest)
-    if dest['sector'] == (game.sector.x, game.sector.y) or dest.get('world') and game.map.in_bounds(*dest['point']):
+    if _on_this_ground(game, dest):
         return (*dest['point'], dest.get('label', dest.get('kind', 'service post')))
     from .base import _next_edge
     from .orders import exit_point
@@ -254,7 +264,7 @@ def go(ps, kind='intel'):
                 return 'hand the papers to ' + a.full_name, lambda: hand_over_papers(ps, a, via_qm=True)
             return 'speak to ' + a.full_name, lambda: interact(ps, kind, a)
     from .service import drive_step
-    remote = dest['sector'] != (g.sector.x, g.sector.y) and not (dest.get('world') and g.map.in_bounds(*dest['point']))
+    remote = not _on_this_ground(g, dest)
     if p.vehicle is not None and distance(p.pos, pt[:2]) > 2:
         return 'drive toward ' + pt[2], lambda: drive_step(ps, pt[:2])
     if remote:

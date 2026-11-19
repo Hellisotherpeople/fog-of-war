@@ -13,7 +13,8 @@ def test_a_box_handed_plain_sentences_is_still_drawn():
     # (a comrade's request is wrapped text, not words-and-colour pairs: Talk on it used to stop the game)
     from fow.render import Popup, draw_popup
     pop = Popup("Cpl. Miller", [("Two men, go.", "yes", None, True), ("He stays.", "no", None, True)], (10, 10),
-                lines=["Permission to ask something. Thompson can't walk. Two", "men to carry him back?"], width=60)
+                lines=["Permission to ask something. Thompson can't walk. Two", "men to carry him back?",
+                       ("It costs political credit.", "info")], width=60)       # (... or a kind where the colour goes)
     assert all(len(ln) == 2 for ln in pop.lines)
     draw_popup(console(), pop)
 
@@ -67,3 +68,32 @@ def test_the_briefing_can_be_read_over_the_map_and_gone_back_to():
     app.states[-1].render(con)
     app.states[-1].on_key(Key(sym=E.KeySym.ESCAPE))
     assert app.states[-1] is brief
+
+
+def test_the_floor_you_are_on_is_drawn_upstairs_and_in_the_cellar():
+    # (in text, the storey's plan was laid over the ground with its rows and columns the wrong way round: a
+    # view wider than it is tall - any view - stopped the game the moment you climbed the stairs)
+    from scene import house, put
+    g = field()
+    hs = house(g, 20, 20, cellar=True)
+    ps = play(g)
+    con = console()
+    for z in (1, -1):
+        put(g, g.player, *hs.inside, z)
+        ps.render(con)
+        x, y = ps.cam.to_text(*hs.inside)
+        assert chr(con.ch[x, y]) == "@"                  # you, where the room is - not somewhere across the map
+
+
+def test_a_cut_down_sweep_of_the_screens_finds_nothing_broken(tmp_path):
+    # tools/sweep_screens.py --quick: an officer with a sergeant waiting on his answer, the keys that open the
+    # boxes and the screens and every entry of each, and the title's menus, drawn in sprites and in text - through
+    # the window's own key handling, so a key the window never passes on is found too.  (In a process of its own:
+    # it has a window, and what a window switches on is not for the next test to find.)
+    import os
+    import subprocess
+    import sys
+    tool = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "sweep_screens.py")
+    done = subprocess.run([sys.executable, tool, "--quick"], capture_output=True, text=True,
+                          env=dict(os.environ, FOW_HOME=str(tmp_path)))
+    assert done.returncode == 0 and "nothing broke" in done.stdout, done.stdout[-3000:] + done.stderr[-2000:]

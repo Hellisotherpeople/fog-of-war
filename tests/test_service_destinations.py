@@ -126,6 +126,17 @@ def test_remote_destination_is_not_offered_from_an_unmarked_sheet():
     assert service.destination(g, ('motor_pool', 'factory'))['sector'] == (goal.x, goal.y)
 
 
+def test_a_post_on_another_field_is_routed_to_the_edge_not_to_its_own_square_on_this_one():
+    g = command_field()                                      # (one field: no moving world to bring the post onto)
+    there = g.strategic.at(g.sector.x + 1, g.sector.y, create=True)
+    dest = dict(sector=(there.x, there.y), point=(30, 20), world=(there.x * g.map_w + 30, there.y * g.map_h + 20),
+                kind='hq', label='friendly lines: hq rally post')
+    x, y, label = contacts.route(g, dest)
+    assert (x, y) != (30, 20) and label.startswith('Route to') and x in (0, g.map.w - 1)
+    here = dict(dest, sector=(g.sector.x, g.sector.y))
+    assert contacts.route(g, here)[:2] == (30, 20)
+
+
 def test_unknown_staff_in_view_are_found_and_staff_beyond_sight_are_not_a_target():
     g = command_field()
     unmapped(g)

@@ -33,6 +33,10 @@ RPM = [("rocket", 0.0), ("320mm", 0.5), ("14-inch", 1.5), ("5-inch", 15.0), ("12
        ("100mm", 4.0), ("105mm", 3.0), ("122mm", 3.0), ("5.5-inch", 2.0), ("150mm", 2.0), ("152mm", 2.0),
        ("155mm", 2.0)]
 
+# how far past the beaten ground (the aim's own wander and twice the rounds' scatter) a fire plan keeps clear
+# of its own (tiles: some twenty-five metres)
+NO_FIRE = 12
+
 # the piece each kind of battery serves (data/vehicles.py)
 PIECE = {"us_105": "m2a1_how", "us_155": "m1_155", "uk_25pdr": "25pdr_gun", "uk_55": "55in_gun", "su_76": "zis3_div_gun",
          "su_122": "m30_gun", "su_152": "ml20_gun", "su_katyusha": "katyusha", "de_105": "lefh18_gun",
@@ -467,6 +471,43 @@ class Fires:
                     any(s.id == b.squad_id for s in game.squads))
         return game.sector is not None and b.sec == (game.sector.x, game.sector.y) and b.kind != "naval"
 
+    # ================================================================ where its own guns do not fire
+    def no_fire(self, game, side, x, y, radius=0, men=True) -> bool:
+        """A side's fire plan has its no-fire areas: its own installations standing on this ground (the dump,
+        the aid post, the headquarters), a camp it keeps, and - `men` - wherever it knows its own people to
+        be, or people in its hands.  (The other side's guns have no such scruple about the same ground; and a
+        man of its own behind the other side's wire is nowhere it knows of.)"""
+        m = game.map
+        if m is None:
+            return False
+        r = radius + NO_FIRE
+        rects = [rec["rect"] for rec in getattr(m, "gen_positions", None) or ()
+                 if rec.get("side") == side and rec.get("rect")]
+        camp = game.__dict__.get("camp")
+        if camp is not None and game.player is not None and game.player.side == side:
+            rects.append(camp["rect"])
+        if any(rx - r <= x < rx + rw + r and ry - r <= y < ry + rh + r for rx, ry, rw, rh in rects):
+            return True
+        if not men:
+            return False
+        if any(a.alive and (a.side == side) != (a.state == "surrendered") for a in game.near(x, y, r)):
+            return True
+        return any(v.side == side and not v.dead and abs(v.x - x) <= r and abs(v.y - y) <= r for v in game.vehicles)
+
+    def _checks_fire(self, game, b, m) -> bool:
+        """Before the next rounds go: has the place they are laid on become one of its own side's no-fire areas
+        (a shoot laid on before its own people came there is stopped; looked at every twenty seconds)?  A
+        mission somebody called and is watching fall is the caller's to answer for where the men are - never
+        where the aid post is.  What you call yourself is yours altogether."""
+        if m["player"] or m["target"][2] is None:
+            return False
+        chk = m.get("_no_fire")
+        if chk is None or game.turn - chk[0] >= 20:
+            pt = self.map_point(game, m["target"][1], m["target"][2])
+            chk = m["_no_fire"] = (game.turn, pt is not None and game.map.in_bounds(*pt) and self.no_fire(
+                game, b.side, pt[0], pt[1], int(2 * m["spread"]), men=m.get("caller") is None))
+        return chk[1]
+
     # ================================================================ calling for fire
     def reach_km(self, game, b) -> float:
         """How far it can fire: its guns' range - or, for a mortar platoon that's on your map as men with
@@ -509,6 +550,8 @@ class Fires:
         if caller is not None and hasattr(caller, "body") and not radio_link(game, caller):
             return None
         here, canonical = self.map_address(game, (x, y))
+        if not getattr(caller, "is_player", False) and self.no_fire(game, side, x, y, NO_FIRE, men=False):
+            return None                                   # (the side's own dump, its aid post: nobody asks)
         cands = self.ready(game, side, here, canonical, kinds)
         if cands and game.__dict__.get("landing") is not None:
             from .landing import screen_call
@@ -618,6 +661,8 @@ class Fires:
                 break
             n = min(left, b.guns * (4 if b.kind != "rocket" else 16), b.ammo)
             px, py = x + rng.randint(-radius, radius), y + rng.randint(-radius, radius)
+            if self.no_fire(game, side, px, py, int(2 * (b.bt.spread + radius / 3))):
+                continue                                  # (nobody lays a shoot on their own people)
             self.start(game, b, ("map", here, (px, py)), None, n, delay + rng.randint(0, 20), True)
             b.mission["spread"] += radius / 3
             b.mission["bias"] = [rng.gauss(0, error), rng.gauss(0, error)] if error else [0.0, 0.0]
@@ -664,6 +709,9 @@ class Fires:
                 m["_compliance_fired"] = fired
                 compliance_pause(game, m, deferred(game, "fire"), working=working)
             if game.turn < m["start"]:
+                continue
+            if self._checks_fire(game, b, m):
+                self._end(game, b, "done")            # (check firing: its own people are on that ground now)
                 continue
             if m.get("player_left") and not m.get("announced"):
                 m["announced"] = True
@@ -736,6 +784,12 @@ class Fires:
                 contacts = [c for c in contacts if self.map_address(game, (c.x,c.y))[0] == sec]
                 if contacts:
                     tactical = (contacts[0].x, contacts[0].y)
+                nf = m.get("_no_fire")
+                if nf is None or game.turn - nf[0] >= 20:
+                    nf = m["_no_fire"] = (game.turn, self.no_fire(game, b.side, tactical[0], tactical[1],
+                                                                  int(2 * m["spread"])))
+                if nf[1]:
+                    return 'sector', sec, None            # (its own are there: the rounds go on to the sector at large)
                 _, pos = self.map_address(game, tactical)
                 m["target"] = ('sector', sec, pos)
             return 'map', sec, tactical

@@ -1297,8 +1297,11 @@ class Popup:
         self.kind = kind
         self.data = data or {}
         # (a line is words and their colour; a bare string is words in the usual one - a caller that wraps a
-        # sentence hands over strings, and the box must still be drawn)
-        self.lines = [(ln, None) if isinstance(ln, str) else tuple(ln) for ln in (lines or [])]
+        # sentence hands over strings, and the box must still be drawn.  Likewise a pair whose second is no
+        # colour: a message's kind, "info", was handed over once where the colour goes)
+        self.lines = [(ln, None) if isinstance(ln, str) else
+                      (ln[0], ln[1] if len(ln) > 1 and isinstance(ln[1], (tuple, list)) else None)
+                      for ln in (lines or [])]
         self.letters = letters
         self.pic = pic              # an icons key: the thing itself, drawn above the words
         self.rect = (0, 0, 0, 0)

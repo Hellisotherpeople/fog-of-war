@@ -206,8 +206,9 @@ def relieve(ps):
                 continue
             opts.append((f"{f.title()} - {f.commander_label()}", f.id, None, True))
     opts = opts[:12] or [("No command of yours to change", None, None, False)]
+    from .constants import UI_DIM
     ps.open_popup(Popup("Relieve a commander", opts, ps._screen_anchor(), width=76,
-                        lines=[("The formation gets its next senior officer. It costs political credit.", "info")]),
+                        lines=[("The formation gets its next senior officer. It costs political credit.", UI_DIM)]),
                   lambda fid: _do_relieve(g, fid), cancel=lambda: None)
 
 

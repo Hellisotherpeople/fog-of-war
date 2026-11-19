@@ -329,3 +329,30 @@ def test_old_unsubstantiated_accusations_are_repaired_once_on_load(tmp_path):
     g.save(saved)
     g = Game.load(saved)
     assert g.renegade and g.duty.ff_incidents == 2
+
+
+def test_a_side_lays_no_shoot_on_its_own_people_and_the_other_sides_guns_still_can():
+    from scene import enemy, field, other_side, post
+    from fow.data.vehicles import BATTERIES
+    from fow.support import available
+    g = field(96, 72)
+    p, fires = g.player, g.support.fires
+    here = (g.sector.x, g.sector.y)
+    foe = other_side(p.side)
+    fires.batteries = []                                 # (the test's own guns: a battery a side, in this sector)
+    for side in (p.side, foe):
+        nat = g.side_nation(side)
+        bt = next(b for b in available(BATTERIES, nat, g.year) if "105" in b.cal)
+        fires._add_battery(g, side, nat, bt, here).pos = (48, 36)
+    post(g, "aid", 60, 50)
+    enemy(g, 80, 12).state = "surrendered"               # a man in your side's hands, well away from anybody
+    for spot in ((60, 50), (80, 12), p.pos):             # its aid post, its prisoner, its own men
+        assert fires.barrage(g, p.side, *spot, 6, 8) == []
+        assert not fires.no_fire(g, foe, *spot, 6)       # (no scruple of theirs)
+    took = fires.barrage(g, p.side, 20, 60, 6, 8)
+    assert took                                          # open ground: the guns take the shoot
+    soldier(g, 20, 60)                                   # ... and are stopped when their own walk onto it first
+    g.turn = took[0].mission["start"]
+    fires.update(g)
+    assert took[0].mission is None and not g.shells
+    assert fires.barrage(g, foe, 60, 50, 6, 8)           # theirs take one on your aid post

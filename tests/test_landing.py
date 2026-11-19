@@ -339,6 +339,26 @@ def test_the_engineers_blow_a_gap_and_the_lane_is_open():
     assert LD._lane_score(lane, g.turn) > closed       # the next wave is sent where the gap is
 
 
+def test_a_lane_is_charted_up_clean_beach_whatever_stands_in_the_water_or_on_the_sand():
+    g, L = land()
+    m = g.map
+    lane = L.lanes[len(L.lanes) // 2]
+    strand(g, L, lane)
+    line = lane["lat"]
+    m.set(*LD.xy(g, L, line, lane["d_deep"] - 6), "wall_stone")      # a wall standing in the deep water, on its line
+    for la in (line - 1, line, line + 1):                            # ... and a strip of quay where its sand was
+        for d in range(lane["d_dry"], lane["d_dry"] + 4):
+            m.set(*LD.xy(g, L, la, d), "paved")
+    m.refresh()
+    chart = LD.Landing(L.side, L.sec, L.sea, L.edge, L.plan, L.w, L.h)
+    LD._survey(g, chart)
+    assert all(l["d_deep"] < l["d_dry"] < l["d_top"] for l in chart.lanes)
+    new = chart.lanes[lane["i"]]
+    assert new["lat"] != line and abs(new["lat"] - line) < LD.LANE_W // 2
+    assert T.DEFS[int(m.t[LD.xy(g, L, new["lat"], new["d_dry"])])].key in LD.SAND     # the tide line is on the beach
+    assert all(m.water[LD.xy(g, L, new["lat"], d)] == 1 for d in range(new["d_deep"], new["d_dry"]))
+
+
 # ---------------------------------------------------------------- the ships' guns
 
 def test_the_bombardment_is_real_ships_lifts_at_touchdown_and_a_sunk_ship_fires_no_more(monkeypatch):

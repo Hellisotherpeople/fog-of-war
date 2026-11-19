@@ -734,30 +734,30 @@ def ai_act(game, a, vis, sq):
 
 # ---------------------------------------------------------------- render
 def overlay(game, arr_t, arr_glyph, arr_fg, arr_bg, x0, y0, w, h, z):
-    """Paint a storey over the ground window.  Cells outside the plan keep the ground, dimmed."""
+    """Paint a storey over the ground window.  Cells outside the plan keep the ground, dimmed.
+    (The arrays are the map's own way round: [x, y], as render.draw_map cuts them.)"""
     m = game.map
     p = game.player
     if p is None:
         return
-    seen = m.seen_t(slice(x0, x0 + w), slice(y0, y0 + h))
     for yy in range(h):
         for xx in range(w):
             x, y = x0 + xx, y0 + yy
             if not m.explored[x, y]:
-                arr_glyph[yy, xx] = ord(" ")
-                arr_fg[yy, xx] = 0
-                arr_bg[yy, xx] = 0
+                arr_glyph[xx, yy] = ord(" ")
+                arr_fg[xx, yy] = 0
+                arr_bg[xx, yy] = 0
                 continue
             d = tile_at(m, x, y, z)
             if d is None:
-                arr_glyph[yy, xx] = ord("·") if m.explored[x, y] else ord(" ")
-                arr_fg[yy, xx] = np.array([60, 58, 52]) if m.explored[x, y] else np.array([0, 0, 0])
-                arr_bg[yy, xx] = arr_bg[yy, xx] * 0.45
+                arr_glyph[xx, yy] = ord("·") if m.explored[x, y] else ord(" ")
+                arr_fg[xx, yy] = np.array([60, 58, 52]) if m.explored[x, y] else np.array([0, 0, 0])
+                arr_bg[xx, yy] = arr_bg[xx, yy] * 0.45
                 continue
             v = int(m.var[x, y]) % T.MAXV
-            arr_glyph[yy, xx] = T.GLYPHS[d.id, v]
-            arr_fg[yy, xx] = T.FG[d.id]
-            arr_bg[yy, xx] = T.BG[d.id]
+            arr_glyph[xx, yy] = T.GLYPHS[d.id, v]
+            arr_fg[xx, yy] = T.FG[d.id]
+            arr_bg[xx, yy] = T.BG[d.id]
             # your own storey: lit normally.  Below and above you: faint.
             if z != 0 and not m.visible[x, y]:
-                arr_fg[yy, xx] = arr_fg[yy, xx] * 0.5 + 30
+                arr_fg[xx, yy] = arr_fg[xx, yy] * 0.5 + 30
