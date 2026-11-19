@@ -91,7 +91,11 @@ class Hierarchy:
         key = ("gen", nation, echelon, name)
         lst = self.gen.get(key)
         if lst is None:
-            rng = game.rng
+            # (his own dice, from who he is: looking up the chain of command is not an event in the war, and
+            # must not move the dice the war is fought with)
+            import random as _random
+            import zlib
+            rng = _random.Random(zlib.crc32(f"{game.seed}:{nation}:{echelon}:{name}".encode()))
             g = GEN_GRADE.get(echelon, R.COLONEL)
             if echelon == "division" and rng.random() < 0.3:
                 g -= 1
