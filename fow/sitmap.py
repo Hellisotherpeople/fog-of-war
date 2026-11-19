@@ -174,6 +174,12 @@ def sheet(game, x0, y0, tiles, nx, ny, knows, has_map, selected=None, orders=())
     grow[:, 1:] |= edge[:, :-1]
     img[grow & mine] = OURS
     img[grow & ~mine] = THEIRS
+    # (what he knows of the country ends in a torn edge, not a ruled one)
+    if not known.all():
+        from .relief import _blur as _soften
+        fade = np.clip(_soften(known.astype(np.float32), max(2, nx // 70)) * 1.5 - 0.25, 0.0, 1.0)
+        fade[~known] = 0.0
+        img = img * fade[..., None] + np.array(TABLE, np.float32) * (1.0 - fade[..., None])
     sh = Sheet()
     sh.x0, sh.y0, sh.tiles, sh.step, sh.nx, sh.ny = x0, y0, tiles, step, nx, ny
     sh.img = np.clip(img, 0, 255).astype(np.uint8)
