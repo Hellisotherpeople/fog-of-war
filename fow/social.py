@@ -22,6 +22,7 @@ from . import speechdir
 from .data.chatter import C, PART, SONGS, UNIVERSAL
 from .data.phrases import lang
 from .people import buddy, call_name, deal, life, name_of_item, spoken, tradeable, worth
+from .women import of_her
 
 
 def line(game, a, key, **fmt) -> str | None:
@@ -31,6 +32,8 @@ def line(game, a, key, **fmt) -> str | None:
     if not lst:
         return None
     text = game.rng.choice(lst)             # (the simulation's own draw: whether he has a line at all hangs on it)
+    if fmt.get("her"):
+        text = of_her(True, lg, text)       # (the one it is about is a woman: '{name} ranena!')
     where = fmt.get("where", "torso")
     if "{part}" in text:
         fmt.setdefault("part", PART.get(lg, PART["en"]).get(fmt.pop("where", "torso"), "leg"))
@@ -97,7 +100,7 @@ def wounded(game, a, attacker, res):
         return
     bd = buddy(game, a)
     if bd is not None and bd.active and not bd.downed and _near(a, bd, 18) and not bd.is_player:
-        if say(game, bd, "buddy_down", "shout", gap=2, loud=50, name=call_name(a)):
+        if say(game, bd, "buddy_down", "shout", gap=2, loud=50, name=call_name(a), her=a.female):
             bd.morale = max(0.0, bd.morale - 4)
             bd.ai["help_buddy"] = (a.id, game.turn)         # (ai.buddy_aid_act: he goes to him first)
 
@@ -113,7 +116,7 @@ def died(game, a, killer):
     if bd is not None and bd.alive and bd.active and not bd.is_player:
         near = _near(a, bd, 25)
         if near and say(game, bd, "buddy_dead", "scream" if rng.random() < 0.5 else "shout", dur=4, gap=0, loud=55,
-                        name=call_name(a)):
+                        name=call_name(a), her=a.female):
             pass
         bd.morale = max(0.0, bd.morale - (18 if near else 8))
         bd.ai["mourn"] = (a.id, a.x, a.y, call_name(a), game.turn)
@@ -203,10 +206,10 @@ def _cry(game, a):
         if not o.active or o.downed or o is a or o.is_player:
             continue
         if o.role == "medic":
-            if say(game, o, "medic_coming", "shout", gap=12):
+            if say(game, o, "medic_coming", "shout", gap=12, her=a.female):
                 break
         elif _near(a, o, 1) and rng.random() < 0.35:
-            say(game, o, "comfort", "talk", gap=8)
+            say(game, o, "comfort", "talk", gap=8, her=a.female)
             break
 
 
@@ -369,9 +372,11 @@ class _Q:
     @staticmethod
     def photo(game, a, mates, cig):
         lf = life(a)
-        sweet = lf["partner"] or "girl"
-        if not a.female:                              # ("That's my girl": his line, not hers)
+        sweet = lf["partner"] or ("man" if a.female else "girl")
+        if not a.female:
             say(game, a, "photo", "talk", gap=3, sweet=sweet)
+        else:                                         # (her man's picture, her own words - and none of the battle's dice)
+            speechdir.unspoken(game, a, "photo", "talk", 3, dict(sweet=sweet))
         for o in mates[:1]:
             o.morale = min(100.0, o.morale + 1)
 

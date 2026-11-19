@@ -104,9 +104,9 @@ def begin(game, guard):
     for it in papers:
         quality = it.data["paper_quality"] * it.condition
         if attention > quality * 10 + 1:
-            evidence(check, "He notices irregular printing or damage to the identity card.", 1)
+            evidence(check, f"{guard.He} notices irregular printing or damage to the identity card.", 1)
         if it.data["stamp"] != "clear district seal" and attention >= 5:
-            evidence(check, "He points to the overlapping district seals.", 1)
+            evidence(check, f"{guard.He} points to the overlapping district seals.", 1)
     if level(game.player, "languages") < 4 and attention >= 4:
         evidence(check, "Your accent does not fit a local's papers.", 1)
     game.msg("A sentry stops you: 'Your papers. A few questions.'", "warn")
@@ -180,11 +180,11 @@ def finish(game, passed):
     p.ai["papers_checked"] = game.turn
     game.identity_check = None
     if passed:
-        game.msg("He hands the papers back. 'All right. Move along.'", "info")
+        game.msg(f"{guard.He if guard is not None else 'He'} hands the papers back. 'All right. Move along.'", "info")
         from .skills import use
         use(game, p, "languages", 2)
     else:
-        blow_cover(game, "You refuse the check and he raises the alarm.")
+        blow_cover(game, f"You refuse the check and {guard.he if guard is not None else 'he'} raises the alarm.")
 
 
 def blow_cover(game, reason):
@@ -233,8 +233,8 @@ def present(ps):
     from .render import Popup
     from .constants import UI_TEXT, UI_DIM
     import textwrap
-    tell = "He barely glances up." if check["attention"] < 3 else "He reads the papers carefully." if check["attention"] < 6 else \
-        "He compares the documents and writes down each answer."
+    tell = f"{guard.He} barely glances up." if check["attention"] < 3 else f"{guard.He} reads the papers carefully." if check["attention"] < 6 else \
+        f"{guard.He} compares the documents and writes down each answer."
     lines = [(tell, UI_DIM)]
     lines += [(line, UI_TEXT) for e in check["evidence"][-3:] for line in textwrap.wrap(e, 64)]
     if check["stage"] == "questions":
@@ -278,10 +278,10 @@ def present(ps):
             corrupt = guard.ai["takes_bribes"]
             if money is not None and corrupt and check["score"] < 5:
                 g.player.remove_item(money, 20)
-                g.msg("He folds the notes away with a glance down the road.", "info")
+                g.msg(f"{guard.He} folds the notes away with a glance down the road.", "info")
                 finish(g, True)
             else:
-                evidence(check, "He refuses the money and calls another sentry over.", 2)
+                evidence(check, f"{guard.He} refuses the money and calls another sentry over.", 2)
                 check["stage"] = "search"
         elif action == "search":
             ps._resolving_identity = True

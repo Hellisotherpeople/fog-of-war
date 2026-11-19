@@ -558,7 +558,7 @@ def _armourer(ps, who):
                                                                          for src in _sources(g)))
     lines = [(f"{_name(who)}, armourer. Oil, rags, a vice, and a crate of parts from things that got hit.", UI_TEXT)]
     ammo_ok = bool(gun and own and _ready(g, "ammo", HOUR * 6))
-    ammo_why = "" if ammo_ok else " (you've no gun)" if not gun else " (he's nothing for a captured gun)" if not own \
+    ammo_why = "" if ammo_ok else " (you've no gun)" if not gun else f" ({who.he}'s nothing for a captured gun)" if not own \
         else " (you drew some not long ago)"
     opts = [(f"Strip, clean and check your {w.t.name}" if gun else "Strip and clean your weapon (you've no gun)",
              "clean", None, bool(gun and w.functional)),

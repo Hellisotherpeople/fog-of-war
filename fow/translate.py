@@ -66,10 +66,16 @@ def translating(nation, side) -> bool:
     return ACTIVE_MODE == "own" and understands(nation)
 
 
-def _tables(lg):
-    """native line -> English line, for one language: the translations, then the English of the same phrase."""
-    idx = _INDEX.get(lg)
+def _tables(lg, hers=False):
+    """native line -> English line, for one language: the translations, then the English of the same phrase.
+    hers: as a woman means them ('...to my husband'), where that is not what a man means (data/women.py)."""
+    idx = _INDEX.get((lg, True) if hers else lg)
     if idx is not None:
+        return idx
+    if hers:
+        from .data import women as W
+        mine = W.HERS_EN.get(lg, {})
+        idx = _INDEX[(lg, True)] = {line: mine.get(line, en) for line, en in _tables(lg).items()}
         return idx
     idx = {}
     from .data import ranks as R
@@ -110,16 +116,30 @@ def _tables(lg):
         idx.update(EN.get(lg, {}))                  # a real translation beats the English of the same phrase
     except ImportError:
         pass
+    # the same lines said of a woman, and said by one (data/women.py: the tables have them both ways)
+    from . import women
+    w = women._tables()
+    of_her, by_her = w.OF_HER.get(lg, {}), w.SPOKEN.get(lg, {})
+    if of_her or by_her:
+        was, idx = idx, {}
+        for line, en in was.items():                # (each beside its own line: _templates tries them in order)
+            idx.setdefault(line, en)
+            her = of_her.get(line)
+            if her is not None:
+                idx.setdefault(her, women.gloss(lg, line, en))
+            for said in (line, her):
+                if said in by_her:
+                    idx.setdefault(by_her[said], w.HERS_EN.get(lg, {}).get(by_her[said]) or idx[said])
     _INDEX[lg] = idx
     return idx
 
 
-def _templates(lg):
+def _templates(lg, hers=False):
     """The lines with blanks in them ({name}, {rank}, {part}), as patterns to recognise them filled in."""
-    t = _TEMPLATES.get(lg)
+    t = _TEMPLATES.get((lg, hers))
     if t is None:
         t = []
-        for src, dst in _tables(lg).items():
+        for src, dst in _tables(lg, hers).items():
             if "{" in src:
                 pat = re.escape(src)
                 names = _FIELD.findall(src)
@@ -130,7 +150,7 @@ def _templates(lg):
                     t.append((re.compile(pat + r"\Z"), dst))
                 except re.error:
                     pass
-        _TEMPLATES[lg] = t
+        _TEMPLATES[(lg, hers)] = t
     return t
 
 
@@ -167,20 +187,22 @@ def _noun(lg, word):
     return word
 
 
-def english(nation, text):
-    """The English for a line in this army's language, or None if it isn't one of theirs."""
+def english(nation, text, hers=False):
+    """The English for a line in this army's language, or None if it isn't one of theirs.
+    hers: a woman said it (the English of 'Otpishite muzhu' is hers; of 'Ranena!' the same as his)."""
     lg = lang(nation)
     if lg == "en" or not text:
         return None
-    key = (lg, text)
+    hers = bool(hers)
+    key = (lg, text, hers)
     if key in _CACHE:
         return _CACHE[key]
-    out = _tables(lg).get(text)
+    out = _tables(lg, hers).get(text)
     if out is None:
         from .women import plain
-        out = _tables(lg).get(plain(lg, text))     # (said by a woman: Ranena! means what Ranen! means)
+        out = _tables(lg, hers).get(plain(lg, text))     # (said by a woman: Ranena! means what Ranen! means)
     if out is None:
-        for pat, dst in _templates(lg):
+        for pat, dst in _templates(lg, hers):
             m = pat.match(text)
             if m:
                 vals = {k: (_part(lg, v) if k == "part" else _noun(lg, v) if k in ("give", "want") else
@@ -204,10 +226,28 @@ EXTRA = {"de": {"Mir ist so kalt...": "I'm so cold...", "Wasser...": "Water...",
          "ja": {"Bakayarō!": "You bastards!"}}
 
 
+def _of_her(actor, text, en):
+    """The English of a line just chosen about a woman, where his own language says it the same of either
+    (Hän, tā, ő): the speech director remembers that it was (speechdir.choose), the tables have the English."""
+    from . import speechdir
+    game = speechdir.CURRENT
+    d = game.__dict__.get("_speechdir") if game is not None else None
+    said = d.__dict__.get("her") if d is not None else None
+    if said is None or said[1] != game.turn:
+        return en
+    from . import women
+    lg = lang(actor.nation)
+    if said[0] != text and women.plain(lg, said[0]) != women.plain(lg, text):
+        return en
+    w = women._tables()
+    return w.HER_EN.get(lg, {}).get(women.plain(lg, text)) or w.OF_HER.get("en", {}).get(en, en)
+
+
 def line(actor, text, voice):
     """What a man on your side says with the option on: (shown, spoken, in English?)."""
-    en = english(actor.nation, text) or EXTRA.get(lang(actor.nation), {}).get(text)
+    en = english(actor.nation, text, getattr(actor, "female", False)) or EXTRA.get(lang(actor.nation), {}).get(text)
     if en is not None:
+        en = _of_her(actor, text, en)
         # shown beside the original, spoken in English by his own voice
         return f"{text} / {en}", en, True
     if not any(c.isalpha() for c in text):

@@ -127,7 +127,7 @@ def march_update(game):
         pw["warned"] += 1
         if pw["warned"] in (1, 4):
             guard.say(game.shout(guard, "contact"), game.turn, 3)
-            game.msg("The guard shouts at you and levels his rifle.", "warn")
+            game.msg(f"The guard shouts at you and levels {guard.his} rifle.", "warn")
         elif pw["warned"] > 6 and game.rng.random() < 0.3:
             from .actions import fire
             game.msg("The guard fires!", "death")

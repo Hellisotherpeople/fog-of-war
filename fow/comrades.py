@@ -293,7 +293,7 @@ def did_for(game, kind, who=None) -> None:
     n = {"rescue": 3, "patched": 2, "ammo": 1}.get(kind, 1)
     credit(game, p, who, n)
     if who.alive and who.body.conscious and kind in ("patched", "ammo", "rescue", "shared") and \
-            words(game, who, "c_owe", "thanks", 2, gap=45):
+            words(game, who, "c_owe", "thanks", 2, gap=45, her=p.female):
         note(game, "thanks", who, p)
     if kind == "rescue":
         witnessed(game, p, "rescue", who)
@@ -347,6 +347,7 @@ def speak(game, a, key, tone="talk", dur=3, **fmt):
     if lg == "en":
         return text
     # the English of the line he chose, with the same blanks filled (the pair is in the line tables)
+    from . import women
     from .data.lines import TR
     tr = TR.get(lg) or {}
     for line in speechdir.pool(a.nation, k)[0]:
@@ -354,12 +355,12 @@ def speak(game, a, key, tone="talk", dur=3, **fmt):
         if en is None:
             continue
         try:
-            if line.format(**fmt) == text:
-                return en.format(**en_fmt)
+            if women.of_her(bool(fmt.get("her")), lg, line).format(**fmt) == text:
+                return women.gloss(lg, line, en, fmt.get("her")).format(**en_fmt)   # (said of a woman: 'After her!')
         except (KeyError, IndexError, ValueError):
             continue
     from .translate import english
-    return english(a.nation, text) or text
+    return women.gloss("en", "", english(a.nation, text), fmt.get("her")) or text
 
 
 def _tell(game, a, text, cat="shout") -> None:
@@ -442,7 +443,7 @@ def ask(game, a, kind, key, text, short, ttl=45, pri=2, gap=90, **data):
     if not hears(game, a, 12) or not allow(game, pri, "ask:" + kind, gap):
         return None
     st["seq"] += 1
-    en = speak(game, a, key, "talk") if key else None
+    en = speak(game, a, key, "talk", **{k: data[k] for k in ("name", "her") if data.get(k)}) if key else None
     line = ((en + " ") if en else "") + text
     q = dict(id=st["seq"], by=a.id, name=f"{a.rank_short} {a.last_name}", kind=kind, text=line, short=short,
              born=game.turn, until=game.turn + ttl, pri=pri, data=data)
@@ -595,7 +596,7 @@ def _job_mag(game, a, b, job, vis, near_enemy):
             a.ai.pop("mate", None)
             if not n:
                 return None
-            credit(game, a, b, 2, "threw him a magazine when he was dry")
+            credit(game, a, b, 2, f"threw {b.him} a magazine when {b.he} was dry")
             note(game, "mag", a, b)
             speak(game, a, "c_grudge" if job.get("grudge") else "c_mag", "shout")
             if b.is_player:
@@ -629,7 +630,7 @@ def _job_drag(game, a, b, job, vis, near_enemy):
             return c
         A.put_down(game, a)
         job.update(kind="stay", until=t + 60)
-        speak(game, a, "c_stay", "talk")
+        speak(game, a, "c_stay", "talk", her=b.female)
         if b.is_player:
             _narrate(game, f"{a.rank_short} {a.last_name} " + ("gets you behind something and stays with you."
                                                                 if job.get("moved") else "stays with you."))
@@ -650,7 +651,7 @@ def _job_drag(game, a, b, job, vis, near_enemy):
         return _drop(game, a)
     job["got"] = t
     speak(game, a, "c_drag", "shout")
-    credit(game, a, b, 3, "pulled him into cover when he was hit")
+    credit(game, a, b, 3, f"pulled {b.him} into cover when {b.he} was hit")
     note(game, "drag", a, b)
     if b.is_player:
         with_you(game, a, "pulling you in", 20)
@@ -688,7 +689,7 @@ def _job_dress(game, a, b, job, vis, near_enemy):
     a.ai.pop("mate", None)
     c = A.treat(game, a, b)
     if c:
-        credit(game, a, b, 2, "dressed his wound")
+        credit(game, a, b, 2, f"dressed {b.his} wound")
         note(game, "dress", a, b)
     return c
 
@@ -704,7 +705,7 @@ def _job_dig(game, a, b, job, vis, near_enemy):
     b.dig_progress += A.digging_rate(game, a)
     if not job.get("said"):
         job["said"] = True
-        credit(game, a, b, 1, "dug with him")
+        credit(game, a, b, 1, f"dug with {b.him}")
         note(game, "dig", a, b)
         if b.is_player:
             with_you(game, a, "digging", job["until"] - game.turn)
@@ -885,7 +886,7 @@ def dry(game, b) -> bool:
             continue
         if esteem(game, o, b) < -40:
             if hears(game, o, 6) and b.is_player and allow(game, 2, "shirk", 120):
-                speak(game, o, "c_shirk", "mutter")
+                speak(game, o, "c_shirk", "mutter", her=b.female)
                 _narrate(game, f"{o.rank_short} {o.last_name} has what you need and looks the other way.", "warn")
             continue
         ok, delay, grudge = willing(game, o, b, 0.15)
@@ -948,8 +949,8 @@ def moving(game, b) -> bool:
         note(game, "cover", o, b)
         if b.is_player:
             with_you(game, o, "covering", 6)
-        if n == 0 and not (b.is_player and words(game, o, "c_go", "cover", 1, "shout", "shout", 30)):
-            speak(game, o, "c_go", "shout")
+        if n == 0 and not (b.is_player and words(game, o, "c_go", "cover", 1, "shout", "shout", 30, her=b.female)):
+            speak(game, o, "c_go", "shout", her=b.female)
         n += 1
         if n >= most:
             break
@@ -999,10 +1000,10 @@ def pair_up(game, b) -> bool:
     note(game, "pair", o, b)
     if b.is_player:
         with_you(game, o, "on your shoulder", 60)
-        if not words(game, o, "c_pair", "pair", 1, "shout", "shout", 120):
-            speak(game, o, "c_pair", "shout")
+        if not words(game, o, "c_pair", "pair", 1, "shout", "shout", 120, her=b.female):
+            speak(game, o, "c_pair", "shout", her=b.female)
     else:
-        speak(game, o, "c_pair", "shout")
+        speak(game, o, "c_pair", "shout", her=b.female)
     return True
 
 
@@ -1066,7 +1067,7 @@ def witnessed(game, actor, kind, target=None, friends=None, scale=1.0) -> None:
                     sq.state in ("assault", "bound", "advance", "flank") and told < 2:
                 from . import actions as A
                 A.set_stance(game, f, 1)               # (he gets up: the man in front of him did)
-                speak(game, f, "c_rally", "shout")
+                speak(game, f, "c_rally", "shout", her=actor.female)
                 note(game, "rally", f, actor)
                 told += 1
             elif lvl > 0.7 and followed < 3 and not f.visible and f.weapon is not None and \
@@ -1109,18 +1110,19 @@ def tell_story(game, a, listeners) -> bool:
             if o is hero or o is a:
                 continue
             if o.is_player:
-                heard = words(game, a, "c_shame" if bad else "c_story", "story", 3, gap=240)
+                heard = words(game, a, "c_shame" if bad else "c_story", "story", 3, gap=240, her=hero.female)
             else:
                 warm(game, o, hero, -1.5 if bad else 1.5, "heard you ran" if bad else "heard what you did")
         if hero.is_player and hears(game, a, 8) and allow(game, 3, "story_you", 300):
-            en = speak(game, a, "c_shame" if bad else ("c_story_nick" if nick else "c_story"), "talk", nick=nick)
+            en = speak(game, a, "c_shame" if bad else ("c_story_nick" if nick else "c_story"), "talk", nick=nick,
+                       her=hero.female)
             if en:
                 _narrate(game, f"{a.rank_short} {a.last_name} is telling them about you: '{en}'",
                          "warn" if bad else "good")
                 note(game, "story", a, hero)
                 heard = True
         elif not heard:
-            speak(game, a, "c_shame" if bad else "c_story", "talk")
+            speak(game, a, "c_shame" if bad else "c_story", "talk", her=hero.female)
         st["told"][key] = st["told"].get(key, 0) + 1
         if len(st["told"]) > 60:
             del st["told"][next(iter(st["told"]))]
@@ -1181,7 +1183,7 @@ def quiet_hour(game, sq, men) -> bool:
     if b.weapon is not None and spare_ammo(game, a, b) and willing(game, a, b)[0]:
         from .ammo import hand_over
         if cheb(a, b) <= 2 and hand_over(game, a, b, b.weapon, 1):
-            credit(game, a, b, 1, "shared his ammunition")
+            credit(game, a, b, 1, f"shared {a.his} ammunition")
             note(game, "ammo", a, b)
             if b.is_player:
                 _narrate(game, f"{a.rank_short} {a.last_name} counts {a.his} clips, and passes one across to you.")
@@ -1198,7 +1200,7 @@ def quiet_hour(game, sq, men) -> bool:
         if it is None or not willing(game, a, b, drilled=False)[0]:
             continue
         if b.is_player:
-            what = "a ration" if tool == "ration" else "his canteen"
+            what = "a ration" if tool == "ration" else f"{a.his} canteen"
             if ask(game, a, "share", key, "", f"offers {what}", 40, 2, 60, tool=tool) is not None:
                 return True
             continue
@@ -1215,7 +1217,7 @@ def quiet_hour(game, sq, men) -> bool:
     # ---- a word for you where it counts
     if b.is_player and game.duty.rep < 0 and (esteem(game, a, b) > 30 or inspiration(game, a, b) > 0.4) and \
             a is not sq.leader and t - state(game)["clock"].get("word", -9999) > 900:
-        if words(game, a, "c_word", "word", 2, gap=900):
+        if words(game, a, "c_word", "word", 2, gap=900, her=b.female):
             game.duty.rep = min(0.0, game.duty.rep + 2.0)
             note(game, "word", a, b)
             return True
@@ -1298,7 +1300,7 @@ def _ans_spare(game, q, a, yes, how):
         if ok:
             _narrate(game, f"You pass {q['name']} " + {"ammo": "ammunition", "ration": "a ration",
                                                          "canteen": "your canteen"}[what] + ".")
-            PP.like(game, a, 4, "you gave him what you had when he was short")
+            PP.like(game, a, 4, f"you gave {a.him} what you had when {a.he} was short")
     elif yes is False:
         owe = a.ai.setdefault("owe", {})
         owe[p.id] = max(-5, owe.get(p.id, 0) - 1)
@@ -1343,7 +1345,7 @@ def teach(game, a, b) -> None:
         use(game, b, "fieldcraft", 0.05)
     except Exception:
         pass
-    credit(game, a, b, 1, "showed him the ropes")
+    credit(game, a, b, 1, f"showed {b.him} the ropes")
     b.ai["shown"] = game.turn
 
 
@@ -1358,7 +1360,7 @@ def share(game, a, b, tool) -> bool:
         b.morale = min(100.0, b.morale + 5)
         if game.is_dark:
             game.map.lights.append((b.x, b.y, 1, game.turn + 8))
-        credit(game, a, b, 1, "gave him a smoke")
+        credit(game, a, b, 1, f"gave {b.him} a smoke")
         note(game, "smoke_share", a, b)
         return True
     it = N._spare(a, tool)
@@ -1372,7 +1374,7 @@ def share(game, a, b, tool) -> bool:
         a.consume_use(it)
         N.of(b)["thirst"] *= 0.4
         b.stamina = min(100.0, b.stamina + 5)
-    credit(game, a, b, 1, "shared what he had")
+    credit(game, a, b, 1, f"shared what {a.he} had")
     note(game, "food" if tool == "ration" else "water", a, b)
     b.morale = min(100.0, b.morale + 2)
     return True
@@ -1386,7 +1388,7 @@ def _ans_share(game, q, a, yes, how):
         _narrate(game, f"{q['name']} " + {"ration": f"digs a ration out of {a.his} pack for you.",
                                            "cigarettes": "lights one and hands it to you."}.get(
             q["data"]["tool"], f"passes you {a.his} canteen."))
-        PP.like(game, a, 1.5, "you took what he offered")
+        PP.like(game, a, 1.5, f"you took what {a.he} offered")
     elif yes is False:
         speak(game, a, "c_suit")
         PP.like(game, a, -0.5)

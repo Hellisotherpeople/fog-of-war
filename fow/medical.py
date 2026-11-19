@@ -371,7 +371,7 @@ def finish_surgery(game, surgeon, patient):
         b.dead = True
         b.cause = "wounds, on the operating table"
         game.kill(patient, None)
-        game.msg("The surgeon straightens up and shakes his head.", "death") if (patient.is_player or
+        game.msg(f"The surgeon straightens up and shakes {getattr(surgeon, 'his', 'his')} head.", "death") if (patient.is_player or
                                                                                  game.can_see(patient.x, patient.y)) else None
         return "died"
     for w in b.wounds:

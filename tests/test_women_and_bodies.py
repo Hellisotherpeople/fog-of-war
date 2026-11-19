@@ -67,25 +67,23 @@ def test_women_are_in_the_red_armys_line_and_in_nobody_elses(kursk, bocage):
 
 
 def test_the_women_snipers_come_with_the_school_and_are_good_because_of_it(kursk):
+    # a handful before the school, then a few in a hundred: two thousand graduates among the Red Army's
+    # hundreds of thousands of snipers were never one in eight (a section of them is the special unit)
+    early, mid, late = (W.share("ussr", "sniper", y) for y in (1942.8, 1943.8, 1944.5))
+    assert 0 < early < mid < late <= 0.03 and SPECIAL["women_snipers"]["years"][0] == W.SCHOOL
     with _at(kursk, 1942.8):
         before = [make_soldier(kursk, "ussr", "sniper") for _ in range(400)]
+        many = [make_soldier(kursk, "ussr", "sniper", woman=True) for _ in range(25)]
     with _at(kursk, 1944.5):
         after = [make_soldier(kursk, "ussr", "sniper") for _ in range(400)]
-    early, late = sum(a.female for a in before) / 400, sum(a.female for a in after) / 400
-    assert early < 0.06 < late < 0.25                    # a handful, then a real share
+        grads = [make_soldier(kursk, "ussr", "sniper", woman=True) for _ in range(25)]
+    assert sum(a.female for a in before) <= sum(a.female for a in after) + 6 and sum(a.female for a in after) < 24
     # a graduate has the school's floors under her; the few before it learned where the men did, and it
     # shows: whatever the school gave, it was not being a woman
     marks = lambda people: statistics.mean(a.skills["marksmanship"] for a in people)     # noqa: E731
-    grads = [a for a in after if a.female]
     men = [a for a in after if not a.female]
-    assert all(a.ai.get("school") for a in grads) and not any(a.ai.get("school") for a in before + men)
+    assert all(a.female and a.ai.get("school") for a in grads) and not any(a.ai.get("school") for a in before + many + men)
     assert marks(grads) > marks(men) + 0.15
-    many = []
-    with _at(kursk, 1942.8):
-        while len(many) < 25:
-            a = make_soldier(kursk, "ussr", "sniper")
-            if a.female:
-                many.append(a)
     assert abs(marks(many) - marks([a for a in before if not a.female])) < 0.5
 
 
@@ -230,3 +228,103 @@ def test_the_tables_name_units_and_jobs_that_exist():
     assert W.regiment("po2", 1942.6, 0.0).startswith("588th") and W.regiment("po2", 1943.5, 0.0).startswith("46th")
     assert W.regiment("po2", 1942.0, 0.0) is None and W.regiment("po2", 1943.5, 0.99) is None
     assert W.regiment("pe2", 1944.0, 0.0).startswith("125th") and W.regiment("il2", 1944.0, 0.0) is None
+
+
+# ---------------------------------------------------------------- what is said of her, and what she says
+def _said_of(kursk, nation, key, her, n=30):
+    """The English of what a soldier of that army says of somebody under `key` (comrades.speak), n times."""
+    from fow import comrades, speechdir
+    speechdir.attend(kursk)
+    p, was = kursk.player, kursk.turn
+    a = make_soldier(kursk, nation, "rifleman")
+    a.x, a.y = p.x + 1, p.y
+    out = set()
+    try:
+        for _ in range(n):
+            kursk.turn += 400                               # (long enough that he will say it again)
+            out.add(comrades.speak(kursk, a, key, "talk", her=her, name="Petrova", nick="Lynx"))
+    finally:
+        kursk.turn, speechdir.CURRENT = was, None
+    return out - {None}
+
+
+def test_a_line_about_one_person_is_said_of_a_woman_as_of_a_woman(kursk):
+    from fow import people
+    from fow.data.chatter import C
+    from fow.data.lines import X
+    from fow.data.phrases import P, lang, phrase
+    from fow.translate import english
+    # the tables themselves hold no marks: a line is what it always was, and its woman's form is put by
+    lines = [x for t in X.values() for lst in t.values() for x in lst] + \
+        [x for t in (P, C) for by in t.values() for lst in by.values() for x in lst]
+    assert not any("|" in x or "<" in x for x in lines)
+    assert all(sum(len(d) for d in t.values()) > 150 for t in (W.OF_HER, W.HER_EN, W.SPOKEN))
+    for table in (W.OF_HER, W.SPOKEN):
+        for lg, forms in table.items():
+            for his, hers in forms.items():
+                assert his != hers and "|" not in hers and "{" not in hers.replace("{name}", "").replace(
+                    "{nick}", "").replace("{n}", "").replace("{sweet}", ""), (lg, his, hers)
+    # of a man the line as it stands, of a woman hers - in any army's mouth, and in the English beside it
+    for nation in ("usa", "ussr", "germany", "poland", "finland", "japan"):
+        for key in ("c_rally", "c_shame", "c_shirk", "c_wont"):
+            his, hers = _said_of(kursk, nation, key, False), _said_of(kursk, nation, key, True)
+            assert his and hers, (nation, key)
+            assert any(HE.search(x) for x in his), (nation, key, his)
+            assert not any(HE.search(x) for x in hers), (nation, key, hers)
+    she = make_soldier(kursk, "ussr", "medic", woman=True)
+    he = make_soldier(kursk, "ussr", "rifleman")
+    for teller in (he, make_soldier(kursk, "usa", "rifleman"), make_soldier(kursk, "france", "partisan")):
+        for table, key in ((people.ABOUT_LEADER, "about_leader_fine"), (people.ABOUT_LEADER, "about_leader_drunk"),
+                           (people.REPUTE, "repute_leader"), (people.REPUTE, "repute_dud")):
+            hers, his = (people._line(teller, table, key, of=who, n="He") for who in (she, he))
+            lg, raw = lang(teller.nation), women.plain(lang(teller.nation), hers.replace("He", "{n}"))
+            en = hers.replace("He", "", 1) if lg == "en" else women.gloss(lg, raw, english(teller.nation, raw))
+            assert en and not HE.search(en.replace("{n}", "")), (key, hers, en)      # (He is the leader's name)
+            assert his == people._line(teller, table, key, n="He")          # (and a man's is untouched)
+    for key in ("t_help", "t_evac", "t_rally", "murder"):
+        for nation in ("usa", "ussr", "poland"):
+            his, hers = phrase(random.Random(3), nation, key), phrase(random.Random(3), nation, key, her=True)
+            assert his != hers and hers == women.of_her(she, lang(nation), his), (nation, key)
+            assert not HE.search(english(nation, hers) or hers), (nation, hers)
+    # a line with no mark in it is nobody's but its own
+    for nation, line in (("usa", "Contact front!"), ("ussr", "Granata!"), ("germany", "Handgranate!")):
+        assert women.of_her(she, lang(nation), line) == line and women.spoken(she, line) == line
+    assert W.share("ussr", "medic", 1943.5, W.AFLOAT) == 0 < W.share("ussr", "medic", 1943.5)
+
+
+def test_a_woman_says_it_her_own_way_and_has_somebody_at_home(kursk):
+    from fow import flavor, people, speechdir
+    from fow.entities import Item
+    from fow.translate import english
+    she = make_soldier(kursk, "ussr", "medic", woman=True)
+    he = make_soldier(kursk, "ussr", "medic", woman=False)
+    # the past tense and the short adjective are hers, in every line that has them; and mean what his mean
+    for nation, lg in (("ussr", "ru"), ("poland", "pl"), ("france", "fr"), ("italy", "it")):
+        a = Actor(nation, "medic", 1, "Test One")
+        a.female = True
+        b = Actor(nation, "medic", 1, "Test Two")
+        assert len(W.SPOKEN[lg]) >= 10
+        for his, hers in W.SPOKEN[lg].items():
+            assert women.spoken(a, his) == hers and women.spoken(b, his) == his and women.plain(lg, hers) != hers
+            if english(nation, his):
+                assert english(nation, hers, True), (lg, hers)
+    she.say("Zhivoy! Tol'ko zadelo!", kursk.turn)
+    he.say("Zhivoy! Tol'ko zadelo!", kursk.turn)
+    assert she.shout[0].startswith("Zhivaya!") and he.shout[0].startswith("Zhivoy!")
+    # a line with a blank in it, filled, is still hers
+    assert women.spoken(she, "Ivanov lezhit i ne vstayot. Ya proboval.").endswith("Ya probovala.")
+    # somebody at home: a husband or a young man, his letters and his picture, said the way she would say it
+    while not people.life(she)["partner"]:
+        she = make_soldier(kursk, "ussr", "medic", woman=True)
+    man = people.life(she)["partner"]
+    assert man in W.MEN["ussr"] and speechdir.field(speechdir.of(kursk), kursk, she, "sweet", {}) == man
+    speechdir.CURRENT = None
+    assert women.spoken(she, f"Eto moya {man}.") == f"Eto moy {man}." and english("ussr", f"Eto moy {man}.", True)
+    nurse = Actor("usa", "medic", 1, "Mary Test")
+    nurse.female = True
+    assert women.spoken(nurse, "That's my Bill. Ain't she something?") == "That's my Bill. Ain't he something?"
+    assert "husband" in english("ussr", women.spoken(she, "Otpishite... zhene... adres v knizhke..."), True)
+    for _ in range(12):
+        photo = Item("photo")
+        flavor.stamp(kursk, photo, she)
+        assert "young woman" not in photo.data["text"] and "girl" not in photo.data["text"].split(".")[0]

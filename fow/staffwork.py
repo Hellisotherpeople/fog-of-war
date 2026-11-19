@@ -338,7 +338,7 @@ def _rank_change(game, st, p, tr) -> None:
         if said >= 2:
             continue
         key = "c_commission" if officer else "c_stripes_proud" if e >= 15 else "c_stripes_cool" if e < 5 else None
-        if key and C.words(game, m, key, "rank", 1, gap=0):
+        if key and C.words(game, m, key, "rank", 1, gap=0, her=p.female):
             PP.like(game, m, 2.0 if e >= 15 else -1.0)
             C.note(game, "rank", m, p)
             said += 1
@@ -396,7 +396,7 @@ def _in_fight(game, st, p, tr, hq, second, sq) -> None:
                     break
                 clock["wont"] = t
                 C.ask(game, who, "wont", "c_wont", "", f"{m.last_name} won't move: a word?", 25, 1, 120,
-                      man=m.id, name=PP.call_name(m), auto=True)
+                      man=m.id, name=PP.call_name(m), her=m.female, auto=True)
                 break
     # ---- the sergeant, to an officer who is letting them be shot to pieces
     if tr >= 1 and second is not None and C.fit(second) and t - clock.get("advise", -9999) > 180:
@@ -505,7 +505,7 @@ def _in_quiet(game, st, p, tr, hq, second, sq) -> None:
             if m is not None:
                 clock["newman"] = t
                 C.ask(game, second, "newman", "c_newman", f"A word from you would steady {m.him}.",
-                      f"a word with {m.last_name}?", 40, 2, 400, man=m.id, auto=True)
+                      f"a word with {m.last_name}?", 40, 2, 400, man=m.id, her=m.female, auto=True)
         # ---- the man who ran
         if t - clock.get("charge", -9999) > 300 and lull > 60:
             mine = {s.id for s in _squads(game, p)}
@@ -540,7 +540,7 @@ def _in_quiet(game, st, p, tr, hq, second, sq) -> None:
     if orderly is not None and C.free(orderly) and lull > 45:
         from . import needs as N
         n = N.of(p)
-        for need, tool, what in (("hunger", "ration", "a ration"), ("thirst", "canteen", "his canteen")):
+        for need, tool, what in (("hunger", "ration", "a ration"), ("thirst", "canteen", f"{orderly.his} canteen")):
             if n[need] >= N.WANT and t - clock.get("orderly", -9999) > 300 and N._spare(orderly, tool) is not None:
                 clock["orderly"] = t
                 C.ask(game, orderly, "share", "c_orderly", "", f"brings you {what}", 40, 2, 300, tool=tool)
@@ -620,7 +620,7 @@ def _in_quiet(game, st, p, tr, hq, second, sq) -> None:
             for m in seen[:4]:
                 v["seen"].append(m.id)
                 m.morale = min(100.0, m.morale + 10)
-                C.warm(game, m, p, 4, "you came to see him when he was hit")
+                C.warm(game, m, p, 4, f"you came to see {m.him} when {m.he} was hit")
                 if m.squad is not None:
                     m.squad.morale = min(100.0, m.squad.morale + 1)
             if seen:
@@ -648,7 +648,7 @@ def _ans_wont(game, q, a, yes, how):
         m.morale = min(100.0, m.morale + 8 + 1.5 * level(p, "leadership"))
         m.suppression = max(0.0, m.suppression - 15)
         use(game, p, "leadership", 0.2)
-        PP.like(game, m, 3, "you got him moving when he couldn't")
+        PP.like(game, m, 3, f"you got {m.him} moving when {m.he} couldn't")
         game.msg(f"You get a hand on {m.last_name}'s shoulder and tell {m.him} where to go. {m.He} goes.", "good")
     elif yes is None and a is not None and C.fit(a):
         m.morale = min(100.0, m.morale + 6)
@@ -664,14 +664,14 @@ def _ans_advise(game, q, a, yes, how):
     if yes:
         _suppress(game, sq, p)
         if a is not None:
-            PP.like(game, a, 1.5, "you took his advice")
+            PP.like(game, a, 1.5, f"you took {a.his} advice")
         game.msg("You give the word. Every rifle in the section opens up.", "good")
     elif yes is None and a is not None and C.fit(a) and C.esteem(game, a, p) > -20:
         _suppress(game, sq, p)
         post(game, a, "I had them win the fire fight. Somebody had to say it.", 1, kind="fixed",
              opener="c_done_it")
     elif yes is False and a is not None:
-        PP.like(game, a, -2, "you wouldn't hear him")
+        PP.like(game, a, -2, f"you wouldn't hear {a.him}")
 
 
 def _ans_fire(game, q, a, yes, how):
@@ -736,7 +736,7 @@ def _ans_newman(game, q, a, yes, how):
         from .skills import level, use
         m.morale = min(100.0, m.morale + 8 + level(p, "leadership"))
         use(game, p, "leadership", 0.15)
-        PP.like(game, m, 4, "you had a word with him when he was new")
+        PP.like(game, m, 4, f"you had a word with {m.him} when {m.he} was new")
         game.msg(f"You sit down by {m.last_name} for a minute. {m.He} stops shaking.", "good")
     elif yes is None and a is not None and C.fit(a):
         m.morale = min(100.0, m.morale + 5)
@@ -751,7 +751,7 @@ def _ans_charge(game, q, a, yes, how):
     sq = m.squad
     if yes:
         m.morale = max(0.0, m.morale - 10)
-        PP.like(game, m, -15, "you had him charged")
+        PP.like(game, m, -15, f"you had {m.him} charged")
         for o in (sq.members if sq is not None else ()):
             if o is not m and o is not p and o.active:
                 o.morale = min(100.0, o.morale + 2)
@@ -760,7 +760,7 @@ def _ans_charge(game, q, a, yes, how):
                  "info")
     elif yes is False:
         m.morale = min(100.0, m.morale + 6)
-        PP.like(game, m, 5, "you gave him another chance")
+        PP.like(game, m, 5, f"you gave {m.him} another chance")
         game.msg(f"No charge. The sergeant will speak to {m.last_name}; {m.he} gets another chance.", "info")
 
 

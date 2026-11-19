@@ -1760,7 +1760,7 @@ class PlayState:
             ("Y", "Yell", "Call out to nearby soldiers."),
             ("X", "Find nearest person / service", "Add a specialist or HQ visit to T with an arrow and Enter route; terrain passability."),
             ("F7", "Go to objective (stop at contact)", "Carry out routine travel using normal actions and world turns; stop for combat or decisions."),
-            ("A", "Autopilot", "Let him get on with his trade and his orders - medic, fitter, gunner, crewman - or take control again."),
+            ("A", "Autopilot", f"Let {self.game.player.him} get on with {self.game.player.his} trade and {self.game.player.his} orders - medic, fitter, gunner, crewman - or take control again."),
             ("N", "Sleep", "Lie down. The war goes on and wakes you when it matters."),
             ("J", "Diary", "The pocket book: what has happened to you this battle."),
             ("K", "Field manual", "The pages the ground has taught you so far."),
@@ -2897,7 +2897,7 @@ class PlayState:
                     self.begin_target()
                     if self.mode == "target":
                         self.cursor = tgt
-                return ("aim at where he pointed", aim)
+                return (f"aim at where {getattr(by, 'he', 'he')} pointed", aim)
             if k == "dig":
                 return ("dig in here" if p.has_tool("shovel") else "(you've nothing to dig with)", self.cmd_dig)
             if k == "runner" and who is not None:
@@ -2914,7 +2914,7 @@ class PlayState:
                         lambda: self.start_travel(tgt[0], tgt[1], then=back, stop_short=1))
             if k == "scout" and isinstance(tgt, tuple):
                 if t.get("leg") == "out":
-                    return ("creep out to where he pointed", lambda: self.start_travel(tgt[0], tgt[1]))
+                    return (f"creep out to where {getattr(by, 'he', 'he')} pointed", lambda: self.start_travel(tgt[0], tgt[1]))
                 if by is not None:
                     return (f"go back and report to {g.name_of(by)}", lambda: self.start_travel(by.x, by.y,
                                                                                                stop_short=2))
@@ -3685,13 +3685,13 @@ class PlayState:
                         cur = (tgt.x, tgt.y)           # follow him the step he took
                         self.cursor = cur
                     else:
-                        g.msg("He's gone from your sights.", "warn")
+                        g.msg(f"{tgt.He}'s gone from your sights.", "warn")
                         return
             if sum(p.body.hp.values()) < hp0 or p.suppression > sup0 + 25:
                 g.msg("You flinch - the sight picture's gone.", "warn")
                 return
             if not then_fire:
-                g.msg({1: "You bring the sights onto him.", 2: "You settle your breathing and take careful aim.",
+                g.msg({1: f"You bring the sights onto {getattr(tgt, 'him', 'him')}.", 2: "You settle your breathing and take careful aim.",
                        3: "You let half a breath out and hold it.", 4: "The crosshairs sit dead still."}
                       .get(p.aim_turns, "You aim."), "info")
                 return
@@ -3891,7 +3891,7 @@ class PlayState:
             opts = [(f"Put {g.name_of(p.carrying)} down", "down", None, True)]
             from . import medical as MED
             if MED.at_aid_post(g, p):
-                opts.insert(0, (f"Lay him on a cot here", "cot", (200, 220, 160), True))
+                opts.insert(0, (f"Lay {p.carrying.him} on a cot here", "cot", (200, 220, 160), True))
             self.open_popup(Popup("Carrying", opts, self._screen_anchor()), self._carry_choice)
             return
         others = self._wounded_near()
@@ -4225,7 +4225,7 @@ class PlayState:
             t = MED.begin_surgery(g, p, who)
             if t is None:
                 return
-            g.msg("You scrub your hands in a basin of pink water and open him up. (moving or any key stops you)",
+            g.msg(f"You scrub your hands in a basin of pink water and open {who.him} up. (moving or any key stops you)",
                   "info")
             self.auto_wait = t
             self.mark_interrupt()
@@ -5325,7 +5325,7 @@ class PlayState:
         if tool == "shave":
             p.morale = min(100, p.morale + 3)
             p.ai["shaved"] = g.clock                         # (and it shows: looks.stubble)
-            g.msg("You shave in a mess tin of cold water. You look like a man again - an old one.", "info")
+            g.msg(f"You shave in a mess tin of cold water. You look like a {p.man} again - an old one.", "info")
             return self.act(600)
         if tool == "sewing":
             g.msg("You sew a button back on and darn the worst of your socks.", "info")
@@ -5450,7 +5450,12 @@ class PlayState:
                                 "'I'll wait for you. However long it takes.'", "'The harvest was good this year. We miss you.'"],
                      "photo": ["A girl squinting into the sun.", "Your family, stiff in their Sunday best.",
                                "Your brother, in uniform. You haven't heard from him in months."]}[tool]
-            g.msg(rng.choice(lines), "think")
+            text = rng.choice(lines)
+            if p.female:                                  # (the same draw: his line, then hers for it)
+                text = {"A girl squinting into the sun.": "A young man squinting into the sun.",
+                        "'...and the baby has your eyes. Come home to us.'":
+                        "'...and the little one asks where you are. Come home to us.'"}.get(text, text)
+            g.msg(text, "think")
             p.morale = min(100, p.morale + 5)
             return self.act(200)
         if tool == "harmonica":
@@ -5606,7 +5611,7 @@ class PlayState:
             kind, body = it
             if kind == "search" and body is not None:
                 g.msg(f"You {'crawl up to' if p.stance == 2 else 'kneel by'} {body.data.get('name', 'the body')} "
-                      f"and go through his pockets.", "info")
+                      f"and go through {'her' if body.data.get('female') else 'his'} pockets.", "info")
                 self.cmd_inventory(focus_body=body)
             else:
                 self.cmd_inventory()
@@ -5774,7 +5779,7 @@ class PlayState:
             elif act == "other" and target is not None:
                 c = A.treat(g, p, target, it)
                 if c is None:
-                    g.msg("That won't help him right now.", "info")
+                    g.msg(f"That won't help {target.him} right now.", "info")
                 else:
                     self.act(c + 60)
             else:

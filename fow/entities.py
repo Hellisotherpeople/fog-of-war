@@ -249,7 +249,7 @@ def return_thing(m, x, y, it, holder):
 def make_corpse(actor) -> Item:
     c = Item("corpse")
     c.data = dict(name=actor.full_name, nation=actor.nation, side=actor.side,
-                  cause=actor.body.cause, role=actor.role, id=actor.id, inv=actor.invent)
+                  cause=actor.body.cause, role=actor.role, id=actor.id, inv=actor.invent, female=actor.female)
     return c
 
 

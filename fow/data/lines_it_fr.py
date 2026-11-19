@@ -286,7 +286,7 @@ LINES = {
         ],
         "buddy_dead": [
             ("{name} non si muove più...", "{name} isn't moving..."),
-            ("È andato. {name} è andato.", "He's gone. {name} is gone."),
+            ("È {andato|andata}. {name} è {andato|andata}.", "{He|She}'s gone. {name} is gone."),
             ("No, {name}, no...", "No, {name}, no..."),
         ],
         "comfort": [
@@ -298,7 +298,7 @@ LINES = {
         "medic_coming": [
             ("Vengo! Non muoverti!", "Coming! Don't move!"),
             ("Eccomi, sono qui!", "Here I am, I'm here!"),
-            ("Tienilo fermo, arrivo!", "Hold him still, I'm coming!"),
+            ("{Tienilo fermo|Tienila ferma}, arrivo!", "Hold {him|her} still, I'm coming!"),
         ],
         "hit_light": [
             ("Mi hanno beccato!", "They've winged me!"),
@@ -309,7 +309,7 @@ LINES = {
         "hit_bad": [
             ("Mi hanno preso... è brutta!", "They got me... it's bad!"),
             ("Madonna! Aiutatemi!", "Holy Mother! Help me!"),
-            ("Sono ferito! Non lasciatemi!", "I'm hit! Don't leave me!"),
+            ("Sono <ferito|ferita>! Non lasciatemi!", "I'm hit! Don't leave me!"),
             ("Mamma! Mamma!", "Mother! Mother!"),
             ("Portatemi via di qui!", "Get me out of here!"),
         ],
@@ -324,7 +324,7 @@ LINES = {
             ("Gesù... Gesù mio...", "Jesus... my Jesus..."),
         ],
         "moan_weak": [
-            ("Sono stanco... tanto stanco...", "I'm tired... so tired..."),
+            ("Sono <stanco... tanto stanco|stanca... tanto stanca>...", "I'm tired... so tired..."),
             ("Non sento più le gambe...", "I can't feel my legs..."),
             ("C'è qualcuno...?", "Is anybody there...?"),
         ],
@@ -397,7 +397,7 @@ LINES = {
         # ------------------------------------------------------------ a quiet hour
         "rain": [
             ("Piove. Ci mancava questa.", "Rain. That's all we needed."),
-            ("Sono bagnato fino alle ossa.", "I'm soaked to the bone."),
+            ("Sono <bagnato|bagnata> fino alle ossa.", "I'm soaked to the bone."),
             ("Piove sempre sulla fanteria.", "It always rains on the infantry."),
         ],
         "snow": [
@@ -566,7 +566,7 @@ LINES = {
         "th_letter": [
             ("Da tre settimane niente posta.", "Three weeks and no mail."),
             ("Oggi arriva la posta. Forse.", "The mail comes today. Maybe."),
-            ("Ha scritto! {sweet} ha scritto!", "She's written! {sweet} has written!"),
+            ("Ha scritto! {sweet} ha scritto!", "<She|He>'s written! {sweet} has written!"),
             ("La so a memoria, la lettera.", "I know the letter by heart."),
             ("Rispondo a {sweet}. Hai una matita?", "I'm answering {sweet}. Got a pencil?"),
         ],
@@ -892,7 +892,7 @@ LINES = {
         ],
         "buddy_dead": [
             ("{name} bouge plus...", "{name} isn't moving..."),
-            ("Il y est resté. {name} y est resté.", "He's gone. {name} is gone."),
+            ("{Il y est resté|Elle y est restée}. {name} y est {resté|restée}.", "{He|She}'s gone. {name} is gone."),
             ("Non, {name}, non...", "No, {name}, no..."),
         ],
         "comfort": [
@@ -904,7 +904,7 @@ LINES = {
         "medic_coming": [
             ("Je viens! Bouge pas!", "Coming! Don't move!"),
             ("Me voilà, je suis là!", "Here I am, I'm here!"),
-            ("Tenez-le, j'arrive!", "Hold him, I'm coming!"),
+            ("Tenez-{le|la}, j'arrive!", "Hold {him|her}, I'm coming!"),
         ],
         "hit_light": [
             ("Ils m'ont eu!", "They've winged me!"),
@@ -915,7 +915,7 @@ LINES = {
         "hit_bad": [
             ("J'en ai pris une... c'est grave!", "I've stopped one... it's bad!"),
             ("Au secours! Me laissez pas!", "Help! Don't leave me!"),
-            ("Je suis blessé! Brancardier!", "I'm wounded! Stretcher-bearer!"),
+            ("Je suis <blessé|blessée>! Brancardier!", "I'm wounded! Stretcher-bearer!"),
             ("Maman! Maman!", "Mother! Mother!"),
             ("Sortez-moi de là!", "Get me out of here!"),
         ],
@@ -930,7 +930,7 @@ LINES = {
             ("Jésus... mon Jésus...", "Jesus... my Jesus..."),
         ],
         "moan_weak": [
-            ("Je suis fatigué... si fatigué...", "I'm tired... so tired..."),
+            ("Je suis <fatigué... si fatigué|fatiguée... si fatiguée>...", "I'm tired... so tired..."),
             ("Je sens plus mes jambes...", "I can't feel my legs..."),
             ("Y a quelqu'un...?", "Is anybody there...?"),
         ],
@@ -1166,8 +1166,8 @@ LINES = {
         "th_letter": [
             ("Trois semaines sans courrier.", "Three weeks and no mail."),
             ("Le vaguemestre passe aujourd'hui.", "The post corporal comes today."),
-            ("Elle a écrit! {sweet} a écrit!", "She's written! {sweet} has written!"),
-            ("Je la sais par cœur, sa lettre.", "I know her letter by heart."),
+            ("<Elle|Il> a écrit! {sweet} a écrit!", "<She|He>'s written! {sweet} has written!"),
+            ("Je la sais par cœur, sa lettre.", "I know <her|his> letter by heart."),
             ("Je réponds à {sweet}. T'as un crayon?", "I'm answering {sweet}. Got a pencil?"),
         ],
         "th_boot": [
@@ -1268,10 +1268,10 @@ _MORE = {
         "letter_bad": [
             ("...Hanno bombardato il paese.", "...They've bombed the village."),
             ("...Il babbo è morto. A marzo.", "...Father's dead. In March."),
-            ("...Non mi aspetta più.", "...She isn't waiting any more."),
+            ("...Non mi aspetta più.", "...<She|He> isn't waiting any more."),
         ],
         "photo": [
-            ("Guarda. Questa è {sweet}.", "Look. This is {sweet}."),
+            ("Guarda. <Questa|Questo> è {sweet}.", "Look. This is {sweet}."),
             ("{sweet}. Ci sposiamo dopo la guerra.", "{sweet}. We'll marry after the war."),
         ],
         "shock": [
@@ -1307,7 +1307,7 @@ _MORE = {
         "bleeding": [
             ("Fermatelo! Fermate il sangue!", "Stop it! Stop the blood!"),
             ("Una benda! Presto, una benda!", "A dressing! Quick, a dressing!"),
-            ("Sono tutto bagnato di sangue...", "I'm wet through with blood..."),
+            ("Sono <tutto bagnato|tutta bagnata> di sangue...", "I'm wet through with blood..."),
         ],
         "hit_bad": [
             ("Mi hanno aperto in due!", "They've torn me open!"),
@@ -1387,7 +1387,7 @@ _MORE = {
         "letter_bad": [
             ("...Ils ont bombardé le village.", "...They've bombed the village."),
             ("...Le père est mort. En mars.", "...Father's dead. In March."),
-            ("...Elle m'attend plus.", "...She isn't waiting any more."),
+            ("...<Elle|Il> m'attend plus.", "...<She|He> isn't waiting any more."),
         ],
         "photo": [
             ("Regarde. C'est {sweet}.", "Look. This is {sweet}."),
@@ -1426,7 +1426,7 @@ _MORE = {
         "bleeding": [
             ("Arrêtez ça! Arrêtez le sang!", "Stop it! Stop the blood!"),
             ("Un pansement! Vite, un pansement!", "A dressing! Quick, a dressing!"),
-            ("Je suis tout mouillé de sang...", "I'm wet through with blood..."),
+            ("Je suis <tout mouillé|toute mouillée> de sang...", "I'm wet through with blood..."),
         ],
         "hit_bad": [
             ("Ils m'ont ouvert en deux!", "They've torn me open!"),

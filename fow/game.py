@@ -449,6 +449,9 @@ class Game:
                      if SPECIAL[k]["role"] == p.role or self.rng.random() < 0.3]
             if cands and self.rng.random() < 0.04:
                 unit = self.rng.choice(cands)
+                from .data import women as W
+                if (p.female and unit in W.MEN_ONLY) or (su.get("sex") == "man" and W.women_only(unit)):
+                    unit = None            # (not somewhere she - or he - was ever sent: the dice stand, the posting doesn't)
         if unit and str(unit).startswith("notable:"):
             self._join_notable(p, unit.split(":", 1)[1], notes)
             unit = None

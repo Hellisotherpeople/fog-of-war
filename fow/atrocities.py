@@ -55,7 +55,7 @@ def note(game, kind, where=None, detail="", by="you"):
 
 
 def prisoner_shot(game, victim, witness=None):
-    note(game, "prisoner_shot", detail=f"{game.name_of(victim)} had his hands up")
+    note(game, "prisoner_shot", detail=f"{game.name_of(victim)} had {victim.his} hands up")
     if witness is not None and witness.active and game.rng.random() < 0.5:
         witness.morale = max(0.0, witness.morale - 1)
 

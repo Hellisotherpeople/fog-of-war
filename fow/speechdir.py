@@ -258,6 +258,7 @@ class Director:
         self.answering = False       # a queued answer is being spoken
         self.foe: dict = {}          # side -> (turn, the nation it is fighting)
         self.pows: list = []         # ids of prisoners already told to keep their hands up
+        self.her = None              # (text, turn) of a line just chosen that is about a woman
         self.stats = {"dropped": 0, "screams_capped": 0, "echoes": 0}
 
     # (older saves, and anything this version adds later)
@@ -482,8 +483,8 @@ def field(d, game, a, name, fmt):
     if name == "town":
         return _life(a)["town"] or None
     if name == "sweet":
-        # (the lines with a sweetheart in them are a man's about his girl: a woman keeps hers to herself)
-        return None if a.female else _life(a)["partner"] or None
+        # (whoever is waiting: his girl, her man - the lines are written both ways, and Actor.say takes hers)
+        return _life(a)["partner"] or None
     if name == "nick":
         st = game.__dict__.get("renown")                    # (renown.title, without starting the record)
         return st["nick"] if st and st.get("nick") and st.get("score", 0) >= 14 else None
@@ -491,11 +492,26 @@ def field(d, game, a, name, fmt):
 
 
 # ====================================================================================== choosing a line
+def _of_her(nation, text):
+    """The line as it is said of a woman, where the tables have it both ways (data/women.py)."""
+    from .data.phrases import lang
+    from .data.women import of_her
+    return of_her(lang(nation), text)
+
+
 def choose(d, game, a, base, var=None, fmt=None, fallback=None, near=None):
     """A line of `base` for this man now: (text, key) - or (fallback, base) if there is nothing better.
 
     var: a context the caller insists on ('second', 'again', 'charge'); otherwise one that fits him is taken
-    six times in ten.  The draw is from his own bag (the army's, if he is too far off to be remembered)."""
+    six times in ten.  The draw is from his own bag (the army's, if he is too far off to be remembered).
+    fmt['her']: the line is about one person, and she is a woman ('After her!')."""
+    text, key = _choose(d, game, a, base, var, fmt, fallback, near)
+    # (what was just said of a woman, for the English of it: translate.line)
+    d.her = (text, game.turn) if text and fmt and fmt.get("her") else None
+    return text, key
+
+
+def _choose(d, game, a, base, var=None, fmt=None, fallback=None, near=None):
     t = game.turn
     rng = d.dice(t)
     nation = a.nation
@@ -544,7 +560,7 @@ def choose(d, game, a, base, var=None, fmt=None, fallback=None, near=None):
             foe = foe or _foe(d, game, a)
             if need != foe:
                 continue
-        text = lines[i]
+        text = _of_her(nation, lines[i]) if fmt.get("her") else lines[i]
         if fields[i]:
             vals = {}
             for f in fields[i]:
@@ -597,8 +613,21 @@ class _Anyone:
         self.x = self.y = 0
 
 
-def pick_for_army(nation, base, legacy):
-    """phrase(rng, nation, key) has no man to ask about: the army's own bag, and no context."""
+def pick_for_army(nation, base, legacy, her=False):
+    """phrase(rng, nation, key) has no man to ask about: the army's own bag, and no context.
+    her: the line is about one person, and she is a woman."""
+    text = _pick_for_army(nation, base, legacy)
+    if her and text:
+        text = _of_her(nation, text)
+        d = CURRENT.__dict__.get("_speechdir") if CURRENT is not None else None
+        if d is not None:
+            d.her = (text, CURRENT.turn)
+            if d.fresh is not None:
+                d.fresh = (text, d.fresh[1])
+    return text
+
+
+def _pick_for_army(nation, base, legacy):
     game = CURRENT
     if not ENABLED or game is None:
         return legacy
@@ -710,6 +739,21 @@ def stage(game, a, text, turn, duration, voice, tone):
         return text, duration, voice, tone, None, None
 
 
+def _hers(a, text):
+    """The line as she says it, if she is one and her language shows it (women.spoken)."""
+    if not a.female or not text:
+        return text
+    from .women import spoken
+    return spoken(a, text)
+
+
+def _plain(a, text):
+    """The line as the tables have it: his, of him."""
+    from .data.phrases import lang
+    from .women import plain
+    return plain(lang(a.nation), text)
+
+
 def _stage(d, game, a, text, turn, duration, voice, tone):
     global LAST
     fresh = d.fresh
@@ -718,6 +762,11 @@ def _stage(d, game, a, text, turn, duration, voice, tone):
         key = fresh[1]
     else:
         key = _index().get(text)
+    her = d.__dict__.get("her")
+    her = her is not None and her[1] == turn and (her[0] == text or _plain(a, her[0]) == _plain(a, text))
+    if key is None and (a.female or her):       # (a woman's form of a line, or a line said of one: the same line)
+        was = _plain(a, text)
+        key = fresh[1] if fresh is not None and _plain(a, fresh[0]) == was else _index().get(was)
     LAST = key
     voc = None
     from .data.lines import WORDLESS
@@ -764,7 +813,7 @@ def _stage(d, game, a, text, turn, duration, voice, tone):
             if faint and base not in ("dying", "shock"):
                 got = choose(d, game, a, "moan_weak", near=True) if rng.random() < 0.6 else (None, None)
                 if got[0]:
-                    text, key, voc = got[0], got[1], None
+                    text, key, voc = _hers(a, got[0]), got[1], None
                 else:
                     voc = "moan" if rng.random() < 0.7 else "whimper"
                     text, key = _voc_text(d, m, voc), "voc"
@@ -788,9 +837,9 @@ def _stage(d, game, a, text, turn, duration, voice, tone):
         mine = any(s[0] == text and turn - s[1] <= SELF_WINDOW for s in m.said)
         echo = any(s[0] == text and turn - s[1] <= ECHO_WINDOW and s[3] != a.id for s in c[4])
         if mine or echo:
-            got = choose(d, game, a, base, near=True)
-            if got[0] and got[0] != text:
-                text, key = got
+            got = choose(d, game, a, base, near=True, fmt={"her": True} if her else None)
+            if got[0] and _hers(a, got[0]) != text:
+                text, key = _hers(a, got[0]), got[1]
             elif echo and not you and not cry:
                 d.stats["echoes"] += 1
                 return None
@@ -942,6 +991,8 @@ def _stage(d, game, a, text, turn, duration, voice, tone):
             text = _voc_text(d, m, voc, avoid=text)
         m.voc += 1
         voice = ""
+    elif a.female:
+        text = _hers(a, text)                               # (a line chosen again here is still hers to say)
 
     c[1] += 1
     c[2] += 1 if loud else 0
@@ -954,6 +1005,7 @@ def _stage(d, game, a, text, turn, duration, voice, tone):
         del m.said[0]
     LAST = key
     _respond(d, game, a, base, key, turn, rng, dist)
+    d.her = (text, turn) if her else None                   # (for the English of it: translate.line is next)
     return text, duration, voice, tone, voc, deco
 
 
@@ -1326,7 +1378,7 @@ def _idle(d, game, a, men, sq, t, rng, p):
         names = [k for k in THREADS if pool(a.nation, k)[0]]
         if names:
             k = names[(a.id * 7 + d.seed) % len(names)]
-            if k == "th_letter" and (not lf["partner"] or a.female):
+            if k == "th_letter" and not lf["partner"]:
                 k = names[(a.id * 7 + d.seed + 1) % len(names)]
             m.thread = [k, 0, t]
     if m.thread is not None and t >= m.thread[2]:
@@ -1426,7 +1478,8 @@ def _idle(d, game, a, men, sq, t, rng, p):
               else None, tone, 4)
         return
     base, _, var = topic.partition(".")
-    speak(game, a, base, var or None, tone if base != "feet" else None, 4)
+    speak(game, a, base, var or None, tone if base != "feet" else None, 4,
+          {"her": True} if base.startswith("you_") and p.female else None)     # (said to you, and you are a woman)
 
 
 def banter_pair(game, a, legacy):

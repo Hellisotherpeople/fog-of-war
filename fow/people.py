@@ -224,11 +224,14 @@ def _line(a, table, key, of=None, **kw):
     rng = random.Random(zlib.crc32(f"{a.id}:{key}".encode()))
     native = (P.get(key) or {}).get(lang(a.nation))
     lst = native or (P.get(key) or {}).get("en") or table[key]
-    text = rng.choice(lst).format(**kw)
-    if of is not None and getattr(of, "female", False) and (not native or lang(a.nation) == "en"):
-        from .women import about
-        text = about(of, text)
-    return text
+    text = rng.choice(lst)
+    if of is not None and getattr(of, "female", False):
+        from . import women
+        said = women.of_her(of, lang(a.nation) if native else "en", text)
+        if said == text and lst is table.get(key):
+            said = women.about(of, text)          # (the plain English above, written before anyone asked)
+        text = said                               # (before the name goes in: He is a Chinese surname)
+    return text.format(**kw)
 
 
 def regard(game, a) -> float:

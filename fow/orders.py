@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import math
 
+from .women import about as _of
+
 # what failure costs, by army, as it escalates: (a first failure, on report (three), the last straw (five))
 SANCTION = {
     "usa": ("a chewing-out, and extra duty - KP or the latrines", "company punishment under the 104th Article "
@@ -390,8 +392,8 @@ def book(game) -> list:
                         who=f"{t['by_name']}" + (f", {t['by_role'].lower()}" if t.get("by_role") else ""),
                         how=how, text=text + (" (Deadline paused: " + t['compliance'] + ".)" if t.get('compliance') else ""),
                         issued=t["issued"], due=t["deadline"],
-                        reward=("his trust" if r < 3 else "his trust, and a line in your record") +
-                        f" ({PRAISE.get(nat, 'he will remember it')})",
+                        reward=_of(duty._actor(game, t["by"]), ("his trust" if r < 3 else "his trust, and a line in your record") +
+                                   f" ({PRAISE.get(nat, 'he will remember it')})"),
                         penalty=f"a strike against you: {sanction(t.get('by_nation', nat), next_level, p.rank)}",
                         urgent=t["kind"] in ("down", "help", "fire", "come"), point=duty.task_point(game, t),
                         authority=t.get("authority", issuer_rank(game, t)), task=t))
