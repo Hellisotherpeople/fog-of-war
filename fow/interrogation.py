@@ -29,6 +29,10 @@ METHODS = {
     "pressure": ("A little pressure", 500, 0.20, "quick, and he may say anything"),
 }
 
+_DID = {"ask": "You ask him.", "cigarette": "You give him a cigarette and a light.",
+        "brew": "You give him a mug of something hot.", "separate": "You take him away from his mates.",
+        "pressure": "You put a little pressure on him."}
+
 ROLE_VALUE = {"officer": 4, "company_commander": 5, "battalion_commander": 6, "radioman": 4, "intel": 5,
               "squad_leader": 3, "platoon_sergeant": 3, "first_sergeant": 3, "sergeant_major": 4,
               "engineer": 2, "medic": 1, "at_soldier": 2, "mortarman": 2}
@@ -121,7 +125,7 @@ def _do(ps, a, method):
     if a.side == g.player.side:
         chance *= 0.6
     use(g, p, "languages", 0.1)
-    g.msg(f"You {METHODS[method][0].lower()} {a.him}.", "info")
+    g.msg(about(a, _DID.get(method) or f"You {METHODS[method][0].lower()}."), "info")
     if g.rng.random() > min(0.92, chance):
         _tell(g, a, g.rng.choice(["He shakes his head.", "He says his name, rank and number, and stops.",
                             "He looks past you and says nothing.", "He shrugs. He has told it all before."]),

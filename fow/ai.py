@@ -2917,7 +2917,7 @@ def medic_act(game, a, vis, near_enemy=999) -> int | None:
         c = MED.first_aid(game, a, best) if MED.can_help(game, a, best) else None
         if c:
             if best.is_player and game.rng.random() < 0.5:
-                a.say(phrase(game.rng, a.nation, "medic_comfort"), game.turn, tone="talk")
+                a.say(phrase(game.rng, a.nation, "medic_comfort", her=best.female), game.turn, tone="talk")
             return c
         # nothing more to be done here: carry him out of it
         if best.downed and best.body.bleed_rate() < 0.3:
@@ -2927,7 +2927,7 @@ def medic_act(game, a, vis, near_enemy=999) -> int | None:
         return None
     if a.ai.get("coming_shout", -99) < game.turn - 30:
         a.ai["coming_shout"] = game.turn
-        a.say(phrase(game.rng, a.nation, "medic_coming"), game.turn)
+        a.say(phrase(game.rng, a.nation, "medic_coming", her=best.female), game.turn)
     target = sightings[best.id][0]
     if max(abs(a.x - target[0]), abs(a.y - target[1])) <= 1 and target != best.pos:
         sightings.pop(best.id, None)

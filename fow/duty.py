@@ -21,6 +21,7 @@ import math
 
 from . import translate
 from .data.phrases import lang, phrase
+from .women import about as _of
 
 # how seriously each army took the killing of prisoners (and whether an officer would act on it)
 CARES_POW = {"usa": 1.0, "uk": 1.0, "canada": 1.0, "australia": 0.9, "newzealand": 1.0, "india": 0.9,
@@ -69,7 +70,7 @@ def standing_word(rep: float) -> str:
     if rep > -15:
         return "Nobody's sure about you yet."
     if rep > -40:
-        return "Your sergeant's got his eye on you."
+        return "Your sergeant's got an eye on you."
     if rep > -70:
         return "You're in serious trouble."
     return "Your standing with the unit is very poor."
@@ -169,9 +170,9 @@ class Duty:
         return min(ws, key=lambda s: max(abs(s.x - p.x), abs(s.y - p.y)))
 
     # ------------------------------------------------------------ speaking
-    def _say(self, game, sup, key, english):
-        """He shouts it (in his language); you read it in the orders panel."""
-        spoken = phrase(game.rng, sup.nation, key) if lang(sup.nation) != "en" else english
+    def _say(self, game, sup, key, english, her=False):
+        """He shouts it (in his language); you read it in the orders panel.  her: it is about a woman."""
+        spoken = phrase(game.rng, sup.nation, key, her) if lang(sup.nation) != "en" else english
         sup.say(spoken, game.turn, 3)
         game.msg(f"{sup.rank_short} {sup.last_name}: '{game.player.last_name}! {english}'", "shout")
 
@@ -216,7 +217,9 @@ class Duty:
                        _priority_checked=game.turn,
                        issued=game.turn, deadline=game.turn + allowance,
                        nagged=False, **data))
-        self._say(game, sup, TASK_PHRASE[kind], self.told(game, ts[-1]))
+        self._say(game, sup, TASK_PHRASE[kind], self.told(game, ts[-1]),
+                  her=getattr(self._actor(game, target) if isinstance(target, int) else
+                              game.player if kind == "down" else None, "female", False))
         game.update_orders(force=True)
 
     def told(self, game, t) -> str:
@@ -423,7 +426,7 @@ class Duty:
                 if t.get("tried"):
                     done = True
                 else:
-                    return self._fail(game, t, "He died while you stood there.")
+                    return self._fail(game, t, f"{a.He if a is not None else 'He'} died while you stood there.")
             else:
                 done = a.body.bleed_rate() < 0.1 or a.ai.get("carried_by") is not None or a.ai.get("at_aid") is not None
         elif k == "ammo":
@@ -469,7 +472,7 @@ class Duty:
                 return
             done = max(abs(a.x - p.x), abs(a.y - p.y)) <= 1
             if done:
-                a.say("Got it. Tell him we'll hold." if translate.in_english(a) else "", game.turn, tone="talk")
+                a.say(_of(self._actor(game, t["by"]), "Got it. Tell him we'll hold.") if translate.in_english(a) else "", game.turn, tone="talk")
         elif k == "fetch":
             sup = self._actor(game, t["by"])
             got = p.ai.get("resupplied_turn", -1) >= t["issued"]
@@ -477,7 +480,7 @@ class Duty:
         elif k == "scout":
             if t.get("leg") == "out" and max(abs(tgt[0] - p.x), abs(tgt[1] - p.y)) <= 2:
                 t["leg"] = "back"
-                game.msg("You've had your look. Now get back and tell him.", "info")
+                game.msg(_of(self._actor(game, t["by"]), "You've had your look. Now get back and tell him."), "info")
             sup = self._actor(game, t["by"])
             done = t.get("leg") == "back" and (sup is None or max(abs(sup.x - p.x), abs(sup.y - p.y)) <= 4)
         elif k == "escort":
@@ -490,7 +493,7 @@ class Duty:
                 t["deadline"] = game.turn + max(10, DEADLINE[k] // 2)
                 sup = self._actor(game, t["by"])
                 if sup is not None and sup.active and self.watching(game, sup):
-                    self._say(game, sup, "rebuke", "I gave you an order!")
+                    self._say(game, sup, "rebuke", "I gave you an order!", her=game.player.female)
                     self.rep -= 1
                 return
             return self._fail(game, t)
@@ -525,7 +528,7 @@ class Duty:
         self.failed += 1
         self.strikes += 1
         self.rep -= 4 * STRICT.get(game.player.nation, 1.0)
-        game.msg(why or f"You didn't do what {t['by_name']} told you. He'll remember.", "warn")
+        game.msg(why or f"You didn't do what {t['by_name']} told you. " + _of(self._actor(game, t["by"]), "He'll remember."), "warn")
         self._escalate(game, t["by_name"])
         self.next_task = game.turn + game.rng.randint(40, 100)
         game.update_orders(force=True)
@@ -607,13 +610,13 @@ class Duty:
             self.rep -= 3
         elif n == 2:
             text = "Turn around or I'll shoot you myself!" if harsh else "One more step and I'll have you court-martialled!"
-            sup.say(text if en else phrase(game.rng, sup.nation, "rebuke"), game.turn, 3)
+            sup.say(text if en else phrase(game.rng, sup.nation, "rebuke", her=game.player.female), game.turn, 3)
             game.msg(f"{sup.rank_short} {sup.last_name}: '{text}'", "warn")
             self.rep -= 8
             self.strikes += 1
         elif n >= 3:
             if harsh and game.rng.random() < min(0.9, 0.35 * strict * (n - 2)):
-                game.msg(f"{sup.full_name} raises his weapon at you. He means it.", "death")
+                game.msg(f"{sup.full_name} raises {sup.his} weapon at you. {sup.He} means it.", "death")
                 w = sup.weapon
                 if w is not None and w.t.kind == "gun" and w.loaded > 0:
                     from .actions import fire
@@ -645,8 +648,8 @@ class Duty:
              "delivered": 0.5}.get(kind, 0.0)
         # Treating someone you deliberately hurt cannot farm rehabilitation.
         if v and not (who is not None and who.ai.get("deliberate_friendly_wound") is not None):
-            self.valour(game, v, {"rescue": "bringing a wounded man in under fire" if under_fire else
-                                  "bringing a wounded man in", "patched": "seeing to the wounded under fire",
+            self.valour(game, v, {"rescue": f"bringing a wounded {getattr(who, 'man', 'man')} in under fire" if under_fire else
+                                  f"bringing a wounded {getattr(who, 'man', 'man')} in", "patched": "seeing to the wounded under fire",
                                   "prisoner": "taking prisoners", "delivered": "bringing prisoners in"}[kind])
         for t in self._tasks():
             if who is not None and t.get("target") == who.id:
@@ -719,7 +722,7 @@ class Duty:
         self.task = None
         p = game.player
         if witness is not None and witness.active:
-            witness.say(phrase(game.rng, witness.nation, "murder"), game.turn, 4)
+            witness.say(phrase(game.rng, witness.nation, "murder", her=p.female), game.turn, 4)
         game.msg("Your own side turns its guns on you.", "death")
         game._enemy_arr = {}
         if p.squad is not None and p.squad.leader is p:
@@ -778,7 +781,7 @@ class Duty:
             self.strikes += 2
             game.command.merit -= 6
             if lang(sup.nation) == "en" or phrase(game.rng, sup.nation, "pow_shot"):
-                self._say(game, sup, "pow_shot", "Christ - he'd surrendered!")
+                self._say(game, sup, "pow_shot", f"Christ - {victim.he}'d surrendered!", her=victim.female)
             game.msg(f"{sup.full_name} saw that. There'll be an inquiry.", "warn")
             self._escalate(game, sup.full_name)
             return

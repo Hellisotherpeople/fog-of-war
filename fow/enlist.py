@@ -95,7 +95,7 @@ def tick(game, ms, done):
             nco = next((a for a in game.actors if a.id == ms.get("nco")), None)
             if nco is not None:
                 ms.update(stage="report", stage_at=t,
-                          text=f"Report to {nco.rank_short} {nco.last_name}. Walk up to him (he is by the stores).")
+                          text=f"Report to {nco.rank_short} {nco.last_name}. Walk up to {nco.him} ({nco.he} is by the stores).")
                 game.msg("'Groups good enough,' the sergeant says. 'Now come and tell me so, properly.'", "info")
                 game.update_orders(force=True)
     elif stage == "report":
@@ -111,7 +111,7 @@ def tick(game, ms, done):
                          "goes quiet, that's when to worry.'", "info")
                 game.update_orders(force=True)
         elif t - ms.get("stage_at", t) > 60:
-            game.msg("The sergeant is by the stores, waiting. Walk up to him.", "info")
+            game.msg(f"The sergeant is by the stores, waiting. Walk up to {nco.him}.", "info")
             ms["stage_at"] = t
     elif stage == "patrol":
         if _near(game, p, ms.get("patrol"), 3):

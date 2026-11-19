@@ -97,9 +97,9 @@ def event(game, kind: str, n: int = 1, text: str | None = None) -> None:
         st["stage"] = word
         if word != "noticed" and not st.get("nick"):
             st["nick"] = game.rng.choice(NAMES.get(p.nation, NAMES["usa"]))
-        game.msg(WORDS[word].format(nick=st.get("nick") or "the new man"), "good")
+        game.msg(WORDS[word].format(nick=st.get("nick") or f"the new {p.man}"), "good")
         from . import diary
-        diary.entry(game, "name", WORDS[word].format(nick=st.get("nick") or "the new man"))
+        diary.entry(game, "name", WORDS[word].format(nick=st.get("nick") or f"the new {p.man}"))
 
 
 def title(game) -> str | None:

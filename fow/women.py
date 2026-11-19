@@ -188,13 +188,81 @@ def about(a, text):
     return _HE.sub(lambda m: _SHE[m.group(1)], text)
 
 
+def her(text):
+    """The English of a line that is about one person and nobody else, said of a woman."""
+    return _HE.sub(lambda m: _SHE[m.group(1)], text) if text else text
+
+
+# ---------------------------------------------------------------- what is said of her
+def _tables():
+    """The line tables enter the woman's forms as they load (data.women.enter): see that they have."""
+    from .data import chatter, lines, phrases  # noqa: F401
+    return W
+
+
+def of_her(of, lg: str, line):
+    """A line from the tables as it is said of this person: 'After him!' - 'After her!', 'On ranen!' -
+    'Ona ranena!'.  Only the lines written both ways change (data/women.py: OF_HER).  of: the person, or
+    True where the caller has only been told that she is one."""
+    if not line or not (of is True or getattr(of, "female", False)):
+        return line
+    return _tables().of_her(lg, line)
+
+
+def gloss(lg: str, line, en, woman=True):
+    """The English beside a table line, when the line was said of a woman."""
+    if not woman or not en:
+        return en
+    w = _tables()
+    hit = w.HER_EN.get(lg, {}).get(line)
+    if hit is None:
+        hit = w.OF_HER.get("en", {}).get(en)
+    if hit is None and line in w.OF_HER.get(lg, {}):
+        hit = her(en)
+    return hit if hit is not None else en
+
+
 # ---------------------------------------------------------------- her own words
+_HERS: dict = {}
+_BLANK = re.compile(r"\{(\w+)\}")
+
+
+def _hers(lg: str):
+    """(line -> the line as a woman says it, the same for lines with blanks in them: pattern -> form)."""
+    hit = _HERS.get(lg)
+    if hit is None:
+        table = _tables().SPOKEN.get(lg, {})
+        forms = []
+        for line, form in table.items():
+            if "{" in line:
+                pat = re.escape(line)
+                for nm in dict.fromkeys(_BLANK.findall(line)):
+                    pat = pat.replace(re.escape("{" + nm + "}"), f"(?P<{nm}>.+?)", 1)
+                    pat = pat.replace(re.escape("{" + nm + "}"), f"(?P={nm})")
+                try:
+                    forms.append((re.compile(pat + r"\Z"), form))
+                except re.error:
+                    pass
+        hit = _HERS[lg] = (table, forms)
+    return hit
+
+
 def spoken(a, text):
     """The line as a woman says it, where her language marks the speaker (Ranen! - Ranena!)."""
     if not text or not getattr(a, "female", False):
         return text
     from .data.phrases import lang
-    return W.SPOKEN.get(lang(a.nation), {}).get(text, text)
+    table, forms = _hers(lang(a.nation))
+    hit = table.get(text)
+    if hit is None:
+        for pat, form in forms:
+            m = pat.match(text)
+            if m:
+                try:
+                    return form.format(**m.groupdict())
+                except (KeyError, IndexError, ValueError):
+                    break
+    return hit if hit is not None else text
 
 
 _PLAIN: dict = {}
@@ -204,7 +272,11 @@ def plain(lg: str, text):
     """The same line as the phrase tables have it (for looking up what it means)."""
     back = _PLAIN.get(lg)
     if back is None:
-        back = _PLAIN[lg] = {f: m for m, f in W.SPOKEN.get(lg, {}).items()}
+        w = _tables()
+        back = {f: m for m, f in w.OF_HER.get(lg, {}).items()}
+        for m, f in w.SPOKEN.get(lg, {}).items():
+            back.setdefault(f, back.get(m, m))         # (said by a woman, of a woman: back to his of him)
+        _PLAIN[lg] = back
     return back.get(text, text)
 
 

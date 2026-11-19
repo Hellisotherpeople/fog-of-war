@@ -49,11 +49,13 @@ TRUST = ("men_trust", ["He knows his business.", "Stick with him. He'll see us t
                        "us round it."])
 
 
-def say(game, a, key, fallback, duration=3, rng=None):
-    """A line from the phrase tables when they have one for this, else the plain English."""
+def say(game, a, key, fallback, duration=3, rng=None, her=False):
+    """A line from the phrase tables when they have one for this, else the plain English.
+    her: the line is about one person (the section leader), and she is a woman."""
     from .data.phrases import P, phrase
+    from .women import of_her
     rng = rng or game.rng
-    text = phrase(rng, a.nation, key) if key in P else rng.choice(fallback)
+    text = phrase(rng, a.nation, key, her) if key in P else of_her(bool(her), "en", rng.choice(fallback))
     a.say(text, game.turn, duration)
 
 
@@ -669,7 +671,7 @@ def watch(game, sq) -> None:
                 men = [mm for mm in sq.members if mm.active and mm is not ld and not mm.is_player]
                 if men:
                     rep["doubt_said"] = t
-                    say(game, game.rng.choice(men), *DOUBT)
+                    say(game, game.rng.choice(men), *DOUBT, her=ld.female)
     w[1] = n
     st = sq.state
     if st != w[2]:
@@ -689,7 +691,7 @@ def watch(game, sq) -> None:
                 men = [mm for mm in sq.members if mm.active and mm is not ld and not mm.is_player]
                 if men:
                     rep["trust_said"] = t
-                    say(game, game.rng.choice(men), *TRUST)
+                    say(game, game.rng.choice(men), *TRUST, her=ld.female)
 
 
 def review(game, side, squads) -> None:

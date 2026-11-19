@@ -45,7 +45,7 @@ def open_quartermaster(ps, qm):
     if cigs:
         opts.append((f"Pay in cigarettes ({L.CIG_CREDIT} credit a pack)", "cigs", None, True))
     if any(i.tid in L.DOCS for i in p.inv):
-        opts.append(("Hand over enemy papers (he'll pass them to intelligence)", "papers", None, True))
+        opts.append((f"Hand over enemy papers ({qm.he}'ll pass them to intelligence)", "papers", None, True))
     ps.open_popup(Popup("Quartermaster", opts, _anchor(ps, qm), lines=lines, width=64),
                   lambda v: _qm_choice(ps, qm, v))
 
@@ -86,7 +86,7 @@ def _turn_in_menu(ps, qm):
         tag = " (souvenir)" if L.souvenir(it, p.nation) else ""
         opts.append((f"{it.name}{tag} - {v} credit", it, (220, 200, 140) if tag else None, True))
     if not opts:
-        g.msg("You've nothing he's interested in.", "info")
+        g.msg(f"You've nothing {qm.he}'s interested in.", "info")
         return open_quartermaster(ps, qm)
     opts.sort(key=lambda o: -L.value(o[1], p.nation))
     lines = [("Captured kit goes to salvage and intelligence. The rear echelon pays well for souvenirs.", UI_DIM)]

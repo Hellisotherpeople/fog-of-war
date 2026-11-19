@@ -280,7 +280,7 @@ P = {
         "ru": ["Idu!", "Derzhis'!", "Lezhi, ya idu!"],
         "ja": ["Ima iku!", "Mattero!"],
         "it": ["Arrivo!", "Resisti!", "Sto arrivando!"],
-        "fr": ["J'arrive!", "Tiens bon!", "Reste couché, j'arrive!"],
+        "fr": ["J'arrive!", "Tiens bon!", "Reste {couché|couchée}, j'arrive!"],
         "pl": ["Idę!", "Trzymaj się!", "Leż, idę!"],
         "fi": ["Tulossa!", "Kestä!"],
         "hu": ["Jövök!", "Tarts ki!"],
@@ -322,11 +322,11 @@ P = {
     "senior_now": {
         "en": ["You're senior now. It's your squad."],
         "de": ["Du bist jetzt der Dienstältere. Die Gruppe gehört dir."],
-        "ru": ["Ty teper' starshiy. Otdeleniye tvoyo."],
+        "ru": ["Ty teper' {starshiy|starshaya}. Otdeleniye tvoyo."],
         "ja": ["Kisama ga sen'in da. Buntai wa makaseta."],
         "it": ["Ora il più anziano sei tu. La squadra è tua."],
         "fr": ["Tu es le plus gradé maintenant. Le groupe est à toi."],
-        "pl": ["Teraz ty jesteś starszy. Drużyna jest twoja."],
+        "pl": ["Teraz ty jesteś {starszy|starsza}. Drużyna jest twoja."],
         "fi": ["Olet nyt vanhempi. Ryhmä on sinun."],
         "hu": ["Most te vagy a rangidős. Tiéd a raj."],
         "ro": ["Acum tu ești cel mai mare în grad. Grupa e a ta."],
@@ -430,18 +430,18 @@ P = {
 
 # what superiors shout at you (the orders panel shows it in English; he says it in his own language)
 P.update({
-    "t_help": {"en": ["See to him! Patch him up!"], "de": ["Kümmer dich um ihn! Verbinde ihn!"],
-               "ru": ["Perevyazhi ego!"], "ja": ["Teate shiro!"], "it": ["Aiutalo! Fascialo!"],
-               "fr": ["Occupe-toi de lui! Panse-le!"], "pl": ["Opatrz go!"], "fi": ["Sido hänet!"],
-               "hu": ["Kötözd be!"], "ro": ["Pansează-l!"], "zh": ["Gěi tā bāozā!"]},
-    "t_ammo": {"en": ["Get that ammo over to him!"], "de": ["Bring ihm Munition!"], "ru": ["Podai emu patrony!"],
-               "ja": ["Tama o motte ike!"], "it": ["Portagli le munizioni!"], "fr": ["Apporte-lui des munitions!"],
-               "pl": ["Podaj mu amunicję!"], "fi": ["Vie hänelle ammuksia!"], "hu": ["Vigyél neki lőszert!"],
+    "t_help": {"en": ["See to {him|her}! Patch {him|her} up!"], "de": ["Kümmer dich um {ihn|sie}! Verbinde {ihn|sie}!"],
+               "ru": ["Perevyazhi {ego|eyo}!"], "ja": ["Teate shiro!"], "it": ["{Aiutalo! Fascialo|Aiutala! Fasciala}!"],
+               "fr": ["Occupe-toi {de lui|d'elle}! Panse-{le|la}!"], "pl": ["Opatrz {go|ją}!"], "fi": ["Sido hänet!"],
+               "hu": ["Kötözd be!"], "ro": ["Pansează-{l|o}!"], "zh": ["Gěi tā bāozā!"]},
+    "t_ammo": {"en": ["Get that ammo over to {him|her}!"], "de": ["Bring {ihm|ihr} Munition!"], "ru": ["Podai {emu|ey} patrony!"],
+               "ja": ["Tama o motte ike!"], "it": ["{Portagli|Portale} le munizioni!"], "fr": ["Apporte-lui des munitions!"],
+               "pl": ["Podaj {mu|jej} amunicję!"], "fi": ["Vie hänelle ammuksia!"], "hu": ["Vigyél neki lőszert!"],
                "ro": ["Du-i muniție!"], "zh": ["Gěi tā sòng dànyào!"]},
     "t_gun": {"en": ["Get on that gun!"], "de": ["An das MG! Los!"], "ru": ["K pulemyotu!"], "ja": ["Kikanjū ni tsuke!"],
               "it": ["Prendi quell'arma!"], "fr": ["Prends cette arme!"], "pl": ["Do karabinu!"],
               "fi": ["Ota se ase!"], "hu": ["A géppuskához!"], "ro": ["La armă!"], "zh": ["Qù ná nà tǐng qiāng!"]},
-    "t_down": {"en": ["Get down, you idiot!"], "de": ["Runter, du Idiot!"], "ru": ["Lozhis', durak!"],
+    "t_down": {"en": ["Get down, you idiot!"], "de": ["Runter, du Idiot!"], "ru": ["Lozhis', {durak|dura}!"],
                "ja": ["Fusero, baka!"], "it": ["Giù, idiota!"], "fr": ["À terre, imbécile!"], "pl": ["Padnij, idioto!"],
                "fi": ["Maahan, idiootti!"], "hu": ["Le, te idióta!"], "ro": ["Jos, idiotule!"], "zh": ["Pā xià, bèndàn!"]},
     "t_come": {"en": ["Get back here! On me!"], "de": ["Hierher! Zu mir!"], "ru": ["Ko mne! Bystro!"],
@@ -453,9 +453,9 @@ P.update({
     "t_dig": {"en": ["Get digging! I want a hole!"], "de": ["Eingraben! Los!"], "ru": ["Okapyvaysya!"],
               "ja": ["Hore!"], "it": ["Scava!"], "fr": ["Creuse!"], "pl": ["Okop się!"], "fi": ["Kaiva!"],
               "hu": ["Áss!"], "ro": ["Sapă!"], "zh": ["Wā!"]},
-    "t_runner": {"en": ["Take this to him - run!"], "de": ["Bring das zu ihm! Lauf!"], "ru": ["Otnesi emu! Begom!"],
-                 "ja": ["Kore o todokero! Hashire!"], "it": ["Portalo a lui! Corri!"], "fr": ["Porte ça! Cours!"],
-                 "pl": ["Zanieś mu to! Biegiem!"], "fi": ["Vie tämä hänelle! Juokse!"], "hu": ["Vidd el neki! Fuss!"],
+    "t_runner": {"en": ["Take this to {him|her} - run!"], "de": ["Bring das zu {ihm|ihr}! Lauf!"], "ru": ["Otnesi {emu|ey}! Begom!"],
+                 "ja": ["Kore o todokero! Hashire!"], "it": ["Portalo a {lui|lei}! Corri!"], "fr": ["Porte ça! Cours!"],
+                 "pl": ["Zanieś {mu|jej} to! Biegiem!"], "fi": ["Vie tämä hänelle! Juokse!"], "hu": ["Vidd el neki! Fuss!"],
                  "ro": ["Du-i asta! Fugi!"], "zh": ["Bǎ zhège sòng guòqù! Kuài pǎo!"]},
     "t_fetch": {"en": ["Go back to the dump and get us ammo!"], "de": ["Hol Munition vom Lager!"],
                 "ru": ["Begi za patronami!"], "ja": ["Tama o tottekoi!"], "it": ["Vai a prendere munizioni!"],
@@ -470,11 +470,11 @@ P.update({
                  "it": ["Porta i prigionieri nelle retrovie."], "fr": ["Emmène les prisonniers à l'arrière."],
                  "pl": ["Odprowadź jeńców na tyły."], "fi": ["Vie vangit taakse."], "hu": ["Vidd hátra a foglyokat."],
                  "ro": ["Du prizonierii în spate."], "zh": ["Bǎ fúlǔ dài dào hòufāng."]},
-    "t_evac": {"en": ["Get him back to the aid post - carry him!"], "de": ["Bring ihn zum Verbandsplatz! Trag ihn!"],
-               "ru": ["Tashchi ego na medpunkt!"], "ja": ["Eisei jo e hakonde ike!"],
-               "it": ["Portalo al posto di medicazione!"], "fr": ["Emmène-le au poste de secours!"],
-               "pl": ["Zanieś go na punkt sanitarny!"], "fi": ["Kanna hänet ensiapupaikalle!"],
-               "hu": ["Vidd az egészségügyi pontra!"], "ro": ["Du-l la punctul sanitar!"],
+    "t_evac": {"en": ["Get {him|her} back to the aid post - carry {him|her}!"], "de": ["Bring {ihn|sie} zum Verbandsplatz! Trag {ihn|sie}!"],
+               "ru": ["Tashchi {ego|eyo} na medpunkt!"], "ja": ["Eisei jo e hakonde ike!"],
+               "it": ["{Portalo|Portala} al posto di medicazione!"], "fr": ["Emmène-{le|la} au poste de secours!"],
+               "pl": ["Zanieś {go|ją} na punkt sanitarny!"], "fi": ["Kanna hänet ensiapupaikalle!"],
+               "hu": ["Vidd az egészségügyi pontra!"], "ro": ["Du-{l|o} la punctul sanitar!"],
                "zh": ["Bǎ tā tái dào jiùhù zhàn!"]},
     "t_restock": {"en": ["Get some dressings in your pouches."], "de": ["Füll deine Taschen mit Verbänden auf."],
                   "ru": ["Nabirai bindy."], "ja": ["Hōtai o tsume!"], "it": ["Riempi le tasche di bende."],
@@ -497,11 +497,11 @@ P.update({
                 "ru": ["Otnesi im donesenie!"], "ja": ["Renraku o todokero!"], "it": ["Portagli un messaggio!"],
                 "fr": ["Porte-leur un message!"], "pl": ["Zanieś im meldunek!"], "fi": ["Vie heille viesti!"],
                 "hu": ["Vigyél nekik üzenetet!"], "ro": ["Du-le un mesaj!"], "zh": ["Gěi tāmen sòng xìn!"]},
-    "t_rally": {"en": ["Steady him! Get him firing!"], "de": ["Fass ihn! Bring ihn zum Schießen!"],
-                "ru": ["Uspokoy ego! Puskai strelyat!"], "ja": ["Ochitsukasero! Ute!"],
-                "it": ["Calmalo! Fallo sparare!"], "fr": ["Calme-le! Fais-le tirer!"],
-                "pl": ["Uspokój go! Niech strzela!"], "fi": ["Rauhoita hänet! Anna hänen ampua!"],
-                "hu": ["Nyugtasd meg! Lőjön!"], "ro": ["Calmează-l! Pune-l să tragă!"],
+    "t_rally": {"en": ["Steady {him|her}! Get {him|her} firing!"], "de": ["Fass {ihn|sie}! Bring {ihn|sie} zum Schießen!"],
+                "ru": ["Uspokoy {ego|eyo}! Puskai strelyat!"], "ja": ["Ochitsukasero! Ute!"],
+                "it": ["{Calmalo! Fallo|Calmala! Falla} sparare!"], "fr": ["Calme-{le|la}! Fais-{le|la} tirer!"],
+                "pl": ["Uspokój {go|ją}! Niech strzela!"], "fi": ["Rauhoita hänet! Anna hänen ampua!"],
+                "hu": ["Nyugtasd meg! Lőjön!"], "ro": ["Calmează-{l|o}! Pune-{l|o} să tragă!"],
                 "zh": ["Ānfǔ tā! Ràng tā kāihuǒ!"]},
     "suggest": {"en": ["We're low on rounds - let us fire and move.", "That's open ground. Put us in by bounds.",
                        "Give us the hedge line and we'll work up it."],
@@ -525,7 +525,7 @@ P.update({
                "ru": ["Molodets.", "Khorosho."], "ja": ["Yoku yatta."], "it": ["Bravo."], "fr": ["Bien joué."],
                "pl": ["Dobra robota."], "fi": ["Hyvä."], "hu": ["Szép munka."], "ro": ["Bravo."], "zh": ["Hǎo yàng de."]},
     "rebuke": {"en": ["I gave you an order!", "Are you deaf? Move!"], "de": ["Das war ein Befehl!", "Bist du taub?"],
-               "ru": ["Eto prikaz!", "Ty oglokh?"], "ja": ["Meirei da!"], "it": ["È un ordine!"],
+               "ru": ["Eto prikaz!", "Ty {oglokh|oglokhla}?"], "ja": ["Meirei da!"], "it": ["È un ordine!"],
                "fr": ["C'est un ordre!"], "pl": ["To rozkaz!"], "fi": ["Se oli käsky!"], "hu": ["Ez parancs!"],
                "ro": ["E un ordin!"], "zh": ["Zhè shì mìnglìng!"]},
     "ff_rebuke": {"en": ["Watch your fire!", "Check your fire, damn it!"], "de": ["Pass auf, wohin du schießt!"],
@@ -535,15 +535,15 @@ P.update({
     "arrest": {"en": ["Drop your weapon! Drop it NOW!"], "de": ["Waffe weg! Sofort!"], "ru": ["Brosay oruzhie!"],
                "ja": ["Jū o sutero!"], "it": ["Getta l'arma!"], "fr": ["Lâche ton arme!"], "pl": ["Rzuć broń!"],
                "fi": ["Pudota aseesi!"], "hu": ["Dobd el a fegyvert!"], "ro": ["Aruncă arma!"], "zh": ["Fàng xià wǔqì!"]},
-    "murder": {"en": ["He's shooting his own men! Get him!"], "de": ["Er schießt auf die eigenen Leute! Schnappt ihn!"],
-               "ru": ["On strelyaet po svoim! Vzyat' ego!"], "ja": ["Mikata o utte iru! Tsukamaero!"],
-               "it": ["Spara ai suoi! Prendetelo!"], "fr": ["Il tire sur les nôtres! Attrapez-le!"],
-               "pl": ["Strzela do swoich! Brać go!"], "fi": ["Hän ampuu omiaan! Ottakaa kiinni!"],
-               "hu": ["A sajátjainkra lő! Fogjátok el!"], "ro": ["Trage în ai noștri! Prindeți-l!"],
+    "murder": {"en": ["{He|She}'s shooting {his|her} own men! Get {him|her}!"], "de": ["{Er|Sie} schießt auf die eigenen Leute! Schnappt {ihn|sie}!"],
+               "ru": ["{On|Ona} strelyaet po svoim! Vzyat' {ego|eyo}!"], "ja": ["Mikata o utte iru! Tsukamaero!"],
+               "it": ["Spara ai suoi! {Prendetelo|Prendetela}!"], "fr": ["{Il|Elle} tire sur les nôtres! Attrapez-{le|la}!"],
+               "pl": ["Strzela do swoich! Brać {go|ją}!"], "fi": ["Hän ampuu omiaan! Ottakaa kiinni!"],
+               "hu": ["A sajátjainkra lő! Fogjátok el!"], "ro": ["Trage în ai noștri! Prindeți-{l|o}!"],
                "zh": ["Tā dǎ zìjǐ rén! Zhuā zhù tā!"]},
-    "pow_shot": {"en": ["Christ - he'd surrendered!", "What the hell did you do that for?"],
-                 "de": ["Der hatte sich ergeben!"], "fr": ["Il s'était rendu!"], "it": ["Si era arreso!"],
-                 "pl": ["On się poddał!"], "fi": ["Hän antautui!"]},
+    "pow_shot": {"en": ["Christ - {he|she}'d surrendered!", "What the hell did you do that for?"],
+                 "de": ["{Der|Die} hatte sich ergeben!"], "fr": ["{Il s'était rendu|Elle s'était rendue}!"], "it": ["Si era {arreso|arresa}!"],
+                 "pl": ["{On się poddał|Ona się poddała}!"], "fi": ["Hän antautui!"]},
     "share_ammo": {"en": ["Here, take these!", "Catch - spare mags!"], "de": ["Hier, nimm!"], "ru": ["Derzhi!"],
                    "ja": ["Hora, tore!"], "it": ["Tieni!"], "fr": ["Tiens, prends ça!"], "pl": ["Masz, łap!"],
                    "fi": ["Tässä, ota!"], "hu": ["Tessék, fogd!"], "ro": ["Poftim, ia!"], "zh": ["Gěi, ná zhe!"]},
@@ -591,18 +591,24 @@ ORDER_PHRASE = {"follow": "follow_me", "come": "follow_me", "hold": "o_hold", "d
                 "roe_return": "o_return_fire", "roe_hold": "o_hold_fire"}
 
 
+from .women import expand as _expand, of_her as _of_her  # noqa: E402
+
+_expand(P)          # ("Get {him|her}!": the table keeps his, hers is put by - data/women.py)
+
+
 def lang(nation: str) -> str:
     return LANG.get(nation, "en")
 
 
-def phrase(rng, nation: str, key: str) -> str:
+def phrase(rng, nation: str, key: str, her: bool = False) -> str:
+    """her: the line is about one person, and she is a woman."""
     t = P.get(key, {})
     lst = t.get(lang(nation)) or t.get("en") or ["!"]
     text = rng.choice(lst)                 # (the simulation's own draw, as ever: the dice stay where they were)
     from .. import speechdir
     if speechdir.CURRENT is None:
-        return text
-    return speechdir.pick_for_army(nation, key, text)       # more to say, chosen with the director's dice
+        return _of_her(lang(nation), text) if her else text
+    return speechdir.pick_for_army(nation, key, text, her)  # more to say, chosen with the director's dice
 
 
 def all_lines(nation: str):

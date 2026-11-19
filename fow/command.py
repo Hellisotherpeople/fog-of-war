@@ -1460,7 +1460,7 @@ class CommandState:
                 sq.order = Order("follow", issued=game.turn, src="player")
                 self.billet_squad = sq
                 who = f"{old.rank_short} {old.last_name}" if old is not None else "Your squad leader"
-                game.msg(f"{who} is down. You're the senior man left. The squad is yours.", "warn")
+                game.msg(f"{who} is down. You're the senior {'one' if p.female else 'man'} left. The squad is yours.", "warn")
                 self.battle["acting"] += 1
                 self.merit += 3
                 game.update_orders(force=True)
@@ -1514,7 +1514,7 @@ class CommandState:
         f.acting = p.rank < ECHELON_GRADE.get(f.echelon, 0)
         self.battle["acting"] += 1
         self.merit += 4
-        game.msg(f"{prev.rank_short} {prev.last_name} is dead. You're the senior {'man' if p.rank < R.LT2 else 'officer'} "
+        game.msg(f"{prev.rank_short} {prev.last_name} is dead. You're the senior {'officer' if p.rank >= R.LT2 else 'one' if p.female else 'man'} "
                  f"left: {f.title()} is yours. (C for command)", "warn")
         game.update_orders(force=True)
 
@@ -1641,7 +1641,7 @@ class CommandState:
             sq.player_led = True
             sq.order = Order("follow", issued=game.turn, src="player")
             self.billet_squad = sq
-            ld.say(phrase(game.rng, ld.nation, "senior_now"), game.turn, tone="talk")
+            ld.say(phrase(game.rng, ld.nation, "senior_now", her=p.female), game.turn, tone="talk")
             game.msg(f"{ld.rank_short} {ld.last_name} hands you the squad.", "info")
         if p.rank >= R.LT2 and self.billet is None and sq.formation is not None:
             f = sq.formation

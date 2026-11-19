@@ -465,9 +465,9 @@ def _setup_airman(game, ms, notes):
     place(game, a, pt[0], pt[1], 1)
     game.squads.append(sq)
     ms.update(stage="find", airman=a.id,
-              text=f"Find the airman hiding {_where(game, *pt)}, and get him out with you - off the map toward "
+              text=f"Find the airman hiding {_where(game, *pt)}, and get {a.him} out with you - off the map toward "
                    f"our lines, or to friendly ground.")
-    notes.append("He speaks no French and walks like an American. Keep him close and keep him quiet.")
+    notes.append(f"{a.He} speaks no French and walks like an American. Keep {a.him} close and keep {a.him} quiet.")
 
 
 def _setup_photograph(game, ms, notes):
@@ -508,7 +508,7 @@ def update(game, ms, done, friendly_ground, here):
             ms["stage"] = "away"
             ms["withdraw_world"] = evidence.world_pos(game, mark)
             ms["text"] = "The target is dead. Break contact and get at least 120 metres clear of the site."
-            game.msg("The man is dead. The network breathes again, for a while.", "good")
+            game.msg(f"The {mark.man} is dead. The network breathes again, for a while.", "good")
             game.update_orders(force=True)
         elif ms["stage"] == "away" and evidence.clear_of_target(game, ms):
             done("The target is dead and you have broken contact away from the site.", 9)
@@ -522,11 +522,11 @@ def update(game, ms, done, friendly_ground, here):
                 game.update_orders(force=True)
             elif a is not None and not a.alive:
                 ms["stage"] = "failed"
-                game.msg("The airman is dead. You couldn't reach him in time.", "death")
+                game.msg(f"The airman is dead. You couldn't reach {a.him} in time.", "death")
         elif ms["stage"] == "out":
             if a is not None and a.alive and friendly_ground and math.dist(
                     evidence.world_pos(game, a), evidence.world_pos(game, p)) <= 5:
-                done("You deliver the living airman to the friendly rally post. His recovery is reported.", 9)
+                done(f"You deliver the living airman to the friendly rally post. {a.His} recovery is reported.", 9)
             elif a is not None and not a.alive:
                 ms["stage"] = "failed"
                 game.msg("The airman is dead.", "death")
@@ -585,7 +585,7 @@ def _collect_airman(game, a):
         c.where = "body"
     a.add_item(Item("forged_papers"))
     game.msg(f"A voice from the straw: 'Don't shoot - American!' {a.first_name if hasattr(a, 'first_name') else a.name}"
-             f", a waist gunner, sprained ankle. You give him the clothes and the papers. He follows you.", "good")
+             f", a waist gunner, sprained ankle. You give {a.him} the clothes and the papers. {a.He} follows you.", "good")
 
 
 def _update_drop(game, ms, done, here):

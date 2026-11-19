@@ -617,6 +617,10 @@ def setup_player(game, sid, notes):
     elif sid == "sniper":
         sq = p.squad
         spot = make_soldier(game, p.nation, "rifleman")
+        from .data.women import women_only
+        if women_only(p.__dict__.get("unit_type")):
+            from .spawn import apply_special
+            apply_special(game, spot, p.unit_type)          # (the school's graduates went out in pairs: hers is one)
         from .entities import Item
         spot.add_item(Item("binoculars"))
         spot.squad = sq

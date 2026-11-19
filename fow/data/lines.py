@@ -12,12 +12,21 @@ of its own.  A language file gives each line with its English, so the two can't 
 X[language or nation][key] is the list as spoken.  The native lines are also entered in chatter.C under
 "x:<key>" and their English in translations.EN, which is where the translation test and the "your side
 speaks English" option look.  Threads (th_*) are five lines in order: one man's story over a day.
+
+A line about one person - a comrade, a leader, the one spoken to - is written both ways where it stands:
+"After {him|her}!", ("{On|Ona} nas vsekh polozhit.", "{He|She}'ll get us all killed."); and a line that shows
+who is speaking, his way and then hers: "Ya <popal|popala>!".  The tables keep the first of each (so nothing
+that reads them changes); the second is put by as the files load (data/women.py) and taken when the caller
+says the one spoken of is a woman (fmt her=True, phrase(..., her=True)) or a woman says it (Actor.say).  A
+blank goes outside the mark: "{Den|Die} {name}", not "{Den {name}|Die {name}}".
 """
 from __future__ import annotations
 
 import importlib
 
-FILES = ("lines_en", "lines_de", "lines_ru", "lines_ja_zh", "lines_it_fr", "lines_pl_fi_hu_ro", "lines_comrades",
+from .women import enter
+
+FILES =("lines_en", "lines_de", "lines_ru", "lines_ja_zh", "lines_it_fr", "lines_pl_fi_hu_ro", "lines_comrades",
          "lines2_en", "lines2_de", "lines2_ru", "lines2_ja_zh", "lines2_it_fr", "lines2_pl_fi_hu_ro")
 
 X: dict = {}            # language (or English-speaking nation) -> key -> [line, ...]
@@ -83,8 +92,10 @@ def _take(lg, key, entries):
     tr = TR.setdefault(lg, {}) if lg != "en" else None
     for e in entries:
         if isinstance(e, str):
-            out.append(e)
+            out.append(enter(lg, e)[0])         # ("After {him|her}!": his form here, hers put by - data/women.py)
             continue
+        if "|" in e[0] or "|" in e[1]:
+            e = enter(lg, e[0], e[1]) + tuple(e[2:])
         out.append(e[0])
         if tr is not None:
             tr.setdefault(e[0], e[1])
@@ -235,7 +246,7 @@ def _install():
     from .phrases import P
     X.setdefault("en", {}).setdefault("land_lookout", []).insert(0, "{n} {what} in line, coming in on {where}!")
     for key, english in SIM_KEYS.items():
-        P.setdefault(key, {"en": list(english)})
+        P.setdefault(key, {"en": [enter("en", x)[0] for x in english]})
     keys = {k for t in X.values() for k in t if k.startswith(DIRECT)}
     for key in keys:
         by = {lg: list(t[key]) for lg, t in X.items() if lg in DIRS and t.get(key)}

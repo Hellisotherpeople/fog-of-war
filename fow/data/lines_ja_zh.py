@@ -869,7 +869,7 @@ LINES = {
             ("{nick}, kyō mo tanomu zo.", "{nick}, we're counting on you again today."),
         ],
         "you_new": [
-            ("Shinpei ka. Na wa?", "New man? Name?"),
+            ("Shinpei ka. Na wa?", "New {man|girl}? Name?"),
             ("Minai kao da na.", "Don't know your face."),
             ("Doko no chūtai kara kita?", "Which company are you from?"),
             ("Ore no iu tōri ni shiro. Shinan.", "Do as I say. You'll live."),
@@ -938,9 +938,9 @@ LINES = {
         ],
         "photo": [
             ("Miro. {sweet} da.", "Look. That's {sweet}."),
-            ("{sweet} no shashin da. Kirei darō.", "A photograph of {sweet}. Pretty, isn't she."),
+            ("{sweet} no shashin da. <Kirei|Ii otoko> darō.", "A photograph of {sweet}. <Pretty, isn't she|Handsome, isn't he>."),
             ("Kore ga uchi no {sweet} da.", "This is my {sweet}."),
-            ("{sweet} wa matte iru to itta.", "{sweet} said she'd wait."),
+            ("{sweet} wa matte iru to itta.", "{sweet} said <she|he>'d wait."),
         ],
         "shock": [
             ("Mō itaku nai...", "It doesn't hurt now..."),
@@ -1471,7 +1471,7 @@ LINES = {
         # ------------------------------------------------------------ threads
         "th_letter": [
             ("Jiā lǐ hái méi lái xìn.", "Still no letter from home.", "家里还没来信。"),
-            ("{sweet} bù shí zì, děi qiú rén xiě.", "{sweet} can't write. She has to ask someone.", "{sweet}不识字，得求人写。"),
+            ("{sweet} bù shí zì, děi qiú rén xiě.", "{sweet} can't write. <She|He> has to ask someone.", "{sweet}不识字，得求人写。"),
             ("Xìn lái le! {sweet} tuō rén xiě de!", "A letter! {sweet} had it written!", "信来了！{sweet}托人写的！"),
             ("Shéi shí zì? Zài gěi wǒ niàn yī biàn.", "Who can read? Read it to me once more.", "谁识字？再给我念一遍。"),
             ("Huí xìn xiě hǎo le. Bù zhī néng bù néng dào.", "The answer's written. Who knows if it'll arrive.", "回信写好了。不知能不能到。"),
@@ -1520,7 +1520,7 @@ LINES = {
             ("{nick} lái le.", "Here's {nick}.", "{nick}来了。"),
         ],
         "you_new": [
-            ("Xīn lái de? Jiào shénme?", "New man? What's your name?", "新来的？叫什么？"),
+            ("Xīn lái de? Jiào shénme?", "New {man|girl}? What's your name?", "新来的？叫什么？"),
             ("Gēn zhe wǒ, sǐ bù liǎo.", "Stick with me and you'll live.", "跟着我，死不了。"),
         ],
         "greet": [
@@ -1566,7 +1566,7 @@ LINES = {
         ],
         "photo": [
             ("Kàn, zhè shì {sweet}.", "Look, this is {sweet}.", "看，这是{sweet}。"),
-            ("{sweet} shuō děng wǒ huí qù.", "{sweet} said she'd wait for me.", "{sweet}说等我回去。"),
+            ("{sweet} shuō děng wǒ huí qù.", "{sweet} said <she|he>'d wait for me.", "{sweet}说等我回去。"),
         ],
         "shock": [
             ("Bù téng le...", "It doesn't hurt now...", "不疼了……"),

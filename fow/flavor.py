@@ -103,6 +103,27 @@ PHOTOS = {
               "A group of schoolboys in caps outside a wooden school."],
     "italy": ["A woman holding a baby on a whitewashed doorstep.", "A family at a long table under a vine."],
 }
+# what a woman carries instead, and how they write to her (the same draw: his line, then hers for it)
+HERS = {
+    "Keep your head down, son.": "Keep your head down, my girl.",
+    "A girl in a summer dress on the steps of a bakery, squinting into the sun.":
+        "A young man in an Air Corps cap, one foot on a running board, squinting into the sun.",
+    "Two boys in baseball uniforms, arms round each other's shoulders.":
+        "Two girls in nurses' capes, arms round each other's shoulders.",
+    "A baby in a christening gown. On the back: 'Your son, 3 months'.":
+        "A baby in a christening gown. On the back: 'He asks for you every day'.",
+    "A young woman in a WAAF uniform, laughing.": "A young man in battledress outside a pub, trying not to laugh.",
+    "A young woman with plaited hair beside a bicycle.": "A young man in Luftwaffe blue beside a motorcycle.",
+    "A group of men in uniform at a Christmas tree, 1939, all smiling.":
+        "A group of girls in white blouses by a lake, 1938, all laughing.",
+    "A young woman in a headscarf, very serious.": "A young man in a pilotka, very serious.",
+    "A formal portrait: his mother and father, kneeling.": "A formal portrait: her mother and father, kneeling.",
+    "A young woman in a kimono beneath a cherry tree.": "A young man in a student's cap beneath a cherry tree.",
+    "A group of schoolboys in caps outside a wooden school.":
+        "A group of schoolgirls in sailor blouses outside a wooden school.",
+    "A woman holding a baby on a whitewashed doorstep.": "A man in an Alpini hat on a whitewashed doorstep.",
+    "A young woman at a garden gate.": "A young man at a garden gate.",
+}
 # makers: (gun id, [marks])
 MAKERS = {
     "m1_garand": ["Springfield Armory", "Winchester Repeating Arms"],
@@ -183,10 +204,14 @@ def stamp(game, it, owner=None, nation=None):
         news = HOME_NEWS.get(nat) or GENERIC_NEWS
         a, b = rng.sample(news, 2) if len(news) > 1 else (news[0], news[0])
         end = rng.choice(LETTER_END.get(nat) or ["God keep you."])
+        if getattr(owner, "female", False):
+            end = HERS.get(end, end)
         text = f"A letter from {who}, {town}. '...{a} {b} {end}'"
         line = f"From {who}, {town}. Read soft."
     elif t.tool == "photo" and t.id == "photo":
         text = rng.choice(PHOTOS.get(nat) or GENERIC_PHOTO)
+        if getattr(owner, "female", False):
+            text = HERS.get(text, text)             # (the picture a woman carries: her young man, not a girl)
         line = text
     elif t.tool in ("watch", "lighter", "ring") and owner is not None and rng.random() < 0.4:
         first = owner.name.split()[0]

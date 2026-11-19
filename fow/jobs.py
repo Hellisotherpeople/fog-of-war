@@ -561,7 +561,7 @@ def _own_vehicle(game, a, v, vis, near_enemy):
 
 # ============================================================================ an order with his name on it
 TASK_WORD = {"help": "Seeing to {who}", "ammo": "Taking ammunition to {who}", "gun": "Getting on the gun",
-             "down": "Getting down", "come": "Going to {who}", "fire": "Firing where he pointed",
+             "down": "Getting down", "come": "Going to {who}", "fire": "Firing where {he} pointed",
              "dig": "Digging in", "runner": "Running a message to {who}", "fetch": "Fetching ammunition",
              "scout": "Having a look over the hedge", "track": "Helping with the track",
              "shells": "Carrying shells to the tank", "escort": "Walking the prisoners back",
@@ -636,8 +636,8 @@ def _task(game, a, vis, sq, near_enemy):
         tgt = t.get("target")
         who = d._actor(game, tgt) if isinstance(tgt, int) else None
         where = (who.x, who.y) if who is not None else (tuple(tgt[:2]) if isinstance(tgt, (tuple, list)) else None)
-        card(game, "task", TASK_WORD.get(t["kind"], "Doing what he was told").format(
-            who=game.name_of(who) if who is not None else "him"), where)
+        card(game, "task", TASK_WORD.get(t["kind"], _about(game.player, "Doing what he was told")).format(
+            who=game.name_of(who) if who is not None else "him", he=getattr(d._actor(game, t["by"]), "he", "he")), where)
     return c
 
 
@@ -792,7 +792,7 @@ def watch(game, a) -> None:
         # the rest of the crew are gone and she's been given up: he doesn't sit in her waiting to burn
         from . import actions as A
         if A.exit_vehicle(game, a):
-            game.msg(f"You're the last man in the {v.vt.name}. You get out.", "warn")
+            game.msg(f"You're the last {'one' if a.female else 'man'} in the {v.vt.name}. You get out.", "warn")
             v = None
     if v is not None:
         from . import crew as C
@@ -832,7 +832,7 @@ def watch(game, a) -> None:
         elif sq is not None and sq.rep.get("construction"):
             card(game, "hold", "Working on the position")
         else:
-            card(game, "fight", "Seeing to himself and his weapon")
+            card(game, "fight", _about(a, "Seeing to himself and his weapon"))
 
 
 def _section_card(game, a, vis, sq, near_enemy):

@@ -12,6 +12,8 @@ They are round figures, set low where the record is thin (the notes say which).
 """
 from __future__ import annotations
 
+import re
+
 # the Central Women's Sniper Training School was formed in May 1943 and passed out its first class that
 # summer: before it, a woman with a sniper's rifle was one of a handful (Pavlichenko, who learned before the war)
 SCHOOL = 1943.5
@@ -22,17 +24,29 @@ LINE = {
         # sanitary instructors and orderlies: about two in five of them were women
         "medic": ((1941.5, 0.30), (1942.3, 0.40)),
         "surgeon": ((1941.5, 0.40),),                  # (and about two in five of the front's doctors)
-        "sniper": ((1941.5, 0.02), (SCHOOL, 0.08), (1944.2, 0.12)),
-        # signallers: the mobilisation of women into the signals was ordered in spring 1942
-        "radioman": ((1941.5, 0.02), (1942.3, 0.10)),
-        "partisan": ((1941.5, 0.10),),
-        # one here, one there, and each of them remembered by name: never a unit
-        "tank_crew": ((1942.0, 0.003),),
+        # snipers: the women's school passed out about 1,900 in all (counts run from 1,500 to 2,000), most of
+        # them from the spring of 1944, and the fronts' own courses some hundreds more; the Red Army trained
+        # its snipers by the hundred thousand (Vsevobuch alone counted over 400,000).  With a few hundred of
+        # them at the front in late 1943 and a thousand or so from 1944, among tens of thousands of snipers
+        # there at any one time, a woman is under one in a hundred, then one or two - not the one in eight
+        # their fame suggests.  They went out as formed platoons to a few fronts (the 3rd Belorussian, the
+        # Kalinin): a section of them is the special unit women_snipers, not a run of luck with this figure.
+        "sniper": ((1941.5, 0.002), (SCHOOL, 0.007), (1944.2, 0.015)),
+        # signallers: the mobilisation of women into the signals was ordered in spring 1942, and by the end
+        # they were about one in eight of the arm - at the exchanges and the sets of regiments and above
+        # (POSTS: linemen, net, hq) more than with a rifle company's own set, which is this figure
+        "radioman": ((1941.5, 0.01), (1942.3, 0.05)),
+        "partisan": ((1941.5, 0.10),),                 # (the Central Staff's own count, January 1944: 9.8%)
+        # one here, one there, and each of them remembered by name: never a unit.  (About twenty women
+        # tankers are named among several hundred thousand crewmen: this is still generous.  The machine
+        # gunners are an upper bound - every woman Vsevobuch trained on the gun, serving on it.)
+        "tank_crew": ((1942.0, 0.0002),),
         "lmg_gunner": ((1941.5, 0.003),),
         "hmg_gunner": ((1941.5, 0.005),),
-        # (her regiment is what puts a woman in a cockpit - the women's units, REGIMENTS below - not this)
-        "bomber_pilot": ((1942.4, 0.01),), "fighter_pilot": ((1942.3, 0.005),),
-        "bombardier": ((1942.4, 0.01),), "air_gunner": ((1943.0, 0.01),),
+        # (her regiment is what puts a woman in a cockpit - the women's units, REGIMENTS below - not this:
+        # outside the three regiments a woman flew in a men's one by the dozen, among a hundred thousand)
+        "bomber_pilot": ((1942.4, 0.002),), "fighter_pilot": ((1942.3, 0.001),),
+        "bombardier": ((1942.4, 0.002),), "air_gunner": ((1943.0, 0.003),),
     },
     # the occupied countries' own war: couriers, medics, and some with a rifle
     "france": {"partisan": ((1941.0, 0.12),)},
@@ -99,6 +113,8 @@ NURSE = {"usa": ("Army nurse", True), "uk": ("Nursing sister", True), "canada": 
 # ---------------------------------------------------------------- units (data/special.py ids)
 # a special unit that was all women carries the "female" flag there; these took none
 MEN_ONLY = {"nkvd", "penal"}
+# a warship's company: no navy on these seas took a woman to sea in one (shipboard.populate posts them here)
+AFLOAT = "ship"
 
 # ---------------------------------------------------------------- agents (data/agents.py careers)
 # who London and Moscow sent: about one in ten of F Section's agents was a woman (a career's own `female`
@@ -113,13 +129,15 @@ CIVILIAN_JOBS = {"nurse": 0.9, "railway worker": 0.15, "shopkeeper": 0.5, "farm 
 
 # ---------------------------------------------------------------- the three regiments
 # Raskova's: aircraft id -> (name, from-year, how often a regiment of that type at an airfield is this one).
-# A second name is what it became when it was made Guards.
+# A second name is what it became when it was made Guards.  (Each was one regiment among its kind: of some
+# seventy night bomber regiments on the Po-2, sixty on the Pe-2, and a hundred and fifty and more on Yaks.
+# Flown from by choice, it is the special unit night_witches.)
 REGIMENTS = {
     "po2": dict(names=((1942.4, "588th Night Bomber Aviation Regiment"),
-                       (1943.09, "46th Guards Night Bomber Aviation Regiment")), share=0.10),
+                       (1943.09, "46th Guards Night Bomber Aviation Regiment")), share=0.015),
     "pe2": dict(names=((1943.0, "587th Bomber Aviation Regiment"),
-                       (1943.67, "125th Guards Bomber Aviation Regiment")), share=0.05),
-    "yak9": dict(names=((1942.8, "586th Fighter Aviation Regiment"),), share=0.03),
+                       (1943.67, "125th Guards Bomber Aviation Regiment")), share=0.015),
+    "yak9": dict(names=((1942.8, "586th Fighter Aviation Regiment"),), share=0.005),
 }
 
 # ---------------------------------------------------------------- names
@@ -173,9 +191,10 @@ MEN = {"usa": ["Bill", "Jack", "Tom", "Eddie", "Frank", "Jim", "Charlie", "Walt"
 
 
 # ---------------------------------------------------------------- her own words
-# Russian and Polish mark who is speaking in the past tense and the short adjective: what a woman shouts of
-# herself is not what a man shouts.  The lines heard most, as she says them (the rest of the phrase tables
-# are still the men's: women.spoken changes only these).
+# Russian and Polish mark who is speaking in the past tense and the short adjective, French, Italian and
+# Romanian in the participle and the adjective: what a woman shouts of herself is not what a man shouts.
+# These are the first tables' lines that are not written both ways where they stand (the nations' shouts
+# among them); the rest are marked in the tables, "<Ranen|Ranena>!", and entered here as they load (below).
 SPOKEN = {
     "ru": {
         "Ranen!": "Ranena!", "Chyort! Ranen!": "Chyort! Ranena!", "Tyazhelo ranen!": "Tyazhelo ranena!",
@@ -187,7 +206,6 @@ SPOKEN = {
         "Tovarishch serzhant, ya popal!": "Tovarishch serzhant, ya popala!",
         "Gospodi... ubil.": "Gospodi... ubila.", "Pustoy! Zaryazhayu!": "Pustaya! Zaryazhayu!",
         "Tsel!": "Tsela!", "Zamyorz kak sobaka.": "Zamyorzla kak sobaka.",
-        "Syn. Eshchyo ne videl ego.": "Syn. Eshchyo ne videla ego.",
         "Gotov bezhat'. Davayte paket.": "Gotova bezhat'. Davayte paket.",
         "Ya sam upravilsya. Ne serchayte.": "Ya sama upravilas'. Ne serchayte.",
         "Zhit' budesh'. Ya takikh videl.": "Zhit' budesh'. Ya takikh videla.",
@@ -198,7 +216,76 @@ SPOKEN = {
         "Dostałem w brzuch!": "Dostałam w brzuch!", "Ciężko dostałem!": "Ciężko dostałam!",
         "Trafiłem... ja go trafiłem!": "Trafiłam... ja go trafiłam!", "Zmarzłem na kość.": "Zmarzłam na kość.",
     },
+    "it": {"Sono ferito!": "Sono ferita!"},
 }
+
+# ---------------------------------------------------------------- said of her
+# A line about one person is written both ways where it stands in the tables - "After {him|her}!",
+# "{On|Ona} nas vsekh polozhit." - the first as it is said of a man, the second of a woman; and a line that
+# shows who is speaking, "Ya <popal|popala>!", his way and then hers.  The tables themselves keep the man's
+# (every list is what it was, and the dice with it: lines._take and expand() below see to that as the tables
+# load); the woman's are put by here, and looked up when the line is chosen (speechdir.choose, phrase(),
+# social.line, people._line: `her` is the one spoken of) or said (Actor.say: the speaker).  A line with no
+# such mark in it is nobody's business but its own.
+OF_HER: dict = {}       # language -> {the line as the tables have it: the same line said of a woman}
+HER_EN: dict = {}       # language -> {the line as the tables have it: its English, said of a woman}
+# language -> {a line as a woman says it: its English, where that is not his} - 'to my wife', 'to my husband'.
+# (The pairs in the line files enter theirs as they load; these are for the first tables, whose English is
+# in translations.py.)
+HERS_EN: dict = {
+    "ru": {"Syn. U babushki seychas.": "My son. With his grandmother now.",
+           "Zhdyot. Pishet, chto zhdyot.": "He's waiting. He writes that he's waiting."},
+    "de": {"Mein Junge. Ist jetzt bei meiner Mutter.": "My boy. He's with my mother now.",
+           "Er wartet auf mich.": "He's waiting for me."},
+    "fr": {"Mon fils. Il est chez ma mère.": "My son. He's with my mother."},
+    "it": {"Mio figlio. Ora sta da mia madre.": "My son. He's with my mother now."},
+    "ja": {"Musuko da. Ima wa haha no tokoro ni iru.": "My son. He's with my mother now."},
+}
+_OF = re.compile(r"\{([^{}|<>]*)\|([^{}|<>]*)\}")
+_BY = re.compile(r"<([^{}|<>]*)\|([^{}|<>]*)>")
+
+
+def enter(lg: str, line: str, en: str | None = None) -> tuple:
+    """One line as it is written in a table (and its English, if it has one beside it): the man's form of
+    each, with the woman's forms put by."""
+    if "|" not in line and (en is None or "|" not in en):
+        return line, en
+
+    def form(text, of, by):
+        return _BY.sub(by, _OF.sub(of, text))
+
+    him = form(line, r"\1", r"\1")
+    his = form(en, r"\1", r"\1") if en is not None else None
+    for of in (r"\1", r"\2"):
+        said = form(line, of, r"\1")                  # as a man says it, of him and then of her
+        if said != him:
+            OF_HER.setdefault(lg, {})[him] = said
+        hers = form(line, of, r"\2")                  # and as a woman says the same
+        if hers != said:
+            SPOKEN.setdefault(lg, {})[said] = hers
+        if en is not None:
+            if form(en, of, r"\1") != his:
+                HER_EN.setdefault(lg, {})[him] = form(en, of, r"\1")
+            if form(en, of, r"\2") != form(en, of, r"\1"):
+                HERS_EN.setdefault(lg, {})[hers] = form(en, of, r"\2")     # ('to my wife' - 'to my husband')
+    return him, his
+
+
+def expand(table: dict) -> None:
+    """A table of the first kind (key -> language -> lines), in place: see enter()."""
+    for by in table.values():
+        for lg, lines in by.items():
+            for i, line in enumerate(lines):
+                if "|" in line:
+                    lines[i] = enter(lg, line)[0]
+
+
+def of_her(lg: str, line: str) -> str:
+    """The line as it is said of a woman (the line itself where the language, or the line, makes no difference)."""
+    hit = OF_HER.get(lg, {}).get(line)
+    if hit is None and lg != "en":
+        hit = OF_HER.get("en", {}).get(line)          # (an English line in a foreign mouth: the fallbacks)
+    return hit if hit is not None else line
 
 
 def step(steps, year: float) -> float:
@@ -220,7 +307,7 @@ def share(nation: str, role: str, year: float, post: str | None = None) -> float
     if post:
         if women_only(post):
             return 1.0
-        if post in MEN_ONLY:
+        if post in MEN_ONLY or post == AFLOAT:
             return 0.0
         jobs = POSTS.get(nation, {}).get(post)
         if jobs is not None:

@@ -157,7 +157,7 @@ def populate(game, ship, d, condition, arrive=False):
             sq.arrived = True
             game.squads.append(sq)
         role = KIND_ROLE.get(s["kind"], "sailor")
-        a = make_soldier(game, ship.nation, role)
+        a = make_soldier(game, ship.nation, role, post="ship")
         a.service = "navy"
         a.ai["post"] = (s["x"], s["y"])
         a.ai["post_kind"] = s["kind"]
