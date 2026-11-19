@@ -339,6 +339,9 @@ class World:
 
     def lanes(self, cell):
         """The tracks from a cell's outlying farms and hamlets to its hub."""
+        hit = self._roads.get(("lanes", cell.cx, cell.cy))
+        if hit is not None:
+            return hit
         out = []
         hx, hy = cell.hub
         for f in cell.features:
@@ -346,6 +349,7 @@ class World:
                 seed = ihash(cell.seed, f["x"], f["y"], 11)
                 out.append(dict(pts=curve((f["x"], f["y"]), (hx, hy), seed, meander=0.1), width=1, seed=seed,
                                 sunken=ihash(seed, 3) % 100 < 50, lane=True))
+        self._roads[("lanes", cell.cx, cell.cy)] = out
         return out
 
     def roads_near(self, x0, y0, w, h, pad=4):
