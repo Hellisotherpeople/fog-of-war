@@ -7,6 +7,8 @@ field boundaries that wander; a road runs from village to village; a town is the
 `streaming.Landscape` assembles the nearby terrain into a NumPy/tcod buffer and moves that buffer with
 the player. Crossing from one kept piece to the next is an ordinary footstep or vehicle movement, with
 the same people and vehicle. There is no transfer screen, replacement squad or free travel time.
+The line between the sides is read off who holds what (`front.py`), and a place taken beyond it pulls
+a bulge of the line out to itself at once, on the ground and on the map.
 A journey to somewhere far off is planned along the roads (`terrain.World.way`) and walked a leg at a
 time on the ground as it is met. Campaigns saved before the country was redrawn cannot be loaded; the
 game says so and leaves the file alone.
