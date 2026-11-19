@@ -28,6 +28,7 @@ class MapState:
         p = game.player
         self.cx, self.cy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
         self.vx0 = self.vy0 = None
+        self.scale = 1              # z: tiles to a character (1, 2, 4): the near ground, or the whole fight
         self.note = ""
         self.inspect = None
 
@@ -39,18 +40,19 @@ class MapState:
         m = self.game.map
         self.cx = max(0, min(m.w - 1, self.cx))
         self.cy = max(0, min(m.h - 1, self.cy))
+        s = self.scale
         if self.vx0 is None:
-            self.vx0, self.vy0 = self.cx - vw // 2, self.cy - vh // 2
-        if self.cx < self.vx0 + 2:
-            self.vx0 = self.cx - 2
-        elif self.cx > self.vx0 + vw - 3:
-            self.vx0 = self.cx - vw + 3
-        if self.cy < self.vy0 + 1:
-            self.vy0 = self.cy - 1
-        elif self.cy > self.vy0 + vh - 2:
-            self.vy0 = self.cy - vh + 2
-        self.vx0 = max(0, min(m.w - vw, self.vx0))
-        self.vy0 = max(0, min(m.h - vh, self.vy0))
+            self.vx0, self.vy0 = self.cx - vw * s // 2, self.cy - vh * s // 2
+        if self.cx < self.vx0 + 2 * s:
+            self.vx0 = self.cx - 2 * s
+        elif self.cx > self.vx0 + (vw - 3) * s:
+            self.vx0 = self.cx - (vw - 3) * s
+        if self.cy < self.vy0 + s:
+            self.vy0 = self.cy - s
+        elif self.cy > self.vy0 + (vh - 2) * s:
+            self.vy0 = self.cy - (vh - 2) * s
+        self.vx0 = max(0, min(m.w - vw * s, self.vx0))
+        self.vy0 = max(0, min(m.h - vh * s, self.vy0))
 
     def render(self, con):
         con.clear()
@@ -72,14 +74,19 @@ class MapState:
             where = f"{direction_word(dx, dy)}, {yards(max(abs(dx), abs(dy)))}"
         con.print(2, 1, f"Grid {self.cx}, {self.cy} - {where}; pencilled {sheet}.", fg=UI_DIM)
         # ground
+        s = self.scale
+        pick = _significant(m, self.vx0, self.vy0, vw, vh, s) if s > 1 else None
         for vy in range(vh):
-            y = self.vy0 + vy
-            if y >= m.h:
+            if self.vy0 + vy * s >= m.h:
                 break
             for vx in range(vw):
-                x = self.vx0 + vx
+                x = self.vx0 + vx * s
+                y = self.vy0 + vy * s
                 if x >= m.w:
                     break
+                if pick is not None and vx < pick.shape[0] and vy < pick.shape[1]:
+                    # (several tiles to a character: the one that matters most on a map - a house, a road, water)
+                    x, y = x + int(pick[vx, vy]) // s, y + int(pick[vx, vy]) % s
                 if not m.explored[x, y]:
                     con.print(ox + vx, oy + vy, " ", fg=(40, 40, 40), bg=(10, 10, 10))
                     continue
@@ -87,7 +94,7 @@ class MapState:
                 ch = chr(int(T.GLYPHS[t, int(m.var[x, y]) % T.MAXV]))
                 bg = tuple(int(c) for c in T.BG[t]) if not m.visible[x, y] else \
                     tuple(int(min(255, int(c) * 1.25)) for c in T.BG[t])
-                if x % 10 == 0 or y % 10 == 0:
+                if (x // s) % 10 == 0 or (y // s) % 10 == 0:
                     bg = tuple(min(255, c + 16) for c in bg)          # the grid, for reporting a place
                 con.print(ox + vx, oy + vy, ch, fg=tuple(int(c) for c in T.FG[t]), bg=bg)
         # things on it
@@ -98,41 +105,41 @@ class MapState:
             if not own and not player_can_see_actor(g, a):
                 continue
             x, y = a.x, a.y
-            if not (self.vx0 <= x < self.vx0 + vw and self.vy0 <= y < self.vy0 + vh):
+            if not (self.vx0 <= x < self.vx0 + vw * s and self.vy0 <= y < self.vy0 + vh * s):
                 continue
-            con.print(ox + x - self.vx0, oy + y - self.vy0, "@" if a is p else "·",
+            con.print(ox + (x - self.vx0) // s, oy + (y - self.vy0) // s, "@" if a is p else "·",
                       fg=(255, 245, 140) if a is p else (130, 190, 255) if a.side == p.side else (255, 95, 75))
         for v in g.vehicles:
             if v.dead:
                 continue
             x, y = v.x, v.y
-            if not (self.vx0 <= x < self.vx0 + vw and self.vy0 <= y < self.vy0 + vh):
+            if not (self.vx0 <= x < self.vx0 + vw * s and self.vy0 <= y < self.vy0 + vh * s):
                 continue
             if v.side != p.side and not m.visible[x, y] and p.vehicle is not v:
                 continue
-            con.print(ox + x - self.vx0, oy + y - self.vy0, "▮",
+            con.print(ox + (x - self.vx0) // s, oy + (y - self.vy0) // s, "▮",
                       fg=(120, 190, 255) if v.side == p.side else (255, 95, 75))
         self._draw_plan(con, ox, oy, vw, vh)
         legend = self._objectives() if p.has_tool("map") is not None else []
         for letter, o, who, mine in legend:
-            if not (self.vx0 <= o.x < self.vx0 + vw and self.vy0 <= o.y < self.vy0 + vh):
+            if not (self.vx0 <= o.x < self.vx0 + vw * s and self.vy0 <= o.y < self.vy0 + vh * s):
                 continue
-            con.print(ox + o.x - self.vx0, oy + o.y - self.vy0, letter, fg=(20, 20, 20) if mine else self._held_col(who),
+            con.print(ox + (o.x - self.vx0) // s, oy + (o.y - self.vy0) // s, letter, fg=(20, 20, 20) if mine else self._held_col(who),
                       bg=(250, 220, 120) if mine else None)
         for x, y, mk in MK.on_map(g, p.side):
-            if not (self.vx0 <= x < self.vx0 + vw and self.vy0 <= y < self.vy0 + vh):
+            if not (self.vx0 <= x < self.vx0 + vw * s and self.vy0 <= y < self.vy0 + vh * s):
                 continue
             ch = MK.KINDS[mk["kind"]][0]
-            con.print(ox + x - self.vx0, oy + y - self.vy0, ch, fg=MK.color(mk, g.turn))
+            con.print(ox + (x - self.vx0) // s, oy + (y - self.vy0) // s, ch, fg=MK.color(mk, g.turn))
         for x, y, rec, col in MK.sightings(g):
-            if not (self.vx0 <= x < self.vx0 + vw and self.vy0 <= y < self.vy0 + vh):
+            if not (self.vx0 <= x < self.vx0 + vw * s and self.vy0 <= y < self.vy0 + vh * s):
                 continue
-            con.print(ox + x - self.vx0, oy + y - self.vy0, "▮" if rec.get("v") else "×", fg=col)
+            con.print(ox + (x - self.vx0) // s, oy + (y - self.vy0) // s, "▮" if rec.get("v") else "×", fg=col)
         # cursor
-        if self.vx0 <= self.cx < self.vx0 + vw and self.vy0 <= self.cy < self.vy0 + vh:
+        if self.vx0 <= self.cx < self.vx0 + vw * s and self.vy0 <= self.cy < self.vy0 + vh * s:
             t = int(m.t[self.cx, self.cy])
             ch = chr(int(T.GLYPHS[t, int(m.var[self.cx, self.cy]) % T.MAXV])) if m.explored[self.cx, self.cy] else " "
-            con.print(ox + self.cx - self.vx0, oy + self.cy - self.vy0, ch, fg=(20, 20, 20), bg=(245, 225, 120))
+            con.print(ox + (self.cx - self.vx0) // s, oy + (self.cy - self.vy0) // s, ch, fg=(20, 20, 20), bg=(245, 225, 120))
         # the mark list, nearest first
         sx = SCREEN_W - 30
         con.print(sx, 1, "YOUR MARKS", fg=UI_HI)
@@ -268,11 +275,15 @@ class MapState:
             self.cx, self.cy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
             return self._speak()
         if mv:
-            k = 5 if key.is_run() else 1
+            k = (5 if key.is_run() else 1) * self.scale
             self.cx += mv[0] * k
             self.cy += mv[1] * k
             self.inspect = None
             return self._speak()
+        if c == "z":
+            self.scale = {1: 2, 2: 4}.get(self.scale, 1)       # nearer, wider: the plan wants the wide sheet
+            self.vx0 = self.vy0 = None
+            return
         if key.sym == E.KeySym.PAGEUP:
             self.cy -= 10
             return self._speak()
@@ -331,7 +342,7 @@ class MapState:
             return
         ox, oy = 2, 2
         vw, vh = self._view_size()
-        x, y = self.vx0 + tx - ox, self.vy0 + ty - oy
+        x, y = self.vx0 + (tx - ox) * self.scale, self.vy0 + (ty - oy) * self.scale
         if 0 <= tx - ox < vw and 0 <= ty - oy < vh:
             same = (x, y) == (self.cx, self.cy)
             self.cx, self.cy = x, y
@@ -345,6 +356,33 @@ class MapState:
             return
         if b == 1:
             self.app.pop()
+
+
+_WEIGHT = None
+
+
+def _significant(m, x0, y0, vw, vh, s):
+    """For a sheet drawn s tiles to a character: which tile of each block to show (its index in the block),
+    the one a map-maker would keep - a building before a road, a road before water, a hedge before grass -
+    among the ones you've seen."""
+    global _WEIGHT
+    import numpy as np
+    if _WEIGHT is None:
+        w = np.ones(len(T.DEFS), np.int16)
+        for i, d in enumerate(T.DEFS):
+            k = d.key
+            w[i] = 9 if k.startswith(("wall", "window", "door", "floor", "embrasure", "stairs")) else \
+                8 if k in ("road", "paved", "cobble", "bridge", "rail", "runway") else \
+                7 if d.water else 6 if k in ("trench", "trench_snow", "wire", "sandbags", "teeth", "atditch") else \
+                5 if k in ("hedge", "low_wall", "fence", "fence_h", "cliff") else 4 if d.tall else 1
+        _WEIGHT = w
+    bw, bh = min(vw, (m.w - x0) // s), min(vh, (m.h - y0) // s)
+    if bw <= 0 or bh <= 0:
+        return np.zeros((0, 0), np.int64)
+    blk = (slice(x0, x0 + bw * s), slice(y0, y0 + bh * s))
+    t = m.t[blk].reshape(bw, s, bh, s).transpose(0, 2, 1, 3).reshape(bw, bh, s * s)
+    seen = m.explored[blk].reshape(bw, s, bh, s).transpose(0, 2, 1, 3).reshape(bw, bh, s * s)
+    return np.where(seen, _WEIGHT[t], -1).argmax(axis=2)
 
 
 def _arrow(dx, dy) -> str:
@@ -419,7 +457,7 @@ def _draw_plan(self, con, ox, oy, vw, vh):
         return
 
     def put(x, y, s, col, bg=None):
-        sx, sy = ox + x - self.vx0, oy + y - self.vy0
+        sx, sy = ox + (x - self.vx0) // self.scale, oy + (y - self.vy0) // self.scale
         if ox <= sx and sx + len(s) <= ox + vw and oy <= sy < oy + vh:
             con.print(sx, sy, s, fg=col, bg=bg)
     for kind, a, b, label, col, mine in _plan_marks(g):
