@@ -63,7 +63,7 @@ works as direction keys.
 | `q` | lean out of cover (then a direction); `q` again, or a step, pulls you back |
 | `D` | dig: a scrape to lie in, a foxhole, sandbags, or a loophole in an upstairs window. The work is real and any key stops it |
 | `<` / `>` | on stairs or a stairwell: up a floor / down one; on a cellar trapdoor: `>` down into the cellar, `<` up again; at a smashed window: out and down, or in from the street |
-| `O` | squad orders. **Shift+O** queues an order after the current one (`Backspace` cancels the current order and the queue) |
+| `O` | squad orders. The last entry, **And after that...**, gives the order that follows the present one (`Backspace` cancels the current order and the queue) |
 | `l`/`y` | (with `h j k` movement) step through an upper floor; the panel names your floor, and `▨`/`○` are a broken edge and a hole through to the floor below |
 | `o` | shut an open door beside you (walk through a door to open it) |
 | Enter | carry out your current order: walk there and do it (the panel says what Enter will do) |

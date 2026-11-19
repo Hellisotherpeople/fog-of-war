@@ -72,63 +72,56 @@ def sheet(game, x0, y0, tiles, nx, ny, knows, has_map, selected=None, orders=())
     amp = np.zeros((nx, ny), np.float32)
     views = {}
     rnd = terrain.hash01(np.floor(xs / 3).astype(np.int64), np.floor(ys / 3).astype(np.int64), wd.seed + 3)
-    for k in np.unique(keys):
-        sel = keys == k
-        i = int(np.argmax(sel))
-        key = (int(cx.flat[i]), int(cy.flat[i]))
+    # each cell's samples, found once (a wide sheet has hundreds of cells: asking the whole sheet "is this
+    # one mine?" for each of them was most of the wait)
+    flat = keys.ravel()
+    order = np.argsort(flat, kind="stable")
+    cuts = np.flatnonzero(np.diff(flat[order])) + 1
+    xf, yf, rf = xs.ravel(), ys.ravel(), rnd.ravel()
+    imf, knf, laf, amf = img.reshape(-1, 3), known.ravel(), land.ravel(), amp.ravel()
+    cxf, cyf = cx.ravel(), cy.ravel()
+    for sel in np.split(order, cuts):
+        key = (int(cxf[sel[0]]), int(cyf[sel[0]]))
         ok = knows(*key)
         c = wd.cell(*key)
         view = map_sector(game, st.at(*key, create=ok)) if ok else None
         views[key] = (c, view, ok)
         if not ok:
-            img[sel] = TABLE
+            imf[sel] = TABLE
             continue
-        known |= sel
+        knf[sel] = True
         if c.sea:
-            img[sel] = SEA
+            imf[sel] = SEA
             continue
-        land |= sel
+        laf[sel] = True
         b = c.country
-        amp[sel] = AMP.get(b, 10)
-        img[sel] = GROUND.get(b, PAPER)
+        amf[sel] = AMP.get(b, 10)
+        imf[sel] = GROUND.get(b, PAPER)
         L = c.land
+        px_, py_ = xf[sel], yf[sel]
         if L["woods"] > 0 or b == "jungle":
-            n = terrain.at(wd.seed, L["wood_salt"], xs[sel], ys[sel], L["wood_scale"])
-            sub = img[sel]
-            sub[n > L["wood_at"]] = JUNGLE if b == "jungle" else WOOD
-            img[sel] = sub
+            n = terrain.at(wd.seed, L["wood_salt"], px_, py_, L["wood_scale"])
+            imf[sel[n > L["wood_at"]]] = JUNGLE if b == "jungle" else WOOD
         if b in terrain.URBAN:
-            built = np.ones(int(sel.sum()), bool)
+            built = np.ones(len(sel), bool)
             if b == "town":
                 r = c.rng("town")
                 rad = min(wd.cw, wd.ch) * r.uniform(0.34, 0.46)
-                d = np.hypot(xs[sel] - c.hub[0], (ys[sel] - c.hub[1]) * 1.15)
-                built = d < rad * (1 + 0.3 * terrain.at(wd.seed, 83, xs[sel], ys[sel], 1 / 45.0))
-            sub = img[sel]
-            sub[built & (rnd[sel] < 0.72)] = BUILT          # (hatched, as a built-up area is on a map)
-            img[sel] = sub
+                d = np.hypot(px_ - c.hub[0], (py_ - c.hub[1]) * 1.15)
+                built = d < rad * (1 + 0.3 * terrain.at(wd.seed, 83, px_, py_, 1 / 45.0))
+            imf[sel[built & (rf[sel] < 0.72)]] = BUILT       # (hatched, as a built-up area is on a map)
         if b == "marsh":
-            n = terrain.at(wd.seed, 60, xs[sel], ys[sel], 0.04)
-            sub = img[sel]
-            sub[n > 0.45] = WATER
-            img[sel] = sub
+            imf[sel[terrain.at(wd.seed, 60, px_, py_, 0.04) > 0.45]] = WATER
         if b == "jungle":
-            n = np.abs(terrain.at(wd.seed, 75, xs[sel], ys[sel], 1 / 230.0))
-            sub = img[sel]
-            sub[n < 0.022 + 0.004 * step] = WATER
-            img[sel] = sub
+            imf[sel[np.abs(terrain.at(wd.seed, 75, px_, py_, 1 / 230.0)) < 0.022 + 0.004 * step]] = WATER
         if c.river:
             if c.river == "v":
                 line = (c.cx + c.river_pos) * wd.cw
-                mid = line + 14 * terrain.at(wd.seed, 20, np.full(int(sel.sum()), line), ys[sel], 0.03)
-                d = np.abs(xs[sel] - mid)
+                d = np.abs(px_ - (line + 14 * terrain.at(wd.seed, 20, np.full(len(sel), line), py_, 0.03)))
             else:
                 line = (c.cy + c.river_pos) * wd.ch
-                mid = line + 10 * terrain.at(wd.seed, 20, xs[sel], np.full(int(sel.sum()), line), 0.03)
-                d = np.abs(ys[sel] - mid)
-            sub = img[sel]
-            sub[d < max(4.0, step * 1.2)] = WATER
-            img[sel] = sub
+                d = np.abs(py_ - (line + 10 * terrain.at(wd.seed, 20, px_, np.full(len(sel), line), 0.03)))
+            imf[sel[d < max(4.0, step * 1.2)]] = WATER
     # the shape of the ground: light from the north-west on the land's own noise
     n1 = terrain.at(wd.seed, 901, xs, ys, 0.011) * amp
     gx = np.zeros_like(n1)
@@ -149,10 +142,10 @@ def sheet(game, x0, y0, tiles, nx, ny, knows, has_map, selected=None, orders=())
             if knows(int(pt[0] // wd.cw), int(pt[1] // wd.ch))}
     fr = Front(wd, reported, held)
     depth = fr.depth(xs, ys)
-    told = np.zeros((nx, ny), bool)
-    for key, (c, view, ok) in list(views.items()):
-        if view is not None and view.control is not None and not c.sea:
-            told |= keys == key[0] * 100003 + key[1]
+    uq, inv_ = np.unique(keys, return_inverse=True)
+    spoken = {key[0] * 100003 + key[1] for key, (c, view, ok) in views.items()
+              if view is not None and view.control is not None and not c.sea}
+    told = np.array([k in spoken for k in uq])[inv_].reshape(keys.shape)
     mine = (depth > 0) == (side == ALLIES)
     # (the wash thins out where the reports stop: a staff shades what it knows and lets the rest fade)
     from .relief import _blur

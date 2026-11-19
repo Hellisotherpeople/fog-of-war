@@ -6165,12 +6165,18 @@ class PlayState:
         chain, others = command_units(g)
         if [x for x in chain if x is not sq] or others:
             opts.append(("Command other units... (C)", "command", (200, 180, 120), True))
-        self.open_popup(Popup("Orders", opts, self._screen_anchor()), self._order)
+        if not queue and sq is not None and sq.player_led:
+            # (O is typed with Shift, so "Shift+O" was never a second key: the queue is asked for here)
+            opts.append(("And after that... (give the order that follows this one)", "then", (200, 180, 120), True))
+        self.open_popup(Popup("Orders - what follows the present one" if queue else "Orders", opts,
+                              self._screen_anchor()), self._order)
 
     def _order(self, what):
         g = self.game
         p = g.player
         sq = p.squad
+        if what == "then":
+            return self.cmd_orders(queue=True)
         if self.__dict__.get("_queue_mode") and isinstance(what, tuple) and what[0] == "rally_at":
             from .orders import queue_order
             queue_order(sq, "rally", what[1], 4)
