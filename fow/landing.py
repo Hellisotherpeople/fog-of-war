@@ -34,6 +34,7 @@ CRAFT_VID = {"lcvp": "lcvp", "lvt": "lvt", "lcm": "lcm3", "lct": "lct6"}
 CRAFT_NAME = {"lcvp": "LCVP", "lvt": "LVT", "lcm": "LCM", "lct": "LCT", "dd": "DD tank"}
 PER_LCT = 2
 BEACH_TILES = ("wet_sand", "sand", "ash", "shingle", "hedgehog", "wire", "crater", "crater_big", "wreck")
+SAND = ("wet_sand", "sand", "ash", "shingle")         # the strand itself (the rest is what stands on it)
 LANE_W = 30
 TURNAROUND = 300              # seconds from the line of departure to the transport and back, loaded
 CYCLE = 660                   # ... and the whole round trip, beach to beach
@@ -209,6 +210,45 @@ def open_assault(game, sector, side, units, edge):
     return L
 
 
+def _profile(game, L, lat, depth, strict=True):
+    """One line up the beach from the sea: (where the water shoals for good, the first sand above the tide,
+    where the sand ends).  None if that line is no beach - something stands in the water on it, or the first
+    dry ground is not sand.  Not `strict`: the best that can be said of such a line, still in that order."""
+    m = game.map
+    d_deep = d_dry = d_top = None
+    for d in range(depth):
+        x, y = xy(game, L, lat, d)
+        if not m.in_bounds(x, y):
+            break
+        w = int(m.water[x, y])
+        key = T.DEFS[int(m.t[x, y])].key
+        if w >= 2:
+            if d_dry is not None:
+                break                               # (water again behind the strand: the sand ended there)
+            d_deep = None                           # (deep water beyond it: that was something standing in the sea)
+            continue
+        if d_deep is None:
+            d_deep = d
+        if w:
+            continue
+        if d_dry is None:
+            if key in SAND:
+                d_dry = d
+            elif key not in BEACH_TILES:
+                if strict:
+                    return None
+                d_dry = d
+        elif key not in BEACH_TILES:
+            d_top = d
+            break
+    if strict and (d_dry is None or d_top is None or d_top - d_dry < 3):
+        return None
+    d_deep = 2 if d_deep is None else d_deep
+    d_dry = d_deep + 8 if d_dry is None else max(d_dry, d_deep + 1)
+    d_top = min(depth - 2, d_dry + 30) if d_top is None else d_top
+    return d_deep, d_dry, max(d_top, d_dry + 1)
+
+
 def _survey(game, L):
     """The beach as the planners' chart has it: lanes, where the water shoals, where the sand ends, the draws."""
     m = game.map
@@ -218,24 +258,18 @@ def _survey(game, L):
     names = list(L.plan.get("sectors") or [])
     hog = T.ID["hedgehog"]
     for i in range(n):
-        lat = int((i + 0.5) * span / n)
-        d_deep = d_dry = d_top = None
-        for d in range(depth):
-            x, y = xy(game, L, lat, d)
-            if not m.in_bounds(x, y):
+        mid = int((i + 0.5) * span / n)
+        # the lane's line runs up clean beach: the nearest to its middle that does (a wall standing in the
+        # water, a quay, a house on the sand are no place to put a boat's ramp down)
+        lat, found = mid, None
+        for k in range(LANE_W // 2 - 2):
+            for la in ((mid,) if k == 0 else (mid - k, mid + k)):
+                if found is None and 0 <= la < span:
+                    found = _profile(game, L, la, depth)
+                    lat = la if found is not None else lat
+            if found is not None:
                 break
-            w = int(m.water[x, y])
-            key = T.DEFS[int(m.t[x, y])].key
-            if d_deep is None and w < 2:
-                d_deep = d
-            if d_deep is not None and d_dry is None and w == 0:
-                d_dry = d
-            if d_dry is not None and key not in BEACH_TILES and w == 0:
-                d_top = d
-                break
-        d_deep = 2 if d_deep is None else d_deep
-        d_dry = d_deep + 8 if d_dry is None else d_dry
-        d_top = min(depth - 2, d_dry + 30) if d_top is None else d_top
+        d_deep, d_dry, d_top = found or _profile(game, L, mid, depth, strict=False)
         obstacles = 0
         for la in range(max(0, lat - LANE_W // 2), min(span, lat + LANE_W // 2)):
             for d in range(max(0, d_deep - 2), min(depth, d_dry + 18)):

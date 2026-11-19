@@ -22,7 +22,10 @@ A WWII roguelike on python-tcod. About 83,000 lines of Python in `fow/`, so read
   never touches the real save in `~/.fogofwar`. `docs/DEVELOPMENT.md` has a runnable snippet and `FakeApp`.
 - **Tests:** `.venv/bin/python -m pytest -q tests` (parallel by default, about 40 seconds; `-n0` for serial
   debugging, `--deselect tests/test_smoke.py::test_every_theatre_starts_and_runs` skips the slowest one).
-  After interface or AI changes also run `tools/fuzz.py bocage44,kursk43 1 300`. A test builds the situation
+  After interface or AI changes also run `tools/fuzz.py bocage44,kursk43 1 300`; after interface changes,
+  `tools/sweep_screens.py` too (every key, menu entry and screen it can reach from forty-odd situations, each
+  drawn in sprites and in text, keys sent through `App.dispatch`; it prints a `--replay` line for anything that
+  breaks, and `tests/test_screens_open.py` runs its `--quick` cut). A test builds the situation
   it is about with `tests/scene.py` (`field()`, `tank()`, `wounded()`, `post()`...), never "seed N happens to
   have one"; keep tests few and about behaviour, not prose or tuning numbers.
 - **New content:** drills live in `doctrine.py` (nation/rank/skill gated, mods read by `ai.py`); camps in `camp.py`;

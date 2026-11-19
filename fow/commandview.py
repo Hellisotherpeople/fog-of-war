@@ -49,14 +49,14 @@ def draw(con, ps):
         if o.kind in FIRE_KINDS:
             _cone(heat, anchor, tgt, cam, col)
         labels.append((tgt, anchor, sq, o, col, stale))
-    # the heat first, under the pencil
-    for (x, y), n in heat.items():
-        if not cam.on_screen(x, y):
-            continue
-        sx, sy = cam.to_screen(x, y)
-        if not (0 <= sx < VIEW_W and 0 <= sy < VIEW_H):
-            continue
-        con.print(sx, sy, HATCH[min(3, n // 2)], fg=COL[min(4, n)])
+    # the heat first, under the pencil.  (The trace is drawn on the text over the ground, and a tile of ground
+    # drawn large is more than one cell of it: each cell is shaded by the tile it lies on.)
+    if heat:
+        for sy in range(VIEW_H):
+            for sx in range(VIEW_W):
+                n = heat.get(cam.world_at(sx + 0.5, sy + 0.5))
+                if n:
+                    con.print(sx, sy, HATCH[min(3, n // 2)], fg=COL[min(4, n)])
     # then units, areas and names
     for tgt, anchor, sq, o, col, stale in labels:
         if cam.on_screen(*tgt):
@@ -86,15 +86,20 @@ def _area(heat, c, r, cam, weight):
             heat[(x, y)] = heat.get((x, y), 0) + weight
 
 
+def _mark(con, cam, x, y, ch, col):
+    """A pencil mark on a tile of the ground, where that tile is on the screen (cmdui's pencil likewise)."""
+    if cam.on_screen(x, y):
+        tx, ty = cam.to_text(x, y)
+        if 0 <= tx < VIEW_W and 0 <= ty < VIEW_H:
+            con.print(tx, ty, ch, fg=col)
+
+
 def _ring(con, cam, c, r, col):
-    """A dotted circle, on the cells the map console can show."""
+    """A dotted circle round the ordered area."""
     import math
     for i in range(0, 32):
         a = 2 * math.pi * i / 32
-        x, y = int(round(c[0] + math.cos(a) * r)), int(round(c[1] + math.sin(a) * r))
-        if cam.on_screen(x, y):
-            sx, sy = cam.to_screen(x, y)
-            con.print(sx, sy, "·", fg=col)
+        _mark(con, cam, int(round(c[0] + math.cos(a) * r)), int(round(c[1] + math.sin(a) * r)), "·", col)
 
 
 def _line(con, cam, a, b, col, stale):
@@ -102,9 +107,7 @@ def _line(con, cam, a, b, col, stale):
     for i in range(1, d, 2):
         x = int(round(a[0] + (b[0] - a[0]) * i / d))
         y = int(round(a[1] + (b[1] - a[1]) * i / d))
-        if cam.on_screen(x, y):
-            sx, sy = cam.to_screen(x, y)
-            con.print(sx, sy, "·" if stale else "‑", fg=(col[0] // 2 + 40, col[1] // 2 + 40, col[2] // 2 + 40))
+        _mark(con, cam, x, y, "·" if stale else "‑", (col[0] // 2 + 40, col[1] // 2 + 40, col[2] // 2 + 40))
 
 
 def _cone(heat, anchor, tgt, cam, col):

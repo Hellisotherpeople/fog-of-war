@@ -141,6 +141,29 @@ def test_a_ground_floor_man_does_not_see_through_the_ceiling():
     assert not seen(1)
 
 
+def test_sight_over_a_bank_is_the_same_whoever_asks_first():
+    import numpy as np
+    from fow.relief import body_height, eye_height
+
+    def both(first):
+        g = field()
+        m = g.map
+        m.elev = np.zeros((m.w, m.h), np.float32)
+        m.elev[11, :] = 1.85                                 # a bank just in front of the standing man
+        m.__dict__.pop("_flat", None)
+        up, down = man(g, 10, 20), enemy(g, 30, 20)
+        down.stance = 2
+
+        def sees(a, b):
+            return S.los_clear(g, a.x, a.y, b.x, b.y, False, eye_height(a), body_height(b))
+        pairs = [(up, down), (down, up)]
+        got = {(a is up): sees(a, b) for a, b in (pairs if first == "up" else pairs[::-1])}
+        return got[True], got[False]
+
+    # the prone man sees the head over the bank; the standing man cannot see him lying behind it
+    assert both("up") == both("down") == (False, True)
+
+
 def test_the_gunner_can_see_his_own_tank():
     g = field()
     v = tank(g, 20, 20, crewed_by_player=True)

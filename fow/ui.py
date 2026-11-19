@@ -28,7 +28,10 @@ SPECIAL_KEYS = {
     E.KeySym.PAGEDOWN, E.KeySym.SPACE, E.KeySym.DELETE, E.KeySym.F1, E.KeySym.F2, E.KeySym.F3,
     E.KeySym.F12, E.KeySym.F5, E.KeySym.F6, E.KeySym.KP_1, E.KeySym.KP_2, E.KeySym.KP_3, E.KeySym.KP_4, E.KeySym.KP_5,
     E.KeySym.KP_6, E.KeySym.KP_7, E.KeySym.KP_8, E.KeySym.KP_9, E.KeySym.KP_PERIOD, E.KeySym.KP_0,
+    E.KeySym.F7, E.KeySym.F8, E.KeySym.F9, E.KeySym.F10, E.KeySym.F11,      # (the battle view's own: play.on_key)
 }
+KEYPAD_DIGITS = {E.KeySym.KP_0, E.KeySym.KP_1, E.KeySym.KP_2, E.KeySym.KP_3, E.KeySym.KP_4, E.KeySym.KP_5,
+                 E.KeySym.KP_6, E.KeySym.KP_7, E.KeySym.KP_8, E.KeySym.KP_9}
 
 TITLE_ART = [
     "███████  ██████   ██████       ██████  ███████     ██     ██  █████  ██████  ",
@@ -4014,6 +4017,7 @@ class App:
         self.gfx = None
         self.audio = None
         self._last_kp_period = 0.0
+        self._last_kp_digit = 0.0
         # offscreen rendering (tests/screenshots) still needs a tileset
         from . import fonts
         self.tileset = fonts.make_tileset(self.settings["font"], 10, 20) if self.settings["font"] == "ttf" \
@@ -4283,6 +4287,8 @@ class App:
                     return self.toggle_font()
                 if event.sym == E.KeySym.KP_PERIOD:
                     self._last_kp_period = time.time()
+                if event.sym in KEYPAD_DIGITS:
+                    self._last_kp_digit = time.time()
                 if event.sym in SPECIAL_KEYS:
                     shift = bool(event.mod & E.Modifier.SHIFT)
                     k = Key(sym=event.sym, shift=shift)
@@ -4294,8 +4300,11 @@ class App:
                     if not self.states:
                         break
                     st = self.states[-1]
-                    if ch == " " or ch.isdigit() and not typing_in(st):
+                    if ch == " ":
                         continue
+                    if ch.isdigit() and not typing_in(st) and time.time() - self._last_kp_digit < 0.2:
+                        continue    # (the number pad's digit was a step already; the top row's are keys: a
+                        #             mark on the map, a seed, a way up at the briefing)
                     if ch == "." and time.time() - self._last_kp_period < 0.2:
                         continue
                     if isinstance(st, PlayState) and not typing_in(st) and hasattr(self, "settings"):

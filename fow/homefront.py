@@ -109,16 +109,23 @@ def build(gen, kind, side):
 
 def dress(gen):
     """Markets and shelters belong in residential buildings, with exits kept open."""
+    # (on the house's own bare floor and nowhere else: a record may be of a house an airfield has since been laid
+    # over, and the corner it names may be a wall, the stairs, the cellar trap - or a parked aircraft's wing)
+    bare = {T.ID[k] for k in ("floor_wood", "floor_stone", "floor_concrete")}
+    t = gen.m.t
     for x, y, w, h, style in gen.m.buildings:
         if any(r.get("homefront") and r["rect"][0] <= x < r["rect"][0] + r["rect"][2] and
                r["rect"][1] <= y < r["rect"][1] + r["rect"][3] for r in gen.positions):
             continue
         if style not in ("house", "townhouse", "farmhouse", "izba", "hut", "desert_house") or w < 6 or h < 6:
             continue
-        if gen.rng.random() < .25:
-            gen.m.t[x + 2, y + 2] = T.ID["market_stall"]
+        if gen.rng.random() < .25 and int(t[x + 2, y + 2]) in bare:
+            t[x + 2, y + 2] = T.ID["market_stall"]
         if gen.rng.random() < .2:
-            gen.m.t[x + 2:x + 4, y + h - 4:y + h - 2] = T.ID["shelter_floor"]
+            for sx in (x + 2, x + 3):
+                for sy in (y + h - 4, y + h - 3):
+                    if int(t[sx, sy]) in bare:
+                        t[sx, sy] = T.ID["shelter_floor"]
 
 
 def populate(game):

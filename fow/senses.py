@@ -341,7 +341,10 @@ def los_clear(game, x0, y0, x1, y1, high=False, h0=1.6, h1=1.6) -> bool:
     else:
         key, ha, hb = (x1, y1, x0, y0), h1, h0
     if rel:
-        key = key + (int(ha * 2), int(hb * 2))
+        # (the heights themselves, not the nearest half-metre: a standing man's eye and his body are a tenth of a
+        # metre apart, and over a crest that tenth is the difference between seeing a prone man and not - the
+        # answer must not be whichever of the two happened to ask first)
+        key = key + (ha, hb)
     cached = cache[1].get(key)
     if cached is not None and cached[0] == ver:
         return cached[2]

@@ -166,7 +166,8 @@ class Drill:
         self.done = False
         self.said = game.turn - 1
         self.started = game.turn
-        self.steps = self._steps(game)
+        self.role = game.player.role
+        self._lessons = self._steps()
         game.stats.setdefault("drill_shots", 0)
         game.stats.setdefault("drill_reloads", 0)
         game.stats.setdefault("drill_bandages", 0)
@@ -174,11 +175,25 @@ class Drill:
         game.stats.setdefault("drill_buddy", 0)
         game.stats.setdefault("drill_smokes", 0)
 
-    def _steps(self, game):
+    @property
+    def steps(self):
+        """The lessons, in order.  (They are code, and a save can't hold code: made from the mode and the job
+        when first asked for, and again after loading.)"""
+        made = self.__dict__.get("_lessons")
+        if made is None:
+            made = self.__dict__["_lessons"] = self._steps()
+        return made
+
+    def __getstate__(self):
+        d = dict(self.__dict__)
+        d.pop("_lessons", None)
+        return d
+
+    def _steps(self):
         steps = list(BASIC)
         self.__dict__["role_stage"] = {}
         if self.mode == "role":
-            trial = ROLE_TRIALS.get(game.player.role) or [
+            trial = ROLE_TRIALS.get(self.role) or [
                 ("Put three rounds into a dummy.", lambda d, g, ps: g.stats.get("drill_hits", 0) >= 3, None)]
             at = 5
             for i, (text, check, stage) in enumerate(trial):

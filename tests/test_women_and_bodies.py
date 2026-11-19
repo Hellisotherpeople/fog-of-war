@@ -217,8 +217,8 @@ def test_the_creator_offers_a_woman_only_where_one_served():
 def test_the_tables_name_units_and_jobs_that_exist():
     from fow.data.roles import ROLES
     from fow.skills import UNIT_SKILLS
-    # (a floor under a unit nobody is in is no floor: these three were, or would have been, misnamed)
-    assert {"brandenburger", "chindit", "women_snipers"} <= set(UNIT_SKILLS) & set(SPECIAL)
+    # (a floor under a unit nobody is in is no floor: every one is a unit a man can be sent to)
+    assert {"brandenburger", "chindit", "women_snipers", "soe", "folgore"} <= set(UNIT_SKILLS) <= set(SPECIAL)
     assert W.MEN_ONLY <= set(SPECIAL) and all(W.women_only(u) for u in ("night_witches", "women_snipers"))
     for table in (W.LINE, *({n: {r: s for jobs in posts.values() for r, s in jobs.items() if r != "*"}}
                             for n, posts in W.POSTS.items())):

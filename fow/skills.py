@@ -87,25 +87,27 @@ ROLE_SKILLS = {
     "intel": {"languages": 6, "observation": 5, "radio": 5},
     "politruk": {"leadership": 5},
 }
-# the special units: most of it, and hard
+# the special units: most of it, and hard (the keys are data/special.py's ids: a floor under a unit nobody
+# is in is no floor)
 UNIT_SKILLS = {
     "sas": {"stealth": 7, "melee": 6.5, "demolitions": 6.5, "marksmanship": 6.5, "fitness": 7.5, "radio": 5},
     "commando": {"stealth": 6.5, "melee": 7, "demolitions": 6, "marksmanship": 6, "fitness": 7.5},
     "rangers": {"stealth": 5.5, "melee": 6, "demolitions": 5, "marksmanship": 6, "fitness": 8},
     "brandenburger": {"stealth": 7, "languages": 7, "melee": 6, "demolitions": 5.5, "fitness": 6.5},
     "oss": {"stealth": 7, "languages": 6.5, "radio": 7, "demolitions": 6, "melee": 5.5},
-    "jedburgh": {"stealth": 7, "languages": 7, "radio": 7.5, "demolitions": 6.5, "leadership": 6},
+    # (the Jedburgh teams' school: SOE's, whose people the teams were found from)
+    "soe": {"stealth": 7, "languages": 7, "radio": 7.5, "demolitions": 6.5, "leadership": 6},
     "lrdg": {"stealth": 6, "driving": 8, "observation": 7, "radio": 6, "fitness": 6.5},
     "chindit": {"stealth": 6, "fitness": 8, "demolitions": 5, "first_aid": 4},
     "raiders": {"stealth": 6, "melee": 6.5, "fitness": 7.5, "marksmanship": 6},
-    "razvedka": {"stealth": 7.5, "observation": 7, "melee": 6.5, "languages": 4},
-    "kempeitai": {"observation": 6.5, "languages": 5, "melee": 6},
     "night_witches": {"observation": 6},
     # picked volunteers and six months and more at the Central Women's School, where a front-line sniper
     # had a few weeks behind the lines: what the selection and the course gave, and nothing else did
     "women_snipers": {"marksmanship": 8, "stealth": 7.5, "observation": 7.5, "fitness": 5.5},
     "fallschirmjager": {"marksmanship": 5.5, "fitness": 7, "melee": 5},
-    "airborne": {"marksmanship": 5.5, "fitness": 7, "melee": 5},
+    # ... and the other armies' paratroops
+    "folgore": {"marksmanship": 5.5, "fitness": 7, "melee": 5},
+    "teishin": {"marksmanship": 5.5, "fitness": 7, "melee": 5},
 }
 TRAIT_SKILLS = {"crack_shot": {"marksmanship": 2.0}, "shaky": {"marksmanship": -2.0}, "brawler": {"melee": 2.0},
                 "camouflaged": {"stealth": 2.0}, "strong": {"fitness": 2.0}, "clumsy": {"stealth": -2.0},

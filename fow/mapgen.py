@@ -297,6 +297,8 @@ class Gen:
         cost = (1 + (n + 1) * meander).astype(np.int32)
         cost[self.m.t == T.ID["deep"]] = 40
         cost[T.HARD[self.m.t] | ~T.WALK[self.m.t] & self.protected] += 80
+        if self.__dict__.get("strand") is not None:
+            cost[self.strand] += 80                       # (a spur goes round a landing beach, not along it)
         path = tcod.path.path2d(cost, start_points=[start], end_points=[end], cardinal=2,
                                 diagonal=3)
         pts = [tuple(p) for p in path]
@@ -336,6 +338,7 @@ class Gen:
         """The world's roads, where they cross this sheet: from village to village, bridging what they cross."""
         t = self.m.t
         marsh, bridge = T.ID["marsh"], T.ID["bridge"]
+        strand = self.__dict__.get("strand")                # (a landing beach: the roads end where the sand begins)
         for rd in self.world.roads_near(self.ox, self.oy, self.w, self.h):
             pts = rd["pts"]
             lx, ly = pts[:, 0] - self.ox, pts[:, 1] - self.oy
@@ -347,7 +350,7 @@ class Gen:
                 for dx in range(width):
                     for dy in range(width):
                         xx, yy = x + dx, y + dy
-                        if not (0 <= xx < self.w and 0 <= yy < self.h):
+                        if not (0 <= xx < self.w and 0 <= yy < self.h) or (strand is not None and strand[xx, yy]):
                             continue
                         c = self.cells[self.cid[xx, yy]]
                         if T.WATER[t[xx, yy]] >= 1 and t[xx, yy] != marsh:
@@ -360,7 +363,7 @@ class Gen:
                         else:
                             t[xx, yy] = T.ID[self.key("road")]
                         self.protected[xx, yy] = True
-                if 0 <= x < self.w and 0 <= y < self.h:
+                if 0 <= x < self.w and 0 <= y < self.h and not (strand is not None and strand[x, y]):
                     run.append((x, y, i))
             if run:
                 self.roads.append([(x, y) for x, y, _ in run])
@@ -429,6 +432,7 @@ class Gen:
         wd = self.world
         t = self.m.t
         roads = [T.ID[k] for k in ("road", "paved", "cobble", "dirt")]
+        strand = self.__dict__.get("strand")
         for axis in (0, 1):
             size, other = (wd.ch, wd.cw) if axis == 0 else (wd.cw, wd.ch)
             lo = (self.oy if axis == 0 else self.ox)
@@ -450,7 +454,7 @@ class Gen:
                         x, y = (i, b) if axis == 0 else (b, i)
                         if not (0 <= x < self.w and 0 <= y < self.h):
                             continue
-                        if self.cells[self.cid[x, y]].sea:
+                        if self.cells[self.cid[x, y]].sea or (strand is not None and strand[x, y]):
                             continue
                         if t[x, y] not in roads:                     # (a road stays a road: a level crossing)
                             t[x, y] = T.ID["bridge" if T.WATER[t[x, y]] >= 1 else "rail"]
@@ -1196,6 +1200,7 @@ class Gen:
             bands = [(b if b != "wet_sand" else "ash", d) for b, d in bands]
         total = sum(d for _, d in bands)
         self.beach_depth = total
+        self.strand = np.zeros((self.w, self.h), bool)       # the sea and the sand: no road, rail or village here
         for lat in range(lat_len):
             off = int(n[min(lat, self.w - 1) if sea_edge in ("N", "S") else 0,
                         0 if sea_edge in ("N", "S") else min(lat, self.h - 1)] * 4)
@@ -1207,6 +1212,7 @@ class Gen:
                     x, y = self._beach_xy(sea_edge, d, lat)
                     self.m.t[x, y] = T.ID[key]
                     self.protected[x, y] = True
+                    self.strand[x, y] = True
                     d += 1
         # bluffs: scrub, tall grass, rock outcrops with draws (gaps)
         bluff0 = total
@@ -1615,10 +1621,24 @@ class Gen:
         dst = (slice(x0, x1), slice(y0, y1))
         src = (slice(x0 - dx, x1 - dx), slice(y0 - dy, y1 - dy))
         ch = s["changed"][src]
+        drowned = set()
+        strand = self.__dict__.get("strand")
+        if strand is not None and strand[dst].any():
+            # (the village was laid out on its own sheet, which has no sea: a house that would stand in the
+            # water or on the sand of this one is not built, and no lane or garden of it is laid there)
+            ch = ch & ~strand[dst]
+            for b in s["buildings"]:
+                a0, b0 = max(x0, b[0] + dx), max(y0, b[1] + dy)
+                a1, b1 = min(x1, b[0] + dx + b[2]), min(y1, b[1] + dy + b[3])
+                if a0 < a1 and b0 < b1 and strand[a0:a1, b0:b1].any():
+                    drowned.add(b[:4])
+                    ch[a0 - x0:a1 - x0, b0 - y0:b1 - y0] = False
         self.m.t[dst][ch] = s["t"][src][ch]
         self.protected[dst] |= s["prot"][src]
         for (bx, by, bw, bh, style) in s["buildings"]:
             lx, ly = bx + dx, by + dy
+            if (bx, by, bw, bh) in drowned:
+                continue
             if lx >= 1 and ly >= 1 and lx + bw < self.w - 1 and ly + bh < self.h - 1:
                 self.m.buildings.append((lx, ly, bw, bh, style))
                 n = s["storeys"].get((bx, by, bw, bh))
