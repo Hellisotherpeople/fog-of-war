@@ -17,12 +17,6 @@ def _minutes(game) -> int:
     return int(game.clock // 60)
 
 
-def _team_count(game):
-    """Who was on the ground at the start, by side, from the initial strength if we have it."""
-    st = getattr(game, "initial_strength", None) or {}
-    return st
-
-
 def lines(game) -> list[tuple[str, str]]:
     p = game.player
     st = game.stats
@@ -31,15 +25,35 @@ def lines(game) -> list[tuple[str, str]]:
     mins = _minutes(game)
     out.append((f"Time on the ground: {mins // 60}h {mins % 60:02d}m", ""))
     out.append(("", ""))
-    out.append((f"Asked to: {game.scenario.replace('_', ' ')}. {((game.mission or {}).get('text') or '')}".strip(),
-                ""))
+    # what was asked, as it was briefed, and how it came out (the line used to be the scenario's id and
+    # whatever the mission's last stage said: "Asked to: raid. It's done. Get out - north...")
+    from .scenarios import SCENARIOS
+    ms = game.__dict__.get("mission") or {}
+    name = (SCENARIOS.get(game.scenario) or {}).get("name") or game.scenario.replace("_", " ")
+    asked = ms.get("briefed") or ms.get("text") or ""
+    out.append((f"Asked to: {name}. {asked}".strip(), ""))
+    if ms.get("stage") == "done" and ms.get("outcome"):
+        out.append((f"Outcome: {ms['outcome']}", "good"))
+    elif ms.get("stage") == "cancelled":
+        out.append((f"Called off by {ms.get('cancelled_by') or 'headquarters'}. {ms.get('cancel_reason') or ''}".strip(),
+                    ""))
+    elif ms.get("stage") == "failed":
+        out.append(("Outcome: the mission failed.", "bad"))
+    elif ms:
+        out.append(("Outcome: not finished." + (f" It stood at: {ms['text']}" if ms.get("text") and
+                                                 ms.get("text") != asked else ""), ""))
     out.append((f"Done: {st['objectives']} objective(s) taken with the section; "
                 f"{len(game.sector_log)} sector(s) fought over.", ""))
     out.append(("", ""))
     out.append((f"The cost, by your hand: {st['kills']} enemy killed, {st['vehicles_killed']} vehicle(s) "
                 f"destroyed, {st['wounds']} times wounded.", ""))
     try:
-        from . import bonds
+        from .vdamage import loss_lines
+        for line in loss_lines(game):
+            out.append((line, ""))                 # what knocked out what, and how it went in
+    except Exception:
+        pass
+    try:
         mem = (p.squad.rep.get("memory") or {}) if p is not None and p.squad is not None else {}
         lost = list(mem.get("lost") or [])
         if lost:
@@ -47,7 +61,7 @@ def lines(game) -> list[tuple[str, str]]:
                                                                        if len(lost) > 8 else "") + ".", ""))
     except Exception:
         pass
-    from . import renown, trade, diary
+    from . import renown, trade
     if renown.title(game):
         out.append((f"The section called you {renown.title(game)}.", ""))
     tr = trade.summary(game)
@@ -61,6 +75,16 @@ def lines(game) -> list[tuple[str, str]]:
             counts[mk["kind"]] = counts.get(mk["kind"], 0) + 1
         out.append(("Pencilled on the map: " + ", ".join(f"{n} {KINDS[k][1]}" for k, n in counts.items() if k in KINDS)
                     + ".", "dim"))
+    if p is not None:
+        from .skills import lessons, word, level, SKILLS
+        got = lessons(p)[:5]
+        if got:
+            out.append(("", ""))
+            out.append(("What it taught you:", "dim"))
+            names = {v[0]: k for k, v in SKILLS.items()}
+            for name, how, why in got:
+                out.append((f"{name}: {'much' if how >= 1.0 else 'some' if how >= 0.4 else 'a little'} better, "
+                            f"from {why}. You are {word(level(p, names[name]))} now.", ""))
     if game.__dict__.get("diary"):
         out.append(("", ""))
         out.append(("From the diary:", "dim"))

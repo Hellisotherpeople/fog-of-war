@@ -67,6 +67,9 @@ def alertness(game, viewer) -> float:
         a *= 1.5
     elif sq is not None and getattr(sq, "state", "") in ("idle", "hold") and game.turn - sq.last_contact > 600:
         a *= 0.7
+    if sq is not None and getattr(viewer, "vt", None) is None and getattr(sq, "state", "") in ("idle", "hold"):
+        from .judgement import vigilance
+        a *= vigilance(game, sq)                 # (a sentry out, or nobody told to look)
     if getattr(viewer, "suppression", 0) > 40:
         a *= 0.5
     if getattr(viewer, "ai", {}).get("sleeping") is not None:

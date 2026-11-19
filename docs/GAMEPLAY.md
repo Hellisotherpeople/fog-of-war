@@ -180,6 +180,19 @@ give orders to carry on with the battalion's plan.
 shows where your orders send you and how far (in yards if you have a map or compass, "that way" if
 not). The orders you give stay pencilled on the map for a couple of minutes.
 
+**What your orders say.** In the ranks the panel gives your section's task ("Take the church."), what the
+sergeant is doing about it just now ("Now: round their flank."), and your platoon's part in the company
+plan. The arrow and Enter go where the section goes. Only a new task is called out, in his voice; his
+manoeuvres on the way change the panel quietly. The whole plan is in the briefing and the orders book
+(`T`). If you lead, your own part comes first, then the scheme. Standing on an objective, the panel says
+whether it is ours, theirs, fought over, or about to be ours.
+
+**Objectives on the map.** With a map, each objective has one letter, the same on the view, the minimap
+and the map sheet: your own sector's first, then the neighbours', nearest first. The colour is who you
+believe holds it (seen, told or reported), not the truth; the one your orders name is picked out on the
+sheet. You hear of ground changing hands in your own sector's fight or within sight; the neighbours'
+reaches you only over a radio or as a commander.
+
 **Fog of command.** Units report back by radio or shout: position, strength, what they're doing,
 the enemy they can see, and whether they're low on ammunition. The command screen marks where
 each unit last said it was, and when. Radio chatter on the net tells you how the rest of the fight
@@ -239,6 +252,7 @@ lapse and the adjutant will have words.
 **Battle types.** A front-line fight is only one of them. The others:
 - **The big push**, over the top against a prepared line.
 - **Holding the line** against wave after wave.
+- **An assault landing** (Omaha, Iwo Jima, Gela): a timetable of waves behind a bombardment (below).
 - **A tank battle** with dozens of tanks.
 - **A night patrol** to find the enemy and get home unseen.
 - **A commando raid** on a depot or battery far behind the line.
@@ -328,6 +342,12 @@ battle type, role, exact ground vehicle and position, unit, rank (only the ranks
 admirals), name, traits, weapon, extra kit, and whether the war deals you a fair opening. Any of it
 can be left to chance.
 
+**Your ship, your aircraft.** Choose the navy or the air force and the next thing asked is which ship or
+which aircraft: the types that service had at that battle, by class, each with her plan, her figures, her
+posts or seats and the missions she is sent on. Then the station or the seat. What cannot be had (a
+battleship for a submarine commander, a fighter for a torpedo attack, a navy where there is no sea) stays
+on the list, greyed, with the reason. "Let the navy decide" is always the first line.
+
 **Special units, as rare as they were:** SAS, Commandos, the LRDG, Gurkhas, Chindits, US Rangers,
 Marine Raiders, OSS and SOE agents, the Cichociemni, the First Special Service Force, Navajo code
 talkers, Soviet penal battalions, NKVD troops, naval infantry, the Night Witches, women snipers, the
@@ -335,6 +355,45 @@ Maquis, the Waffen-SS (with their own ranks), Brandenburgers, Fallschirmjäger, 
 Decima MAS, Alpini, the Folgore, Finnish sissi, Teishin paratroopers and the Tokkōtai. Each has its
 own kit, training and doctrine (fanatics rarely surrender; some units shoot prisoners). Enemy
 squads are drawn from them too, where they really fought.
+
+**The assault landing.** A landing is a table. The briefing gives it to you: H-hour, each wave
+after it by the minute, what rides in it and in what craft, your own wave and beach, the exit off
+it, and the fire plan. It is the real pattern: swimming DD tanks first where the army had them
+(in a sea most founder), tanks in landing craft at H-hour, the assault companies a minute later,
+the engineers behind them to blow lanes through the obstacles, then support weapons, the
+command group with its naval liaison, anti-tank guns and half-tracks, the aid station, the beach
+dump, the follow-up battalions. Iwo Jima's first five waves are amphibian tractors five minutes
+apart; Gela is a night landing with no bombardment at all.
+
+- **The force is the one afloat.** Every unit in the table is a unit in the ships off the beach
+  on the war map, and nothing else lands. A transport sunk takes her share down with her.
+- **The boats are a pool.** They form up at the line of departure, come in on their lanes, drop
+  the ramp in the shallows, and go back out for the next load. A boat hit, broached in the surf
+  or stranded is a wreck the next wave steers round, and one boat fewer: a wave with no boats
+  goes in short and the rest wait.
+- **The beach decides.** A wave is sent to the lanes where the last one got over the top or where
+  a lane has been blown, held offshore when every lane is a killing ground, and tanks are not
+  landed onto sand that has no room or no cleared lane. On a rising tide the obstacles are worse
+  as the morning goes on. A beachmaster sends sections that are going nowhere up to the exit.
+- **The ships.** They fire on the defences until the first ramp drops, then lift inland. After
+  that they fire only for the naval shore fire control party, which lands with the command
+  group: `R` reaches them when you are that man or within a shout of him, and he has a working
+  radio. A request takes a minute or two, is refused if the target is in among your own men, and
+  now and then the first salvo is short. Coast batteries fire on the ships with their own rounds;
+  the ships answer.
+- **The air.** The bombing before H-hour is flown by the aircraft the plan names. A Pacific
+  landing's sorties are its carriers' own air groups, and are gone with the carriers. Fighters
+  over the fleet turn the other side's raids back, or the raid goes for the ships.
+- **Supply.** What you carry is what you have until a beach dump is ashore; after that it is as
+  good as the transports that are left.
+- **Your watch** (if you have one) gives H-hour and the next wave on the orders line, with your
+  beach and its exit. The map sheet carries the beach names, the exits, the gaps and the dump.
+- **On the bluff** you are told none of it. Your look-outs report the ships, the boats forming
+  up and each wave as it comes in.
+- **From a ship or a cockpit** it is the same battle. Sent to bombard the beach you serve in one
+  of the ships that are there; her salvoes fall on that beach, the table runs on the war map
+  while you are at sea, and if you go ashore the shell holes and the wrecks are where they were
+  made. Close support is flown over the beach against its own defences.
 
 **Aboard: one man on a ship, or in a bomber.** At sea you aren't the ship. You're one man in her
 company, and she's under way in the same war as every other ship and aircraft in this part of it.
@@ -473,6 +532,8 @@ you are:
 matter too: core temperature follows the air, your clothes, whether you're wet, moving or under a
 roof. That means shivering hands, hypothermia and frostbite in the Russian winter, and heat
 exhaustion in the desert. Tab shows your skills, then your service record and chain of command.
+A hit tells you where it came from, what you were standing, crouched or lying behind, and what the
+men around you are doing - the decision that put you there, not just the wound.
 
 **Skills.** Every soldier - you, your men, the enemy - has twelve skills from 0 to 10, shown in words
 (untrained, a beginner, adequate, competent, skilled, expert, a master; the number too with numbers on):
@@ -604,10 +665,29 @@ post and draws fresh dressings there; the engineer cuts the wire and takes in ch
 sergeant walks to the thrown track; a radioman keeps with the commander; a gunner gets on his gun. A
 damaged vehicle pulls out for the motor pool, or calls up the fitters, instead of being overhauled
 where it stands under fire. It is the same AI every man runs, following his orders (a squad you
-lead takes its orders from above), while you watch; the panel names the job. He also looks after himself
-without being told: eats, drinks, dresses his own cuts, rests when he's dead on his feet, draws rations
-at the dump, fills his pouches from a stack, and when there's nothing in hand he goes to a leader for
-orders (or back to your standing orders). `A` again takes over.
+lead takes its orders from above, and a vehicle you crew is driven and fought by its crew), while you
+watch; the panel names the job. A superior's order with your name on it is carried out, not just walked
+to: he gets down, dresses the man, hands over the ammunition, runs the message. He goes with his section
+and fights with it; he does not march at the objective alone. Whatever the orders book has active is what
+he works, and the order you picked there yourself comes before a sergeant's shout: with "take the vehicle to
+the motor pool" selected the crew puts a thrown track back where she stands (the panel counts the minutes),
+drives her to the workshop your orders name - across sectors if it is that far - or, if she cannot move,
+sends for the fitters' truck and waits for it, and the order closes when she is serviceable; on foot he goes
+back to her and puts his own hands to the track. He serves his gun or tube through a fire mission, and stands
+the adjutant's guard until relieved. He also looks after himself without being
+told, by the same rules as every other man on the field (below): eats, drinks, dresses his own cuts, rests
+when he's dead on his feet, eats at the dump, fills his pouches from a stack, and on his own with nothing
+in hand he goes to a leader for orders. `A` again (or Esc) takes over, and you get back what you handed
+over: your section with the order you had given it, your seat in the vehicle. Some things are yours to
+decide and hand him back to you, saying why: personnel orders (a promotion offer), a sentry checking
+your papers, being taken prisoner, the training range. There is no autopilot at sea or in the air.
+
+**Every man looks after himself.** Hunger, thirst and tiredness are every soldier's, on both sides. In a
+quiet moment a man drinks from his own canteen and eats from his own pouch; with nothing of his own he
+asks the man beside him, drinks at a well, or - if his section is at rest - walks back to the dump and
+eats there; he dresses his own cut; off duty and dead beat he sleeps, behind a sentry. Nobody does any of
+it in contact, a sentry does not leave his post or sleep on it, a leader gives his ration to a hungrier
+man first, and your own section waits on your word rather than wandering off.
 
 **Sleep.** `N` lies down and sleeps: properly, in real seconds, while the war carries on around you. Sleep
 goes from a doze to ordinary sleep to deep sleep; it restores more the deeper it gets, and deep sleep mends
@@ -709,6 +789,36 @@ goes on on the same field and you're someone else. Who is set by a rule:
 You can also allow either side, cap the number of lives, or be offered a list to choose from.
 Each of the fallen goes in the memorial, and each new man starts with his own kit, rank and a
 clean record.
+
+**Comrades.** Men look after the man beside them without being told, as they were drilled to, and you
+are one of the men it applies to. In a fight a mate shouts what you haven't seen and where it is, covers
+you when you move and says so, takes your arc while you reload, throws you a magazine when you run dry,
+fires on whoever hit you, drags you behind something and stays, puts smoke down when you have to get
+back; a rifleman picks up the gun when the gunner is down. In a quiet hour he holds out a ration or his
+canteen, looks at your dressing, takes a turn with your spade, takes your watch when you are done in,
+evens out the ammunition, tells a new man what keeps him alive, and tells the rumour. He asks the same of
+you. What a man does depends on what he thinks of you, his own nerve and state, how new he is and his
+army's habits: one who dislikes you still does his duty by you, late and with a bad grace; one who
+can't stand you has the magazine and looks the other way.
+
+- **Valour is seen.** A brave thing done in front of men steadies them (as before), and now each takes it
+  by what he already thought of you: for a few minutes he is quicker to help and readier to get up, he
+  thinks the better of you for good, and in the next quiet hour he tells the others, by your nickname
+  once you have one. An officer seen under fire counts for most. Running where they can see it does the
+  opposite, and it costs you help exactly when you want it. Nobody is made bulletproof by any of it.
+- **An offer or a request waits for you.** The panel names the man and what he wants and he is marked on
+  the map: `Space` is a nod (yes), `E` answers him either way, and silence lets it lapse. Given and
+  refused are both remembered. What reaches you is rationed by your rank and by the moment: only what
+  matters in a fight, small things in a lull.
+- **Rank changes it.** A private has his mates. An NCO's second brings him the state of the section
+  (counted from the men), asks leave to send a party for ammunition or carry a casualty back, tells him the
+  new man is shaking or that somebody won't go forward, and posts the sentries if he hasn't; left
+  unanswered, the second does what he can and says so. An officer has people: a runner at his elbow who
+  will go to a platoon that has gone quiet and come back with its state, an orderly with something to eat
+  and a spade, the radio operator with the guns' offer of fire and battalion wanting his situation, the
+  senior NCO with the return for the whole command. With them come the things he answers for: the wounded
+  to visit, letters to the families, the man who ran, a platoon asking leave to pull back. The day you
+  are promoted the men say so, each by what he thinks of you; commissioned, you are no longer one of them.
 
 **Talk to anyone.** `E` (or right-click a man) talks to whoever's beside you. Every soldier is a
 man with a life of his own: a home town (the one his letters come from), the trade he'll go back to,
@@ -920,16 +1030,43 @@ what to do next time, and - on Tab - what it may come to for the men and ground 
   otherwise a handhold on a tank's engine deck with up to five others. Riders are fast and
   exposed: anything that hits the tank, and any burst of fire across its hull, can hit them.
   `e` again gets you down. Right-click a vehicle for the rest.
-- **Vehicles are made of parts.** A hit that gets inside breaks particular things, and each takes its
-  own work away. A broken track or a smashed transmission: it can't move, but it can still shoot. A
-  dead engine: no moving, and the turret is cranked round by hand. A jammed turret ring: the hull has
-  to swing to aim. Smashed sights: open sights, and a crew that's half blind buttoned up. A damaged
-  gun fires wild; a knocked-out one doesn't fire. A dead radio: no calls. Holed fuel tanks make the next
-  hit likelier to start a fire, and a round in the ammunition racks can blow it apart. A crewman hit
-  leaves his seat empty until the others pull him clear and one climbs across. After a penetration
-  about a third of tanks brew up, a third are abandoned, and a third fight on with what still works.
-  Hover over a vehicle to see its state: ours, everything the crew would tell you; the enemy's, only
-  what shows from outside (a track lying off, holes, smoke, a head out of the hatch).
+- **Vehicles are made of parts, and a hit is a small story.** Where the round strikes follows from
+  where it came from: the turret (by the way the turret is turned), the hull front upper or lower, the
+  sides, the rear, the roof, the belly, the running gear. Each plate has its own thickness (a Panzer IV's
+  turret is thinner than its hull, a Panther's glacis thicker than its turret front), and a plate met at
+  an angle is worth more: square on the side of a Tiger a round may go in that skids off at forty-five
+  degrees. A near miss on thickness sprays flakes of the plate's inner face round the compartment. A
+  round that gets in meets what lies along its path from that plate: the driver before the turret crew
+  through the hull front, the gunner or the loader by which side of the turret, the engine and
+  radiator through the rear, the ammunition where that tank keeps it (dry in a Sherman's sponsons, on a
+  T-34's floor, wet in the late Shermans). Each broken thing takes its own work away. A broken track or
+  a smashed transmission: it can't move, but it can still shoot (and a moving tank slews toward the
+  broken track). A dead engine: no moving, and the turret is cranked by hand. A holed radiator: the
+  engine boils, then seizes, if she is driven on. A damaged engine stalls. A jammed ring: the hull has
+  to swing to aim; a shot-away traverse: hand crank. A smashed sight: laid over the barrel. A damaged gun
+  may give way when it's fired. A dead radio: no calls. Holed tanks leak the fuel away. A crewman killed
+  leaves his seat empty until one climbs across; a wounded one stays at his work, slower.
+- **Ammunition differs.** Solid shot loses force with range and skids off at shallow angles; shot with
+  a bursting charge does more once inside; a hollow charge (bazooka, Panzerfaust, PIAT) is as good at
+  its longest range as its shortest, burns a narrow hole, and is spoiled by side skirts; high explosive
+  breaks tracks, periscopes and aerials, jams hatches and gets through roofs and thin plate; bullets do
+  nothing to a buttoned tank but shoot off periscope heads and aerials, and hit a head in a hatch or the
+  men in an open top. A mine takes the track, and comes up through a thin floor.
+- **Fire takes time.** A small fire can be fought with the extinguisher (the vehicle menu, `e`) or go
+  out; if it takes hold the crew bails out, each man by the hatch he can reach (a T-34's turret crew
+  share one), and half a minute to two minutes later the ammunition goes: usually she burns out, now
+  and then the turret lifts off. In your own tank the menu offers it plainly: fight the fire, bail out,
+  or stay. Per penetration about one tank in five catches; of those knocked out about two in three are
+  abandoned whole and can be recovered, most of the rest burn out, a few blow up, and about one man in
+  five of their crews doesn't get out.
+- **What you're told.** In the crew you get the side panel (the vehicle from above and from the side,
+  every part tinted green, amber or red, the crew at their seats), a damage report in the menu, and the
+  crew's own voices ("Driver: 'Track's gone, left side!'"). Shooting at one you get what a man would
+  see: a spark and a whine, a flash with no other sign, a track run off, smoke from the engine deck,
+  hatches flung open, flames, the turret going up. A tank that has only stopped may be dead or waiting;
+  its wreck, looked at closely, shows how it was holed. The after-action record says what knocked out
+  what. Hover over a vehicle to see its state: ours, everything the crew would tell you; the enemy's,
+  only what shows from outside (a track lying off, holes, smoke, a head out of the hatch).
 - **Seeing from a tank.** The commander with his head out of the hatch sees furthest, and can be
   shot. Buttoned up, it's periscopes, and worse if they're cracked. The gunner sees only down his
   sight; the driver through his visor. AI commanders ride head-out when it's quiet (and, depending on
@@ -946,7 +1083,8 @@ what to do next time, and - on Tab - what it may come to for the men and ground 
     *3./Artillerie-Regiment 13*) at the artillery positions on the war map, with their guns, crews
     and rounds;
   - a mortar platoon with each battalion in the line;
-  - named warships off a landing beach (USS Texas off Omaha);
+  - the warships off a landing beach, each one a ship with her own guns, her bombardment allowance and
+    her station offshore (USS Texas off Omaha): sunk or driven off, her fire is gone;
   - squadrons at their airfields, with so many aircraft serviceable.
 
   A call for fire (`R`, or an AI officer's) goes to a battery that can reach and isn't firing, and it
@@ -1065,6 +1203,18 @@ On top of that:
     takes a minute or so to warm up.
   - With no synthesiser, soldiers shout in formant-synthesised gibberish. Toggle voices in
     Options.
+  - Men don't repeat themselves. Each draws his lines from a much larger set by who he is (an old
+    soldier, a replacement, the section comedian), what is firing at him and who the enemy is; the
+    first man shouts "Contact!", the next adds what he sees and the rest keep quiet; "Reloading!"
+    gets "Covering!", an order its answer or its grumble; a man with a letter or a bad boot comes
+    back to it over the hours.
+  - How it is said shows and sounds: a whisper on a night patrol, a bark for an order, a yell
+    across a field, a scream. A call nobody answers comes again louder and drawn out; frightened
+    new men stammer or go mute; a voice goes hoarse after hours of shouting.
+  - Much of a fight isn't words: screams by the wound, groans, panting after a run, coughing in
+    smoke, a sob, a cheer when they run. The wounded fall quiet with time, shock and morphine, and
+    screams near you are limited so one is striking rather than six being noise. Options >
+    Battle voices (full / fewer / off) sets these apart from the spoken lines.
 - **The mixer** (Esc > Options): master volume, then weapons and explosions, battle ambience
   with wind and rain (turned well down by default), voices, footsteps and engines, and the
   interface, each on its own slider. You can also choose which sounds get written in the log:

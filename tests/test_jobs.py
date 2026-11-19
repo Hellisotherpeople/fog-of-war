@@ -25,6 +25,7 @@ def _quiet(g):
             g.kill(a, None)
     g.support.next_sortie = {k: 10 ** 9 for k in g.support.next_sortie}
     g.seen_enemies = lambda within=35: False
+    g.player.body.wounds.clear()             # (some starts have him already hit: not what these are about)
 
 
 def test_medic_goes_to_the_wounded_and_puts_the_job_on_the_card():
@@ -37,7 +38,12 @@ def test_medic_goes_to_the_wounded_and_puts_the_job_on_the_card():
     hurt.body.damage(g.rng, "l_leg", 22)
     hurt.body.hp["l_leg"] = 0
     from fow.spawn import place
-    place(g, hurt, p.x + 6, p.y, 1)
+    m = g.map                                # (a way to him that no parked vehicle stands across)
+    dx, dy = next(d for d in ((6, 0), (-6, 0), (0, 6), (0, -6), (6, 6), (-6, -6))
+                  if all(m.in_bounds(p.x + d[0] * i // 6, p.y + d[1] * i // 6) and
+                         m.walk[p.x + d[0] * i // 6, p.y + d[1] * i // 6] and
+                         (p.x + d[0] * i // 6, p.y + d[1] * i // 6) not in g.vehicle_at for i in range(1, 8)))
+    place(g, hurt, p.x + dx, p.y + dy, 1)
     d0 = max(abs(hurt.x - p.x), abs(hurt.y - p.y))
     succession.set_autopilot(g, True)
     for _ in range(400):
@@ -106,8 +112,9 @@ def test_autopilot_eats_drinks_and_rests():
     g = Game("bocage44", "usa", "rifleman", seed=8, setup={"battlefield": "standard"})
     _quiet(g)
     p = g.player
-    p.add_item(Item("ration"))
-    p.add_item(Item("canteen"))
+    for tid in ("ration", "canteen"):        # (a belt of one-cell pouches holds no canteen: a pack, then)
+        if p.add_item(Item(tid)) is None:
+            assert p.add_item(Item("backpack")) is not None and p.add_item(Item(tid)) is not None
     p.ai["needs"] = dict(hunger=90., thirst=90., infection=0.)
     c = jobs._survival(g, p, [], 999)
     assert c and g.__dict__["player_job"]["kind"] == "drink"
@@ -135,6 +142,7 @@ def test_autopilot_tops_up_from_a_stack():
             i.loaded = 0
             i.count = 0
     g.sector = g.sector_for(p)
+    p.body.wounds.clear()                    # (some seeds start him with a wound to dress first)
     g.map.t[p.x + 1, p.y] = T.ID["ammo_stack"]
     c = jobs._survival(g, p, [], 999)
     assert c and (g.__dict__.get("player_job") or {}).get("kind") == "ammo"
@@ -151,8 +159,28 @@ def test_autopilot_reports_for_orders_when_idle():
     sup.rank = max(sup.rank, p.rank + 3)
     c = jobs.act(g, p, [], p.squad, "hold", 999)
     card = g.__dict__.get("player_job") or {}
-    assert card.get("kind") in ("report", "march", "fight", "orders")
+    assert card.get("kind") in ("report", "march", "fight", "orders", "hold", "lead")
     assert c or card.get("kind")
+
+
+def test_autopilot_walks_a_travel_order_before_its_trade(monkeypatch):
+    g = Game("bocage44", "usa", "medic", seed=11, setup={"battlefield": "standard"})
+    _quiet(g)
+    p = g.player
+    m = g.map
+    tx, ty = next((x, y) for r in range(4, 20) for x, y in ((p.x + r, p.y), (p.x, p.y + r))
+                  if m.in_bounds(x, y) and m.walk[x, y])
+    from fow import orders as O
+    order = {"key": "base", "text": "Report to the adjutant", "point": (tx, ty, "the adjutant"),
+             "active": True, "governing": True}
+    monkeypatch.setattr(O, "active", lambda game: order)
+    monkeypatch.setattr(O, "navigation", lambda game: (tx, ty, "the adjutant"))
+    monkeypatch.setattr(jobs, "_survival", lambda *a: None)
+    succession.set_autopilot(g, True)
+    c = jobs.act(g, p, [], p.squad, "hold", 8)          # an enemy close by: the order still comes first
+    card = g.__dict__.get("player_job") or {}
+    assert card.get("kind") == "orders" and card.get("target") == (tx, ty)
+    assert c
 
 
 def test_taking_back_control_clears_the_card():

@@ -14,7 +14,6 @@ loses ground; defying the direction costs credit and, if repeated, the command.
 """
 from __future__ import annotations
 
-from .data.nations import NATIONS
 from .data.ranks import GENERAL, LT_GEN
 
 HEADS = {
@@ -160,11 +159,10 @@ def _pick(ps, v):
         pol["air"] = 4
     elif v == "armour":
         pol["armour"] = 2
-        from .strategic import BIOME_NAME  # noqa: F401
-        for s in g.strategic.sectors():
-            if s.control == g.player.side:
-                s.units[g.player.side]["tank"] += 1
-                break
+        # to your sector, as the directive says, and up the road like any reinforcement (a counter added to
+        # loaded ground is overwritten by the count of the men on it: the tank never came)
+        from collections import Counter
+        g.schedule_wave(g.player.side, Counter({"tank": 1}), g.home_edge(g.player.side) or "S")
     g.msg(f"{_word(g).capitalize()} records the direction: {label.lower()}.", "good")
     g.command.__dict__.setdefault("record", []).append(g.datetime_str() + ": theatre direction - " + label)
 
@@ -207,7 +205,7 @@ def relieve(ps):
             if f.commander_grade() >= g.player.rank:
                 continue
             opts.append((f"{f.title()} - {f.commander_label()}", f.id, None, True))
-    opts = opts[:12] or [("No command of yours to change", None, False)]
+    opts = opts[:12] or [("No command of yours to change", None, None, False)]
     ps.open_popup(Popup("Relieve a commander", opts, ps._screen_anchor(), width=76,
                         lines=[("The formation gets its next senior officer. It costs political credit.", "info")]),
                   lambda fid: _do_relieve(g, fid), cancel=lambda: None)

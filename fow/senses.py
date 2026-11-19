@@ -383,8 +383,8 @@ def can_detect(game, viewer, target, dist=None, r=None, conceal=None) -> bool:
     if dist > fr:
         if pk is None:
             return False
-    elif dist <= 1.5 or _sight_line(game, viewer, target):
-        return True
+    elif (dist <= 1.5 and viewer.z == target.z) or _sight_line(game, viewer, target):
+        return True                                   # (at arm's length on his own storey; a floor between them is a floor)
     if viewer.z or target.z:
         if not _floor_los(game, viewer, target):
             return False
@@ -460,7 +460,7 @@ def update_actor_vision(game, a):
             if e.z < 0:
                 continue
             cf = concealment_factor(game, a, e)
-            if peek_point(e) is not None or _open_top(game, e) is not None:
+            if e.z or peek_point(e) is not None or _open_top(game, e) is not None:    # (upstairs: the floor plans decide)
                 if can_detect(game, a, e, dk, r=r_eye, conceal=cf):
                     seen.append((e, dk, cf, True))
                 continue
@@ -532,10 +532,10 @@ def player_fov(game):
     up = p.vehicle is not None or eye_h >= 2.5 or _on_a_rise(m, ox, oy) or p.z > 0
     see = m.high() if up else m.see              # up in a vehicle, a window or on a rise you see over the corn
     from .floors import open_top, tile_at as _ftile
-    top = open_top(game, p)
-    if top is not None:
+    roof = open_top(game, p)                      # (not `top`: that is the best looking multiple, used below)
+    if roof is not None:
         see = see.copy()                          # up in the belfry, on the roof: all round, over the walls
-        tx0, ty0, tbw, tbh = top
+        tx0, ty0, tbw, tbh = roof
         see[tx0:tx0 + tbw, ty0:ty0 + tbh] = True
     if p.z > 0:
         # the storey's own walls and windows, over the elevated view of the ground
@@ -606,6 +606,10 @@ def player_can_see_actor(game, a) -> bool:
     az, pz = getattr(a, "z", 0), getattr(p, "z", 0)
     if (az < 0) != (pz < 0) or (az != pz and (az < 0 or pz < 0)):
         return False
+    if az != pz and p.vehicle is None:
+        from .floors import los_clear as _floor_los
+        if not _floor_los(game, p, a):
+            return False                              # (another storey: only what the stairwell or the window shows)
     if a.side == p.side:
         return True
     viewer = p.vehicle if p.vehicle is not None else p
@@ -648,13 +652,33 @@ def sound_at(game, sx, sy, loud, lx, ly) -> float:
 HEAR_THRESHOLD = 12
 
 
-def direction_word(dx, dy) -> str:
+# (screen coordinates: y is down, so 2 is south)
+OCTANTS = ((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1))
+
+
+def octant(dx, dy) -> int:
+    """The eight-way bearing, 0 east, clockwise.  (One facing for words, arrows and pictures.)"""
+    return int(round(math.atan2(dy, dx) / (math.pi / 4))) % 8
+
+
+def steady_octant(prev, dx, dy, hold=math.radians(10)) -> int:
+    """The bearing, but not yet changed: an arrow on a boundary must not flicker tile by tile.
+
+    A direction only changes once it is `hold` past the old one's sector, so a man shifting his
+    feet beside a corner keeps the arrow he had.
+    """
+    if dx == 0 and dy == 0:
+        return octant(dx, dy) if prev is None else prev
+    if prev is None:
+        return octant(dx, dy)
+    off = (math.atan2(dy, dx) - prev * (math.pi / 4) + math.pi) % (2 * math.pi) - math.pi
+    return prev if abs(off) <= math.pi / 8 + hold else octant(dx, dy)
+
+
+def direction_word(dx, dy, bearing=None) -> str:
     if dx == 0 and dy == 0:
         return "right here"
-    ang = math.atan2(dy, dx)
-    o = int(round(ang / (math.pi / 4))) % 8
-    vec = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)][o]
-    return COMPASS[vec]
+    return COMPASS[OCTANTS[octant(dx, dy) if bearing is None else bearing]]
 
 
 def distance_word(d) -> str:

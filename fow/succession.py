@@ -31,49 +31,83 @@ def autopilot_on(game) -> bool:
     return bool(game.__dict__.get("autopilot"))
 
 
-def set_autopilot(game, on):
-    """Hand your soldier over to his training (or take him back)."""
+def _held(game) -> dict:
+    """What was yours when you let go, to be given back: game.autopilot is True, or this once there is
+    something in it (old saves have either)."""
+    keep = game.__dict__.get("autopilot")
+    return keep if isinstance(keep, dict) else {}
+
+
+def keep(game) -> None:
+    """While your training has him, nothing is waiting on your word: the section he leads takes its orders
+    from the chain of command, and the crew of the vehicle he sits in drives and fights it.
+
+    Asked every second he is on autopilot (jobs.watch), because both can become his after you let go: the
+    sergeant falls and the section is his, a promotion makes him its leader, he climbs back into a tank."""
+    if not autopilot_on(game):
+        return
     p = game.player
+    held = _held(game)
+    sq = p.squad
+    if sq is not None and sq.player_led:
+        from .ai import Order
+        if held.get("led") != sq.id:
+            held["led"] = sq.id
+            held["order"] = sq.order
+        sq.player_led = False                      # the chain of command gives the section its orders now
+        if sq.order.kind == "follow" or getattr(sq.order, "src", "ai") == "player":
+            sq.order = Order("hold", target=(p.x, p.y), radius=6, issued=game.turn)
+            from .commander import commander_update
+            commander_update(game, p.side)
+    v = p.vehicle
+    if v is not None and v.player_crewed:
+        held["veh"] = (v.id, v.player_station)
+        v.player_crewed = False                    # the crew drives and fights it
+    if held:
+        game.autopilot = held
+
+
+def set_autopilot(game, on, why=None):
+    """Hand your soldier over to his training (or take him back; `why` says what took him back)."""
+    p = game.player
+    on = bool(on)
     if on == autopilot_on(game):
         return
     if on:
-        keep = {}
-        sq = p.squad
-        if sq is not None and sq.player_led:
-            from .ai import Order
-            keep["led"] = sq.id
-            keep["order"] = sq.order
-            sq.player_led = False                      # the chain of command gives the section its orders now
-            if sq.order.kind == "follow" or getattr(sq.order, "src", "ai") == "player":
-                sq.order = Order("hold", target=(p.x, p.y), radius=6, issued=game.turn)
-                from .commander import commander_update
-                commander_update(game, p.side)
-        v = p.vehicle
-        if v is not None and v.player_crewed:
-            keep["veh"] = (v.id, v.player_station)
-            v.player_crewed = False                    # the crew drives and fights it
-        game.autopilot = keep or True
+        game.autopilot = True
+        keep(game)
         game.msg("You let your training take over. (A or Esc: take control again)", "info")
     else:
-        keep = game.__dict__.get("autopilot")
+        held = _held(game)
         game.autopilot = False
         from .jobs import clear as clear_job
         clear_job(game)
-        if isinstance(keep, dict):
-            sq = p.squad
-            if sq is not None and keep.get("led") == sq.id and sq.leader is p:
-                sq.player_led = True
-                from .ai import Order
-                old = keep.get("order")
-                if old is not None and old.kind not in ("follow",) and getattr(old, "src", "ai") == "player":
-                    old.issued = game.turn
-                    sq.order = old                     # the order you'd given them before you let go
-                else:
-                    sq.order = Order("follow", issued=game.turn, src="player")
-            if keep.get("veh") and p.vehicle is not None and p.vehicle.id == keep["veh"][0]:
-                p.vehicle.player_crewed = True
-                p.vehicle.player_station = keep["veh"][1]
-        game.msg("You take control again.", "info")
+        sq = p.squad
+        if sq is not None and sq.leader is p and not sq.player_led and                 (held.get("led") == sq.id or p.alive and p.state == "ok"):
+            # the section is yours again (the one you handed over, or one that fell to him while you watched)
+            sq.player_led = True
+            from .ai import Order
+            old = held.get("order") if held.get("led") == sq.id else None
+            if old is not None and old.kind not in ("follow",) and getattr(old, "src", "ai") == "player":
+                old.issued = game.turn
+                sq.order = old                     # the order you'd given them before you let go
+            else:
+                sq.order = Order("follow", issued=game.turn, src="player")
+        v = p.vehicle
+        if v is not None and p in v.crew_actors and not v.player_crewed:
+            from .crew import default_seat, stations
+            seat = held["veh"][1] if held.get("veh") and held["veh"][0] == v.id else None
+            v.player_crewed = True                 # (your seat again: the one you left, if it's still a seat)
+            v.player_station = seat if seat in stations(v.vt) else default_seat(v, p.role)
+            for k in ("to_repair", "repair_back", "repair_since"):
+                v.ai.pop(k, None)                  # (where the crew was taking her is yours to decide now)
+        # what his training had him at is not an order to you
+        for k in ("to_aid", "at_aid", "aid_since", "aid_try", "chore", "patient", "helping", "need_on", "ammo_on",
+                  "need_next"):
+            p.ai.pop(k, None)
+        game.msg((why + " " if why else "") + "You take control again.", "info")
+        if hasattr(game, "update_orders"):
+            game.update_orders(force=True)
 
 
 # ============================================================================ succession
@@ -123,6 +157,7 @@ def take_over(game, new, why=""):
     from .duty import Duty
     old = game.player
     game.autopilot = False                        # (a new man, with his own hands on him)
+    game.__dict__.pop("player_job", None)
     osq = old.squad
     if osq is not None and osq.player_led and not (new.squad is osq and osq.leader is new):
         osq.player_led = False                    # the section you led goes back to the chain of command

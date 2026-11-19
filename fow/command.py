@@ -727,7 +727,6 @@ class CommandState:
                 host = next((f for f in top.walk() if f.oob_fid == best), top)
             root.parent = host
             host.children.append(root)
-            del st
         self.roots[p.side] = top
         top.commander = p
         top.offmap = None

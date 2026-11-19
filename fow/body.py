@@ -146,8 +146,6 @@ class Body:
         until = self.__dict__.get("splint_turn", {}).get(part, 0)
         return until > self.__dict__.get("now", 0)
 
-    def fractured(self) -> bool:
-        return any(w.fracture for w in self.wounds)
 
     def aim_penalty(self) -> float:
         """Extra dispersion in degrees from injuries."""
@@ -208,6 +206,7 @@ class Body:
         bleed = dmg * bleed_mult * (1.8 if part == "torso" else 1.2 if part == "head" else 1.0)
         if self.hp[part] <= 0 and part not in ("head", "torso"):
             bleed *= 2.2
+        made = None
         if bleed > 0.2:
             dirt = {"burn": rng.uniform(0.0, 0.1), "blunt": rng.uniform(0.0, 0.3),
                     "blast": rng.uniform(0.2, 0.7), "fragment": rng.uniform(0.25, 0.8),
@@ -218,8 +217,9 @@ class Body:
             w.fracture = part not in ("head", "torso") and kind in ("blunt", "blast", "gunshot") and dmg >= 12 \
                 and rng.random() < (0.25 if kind != "blunt" else 0.65)
             self.wounds.append(w)
+            made = w
         self.pain += dmg * (0.9 if kind != "burn" else 1.4)
-        if any(w.fracture for w in self.wounds[-1:]):
+        if made is not None and made.fracture:      # (this blow's break, not the last one's over again)
             self.pain += 12
         self.shock = min(160.0, self.shock + dmg * (0.25 if kind in ("burn", "blast") else 0.12))
         res = {"part": part, "dmg": dmg, "dead": False, "disabled": self.hp[part] <= 0 < before}

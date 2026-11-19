@@ -109,6 +109,8 @@ def make_soldier(game, nation: str, role: str, rank: int | None = None, para=Fal
     apply_kit(a, kit, game.year)
     from .skills import roll
     roll(rng, a)                       # his skills: a roll round his training, with his job's floors under it
+    from .skills import endow
+    endow(a)                           # what he was born with and his years in (his own dice, not the battle's)
     from .flavor import stamp
     for it in a.inv:
         stamp(game, it, a)             # his rifle's serial, his tags, the letter from home
@@ -194,6 +196,7 @@ def apply_kit(a: Actor, kit: dict, year: float = 1943.0):
     # the things a man keeps on him come first - tags round his neck, the letter in his breast pocket - so a
     # full set of pouches never leaves them behind
     items = sorted(items, key=lambda it_n: ITEMS[it_n[0]].tool not in ("dogtags", "letter", "photo"))
+    over = []
     for iid, n in items:
         t = ITEMS[iid]
         if t.kind == "gun":
@@ -220,11 +223,32 @@ def apply_kit(a: Actor, kit: dict, year: float = 1943.0):
             left = n
             while left > 0:
                 k = min(left, max(1, mx))
-                a.add_item(Item(iid, k))
+                it = Item(iid, k)
+                if a.add_item(it) is None:
+                    over.append(it)
                 left -= k
         else:
             for _ in range(n):
-                a.add_item(Item(iid))
+                it = Item(iid)
+                if a.add_item(it) is None:
+                    over.append(it)
+    if over:
+        # What the pouches won't take goes in the haversack every infantryman had on his hip or his back - the
+        # water bottle, the day's ration, the mess tin.  (Without it four men in five went into battle with no
+        # canteen at all: the kit list issued one and the webbing had nowhere to hang it.)
+        if inv.slots["pack"] is None:
+            # (the bag takes no number from the roll that men and their kit are numbered off: every man born
+            # after this one keeps the number, and so the character, he had before there were haversacks)
+            import itertools
+            from . import entities as _E
+            n = next(_E._ids)
+            pk = Item(PACKS.get(a.nation, "backpack"))
+            pk.iid = -n
+            _E._ids = itertools.count(n)
+            inv.slots["pack"] = pk
+            pk.where = "pack"
+        for it in over:
+            a.add_item(it)
 
 
 # ====================================================================== placement
@@ -291,6 +315,7 @@ def place(game, a, x, y, radius=6, avoid_water=True) -> bool:
     if p is None:
         return False
     a.x, a.y = p
+    a.z = 0                                # (put down on the ground, wherever he was standing before)
     game.add_actor(a)
     return True
 
@@ -306,6 +331,36 @@ def edge_band_point(game, edge, rng, depth=(2, 12), lateral=None):
     if edge == "W":
         return d, int(lat * (m.h - 1))
     return m.w - 1 - d, int(lat * (m.h - 1))
+
+
+def arrival_box(game):
+    """The square inside the moving world's simulated circle, in map coordinates (None on a bounded map)."""
+    landscape = game.__dict__.get("landscape")
+    p = game.player
+    if landscape is None or landscape.frame is not game.map or p is None:
+        return None
+    m = game.map
+    half = int((landscape.radius - 24) * 0.66)      # (its corners stay inside the circle, and a reframe's drift)
+    return (max(0, p.x - half), max(0, p.y - half), min(m.w - 1, p.x + half), min(m.h - 1, p.y + half))
+
+
+def arrival_point(game, edge, rng, depth=(2, 12), lateral=None):
+    """edge_band_point for men and vehicles who have to come on from there.  In the moving world the buffer's
+    edge lies outside the simulated circle (anyone put down on it stands frozen until the player walks to him),
+    so they start on that side of the circle instead.  The same draws either way."""
+    box = arrival_box(game)
+    if box is None:
+        return edge_band_point(game, edge, rng, depth, lateral)
+    lat = lateral if lateral is not None else rng.uniform(0.08, 0.92)
+    d = rng.randint(*depth)
+    x0, y0, x1, y1 = box
+    if edge == "N":
+        return x0 + int(lat * (x1 - x0)), min(y1, y0 + d)
+    if edge == "S":
+        return x0 + int(lat * (x1 - x0)), max(y0, y1 - d)
+    if edge == "W":
+        return min(x1, x0 + d), y0 + int(lat * (y1 - y0))
+    return max(x0, x1 - d), y0 + int(lat * (y1 - y0))
 
 
 def facing_from_edge(edge) -> int:
@@ -325,6 +380,8 @@ def give_papers(a, game=None):
     if game is not None:
         it.data["written"] = game.turn
         it.data["pos"] = a.pos
+        from .intelligence import map_origin
+        it.data["map_origin"] = map_origin(game)      # (the map these pencil marks are on: the window moves)
         it.data["positions"] = [(b.id, b.x, b.y) for b in game.actors if b.side == a.side and b.active
                                 and abs(b.x - a.x) + abs(b.y - a.y) <= (80 if a.rank >= 8 else 25)]
         if a.rank >= 10:
@@ -601,7 +658,14 @@ def populate(game, sector, att_side, att_edge):
         edge = game.home_edge(side)
         paradrop = (f"paradrop_{side}" in special) and game.first_battle and not is_att or \
                    (f"paradrop_{side}" in special and game.first_battle)
-        landing = is_att and "landing" in special and sector.biome == "beach" and game.first_battle
+        # (boats only for the side that comes from the sea: a counter-attack on the beachhead walks down to it)
+        landing = is_att and "landing" in special and sector.biome == "beach" and game.first_battle and \
+            att_edge == (sector.sea_edge or att_edge)
+        if landing:
+            # an assault landing: its own timetable, boats and fire plan (landing.py)
+            from .landing import open_assault
+            open_assault(game, sector, side, units, edge)
+            continue
         # attackers: the first wave is on the map, the rest trickle in
         wave_now = now
         if is_att and not paradrop:
@@ -643,8 +707,9 @@ def populate(game, sector, att_side, att_edge):
                     if k == 0:
                         rear_staff(game, side, pick_nation(game, side), pt[0], pt[1], "quartermaster",
                                    "company supply")
-    # preparatory bombardment on the defenders
-    if att_side and not any(s.startswith("paradrop") for s in special) and game.first_battle:
+    # preparatory bombardment on the defenders (a landing's is its ships' own fire plan: landing.py)
+    if att_side and not any(s.startswith("paradrop") for s in special) and game.first_battle and \
+            game.__dict__.get("landing") is None:
         lvl = game.theatre["arty"].get(att_side, 0.5)
         if rng.random() < lvl:
             for o in m.objectives:
@@ -869,6 +934,8 @@ def paradrop_place(game, a, x, y):
     a.x, a.y = px, py
     game.add_actor(a)
     a.stance = 2
+    from .anim import note
+    note(game, "chute", px, py, a.id)             # (for the screen only: his canopy coming down, anim.py)
     if fate == "tree":
         a.entangled = rng.randint(8, 25)
         a.ai["drop_fate"] = "tree"
@@ -1044,6 +1111,10 @@ def ensure_aid_posts(game):
             continue
         if any(r.get("kind") == "aid" and r.get("side") == side for r in recs):
             continue
+        if game.__dict__.get("landing") is not None:
+            from .landing import aid_pending
+            if aid_pending(game, side):
+                continue                      # (it comes in a boat, on the table)
         edge = game.home_edge(side)
         if edge is None:
             continue
@@ -1302,6 +1373,10 @@ def _short_of_ammunition(game):
         sup = sector_supply(game, side)
         if sup >= 0.5:
             continue
+        if game.__dict__.get("landing") is not None:
+            from .landing import carried_ashore
+            if carried_ashore(game, side):
+                continue                      # (what they have is what they carried up the beach)
         short = min(0.8, (0.5 - sup) * 1.6)
         for a in game.actors:
             if a.side != side or a.is_player or not a.alive:

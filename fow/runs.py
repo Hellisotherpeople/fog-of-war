@@ -64,6 +64,7 @@ def note(run_id: str, game, **extra) -> None:
         alive=bool(p is not None and p.alive),
         dead=bool(game.game_over and p is not None and not p.alive),
         code=getattr(game, "run_code", None) or rec.get("code"),
+        berth=_berth(game) or rec.get("berth"),
         ironman=bool(getattr(game, "ironman", False) or rec.get("ironman")),
         difficulty=str((game.__dict__.get("difficulty") or {}).get("kind", "")),
         updated=time.time(),
@@ -71,6 +72,22 @@ def note(run_id: str, game, **extra) -> None:
     rec.update(extra)
     data[run_id] = rec
     _write(data)
+
+
+def _berth(game) -> str | None:
+    """The ship or aircraft a sailor or an airman is in, and his station, for the list of runs."""
+    ss = game.__dict__.get("skysea")
+    p = game.player
+    if ss is None or p is None:
+        return None
+    if ss.player_ship is not None:
+        post = (game.__dict__.get("aboard") or {}).get("battle_station")
+        from .berths import post_name
+        return ss.player_ship.name + (f", {post_name(post[3]).lower()}" if post and post[3] != "none" else "")
+    if ss.player_plane is not None:
+        seat = p.ai.get("station") or ss.station
+        return ss.player_plane.name + (f", {seat}" if seat and seat != "cabin" else "")
+    return None
 
 
 def listing() -> list[dict]:
@@ -127,6 +144,8 @@ def latest_alive() -> str | None:
 
 def describe(r: dict) -> str:
     bits = [f"{r.get('rank', '')} {r.get('name', 'Someone')}".strip(), (r.get("role") or "").lower()]
+    if r.get("berth"):
+        bits.append(r["berth"])
     if r.get("theatre"):
         bits.append(f"{r['theatre']}, {r.get('year', '')}")
     mins = int(r.get("minutes") or 0)

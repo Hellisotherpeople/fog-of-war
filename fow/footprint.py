@@ -26,6 +26,8 @@ def _cal(vt):
 def vehicle_size(vt) -> tuple[int, int]:
     """(length, width) in tiles."""
     k = vt.vtype
+    if getattr(vt, "size", None):
+        return vt.size               # (said outright: a tank lighter is not the size of a Higgins boat)
     front = vt.armor[0] if vt.armor else 0
     if k in ("tank", "td", "spg"):
         return (4, 2) if front >= 150 else (3, 2)

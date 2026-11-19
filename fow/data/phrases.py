@@ -555,6 +555,34 @@ ZH_EXTRA = {"Gěi tā bāozā!": "给他包扎！", "Gěi tā sòng dànyào!": 
             "Zhè shì mìnglìng!": "这是命令！", "Kàn zhǔn le zài dǎ!": "看准了再打！", "Fàng xià wǔqì!": "放下武器！",
             "Tā dǎ zìjǐ rén! Zhuā zhù tā!": "他打自己人！抓住他！", "Gěi, ná zhe!": "给，拿着！"}
 
+# a tank crew getting out (vdamage.bailed): knocked out, or burning
+P.update({
+    "tank_bail": {"en": ["Bail out! Bail out!", "She's finished - out!"],
+                  "de": ["Ausbooten! Raus hier!", "Panzer ist hin - raus!"],
+                  "ru": ["Pokinut' mashinu!", "Tank podbit - naruzhu!"],
+                  "ja": ["Dasshutsu! Soto e!", "Sensha wa dame da - dero!"],
+                  "it": ["Fuori! Fuori tutti!", "Il carro è andato - fuori!"],
+                  "fr": ["Évacuez le char!", "Le char est foutu - dehors!"],
+                  "pl": ["Opuścić wóz!", "Czołg trafiony - wyłazić!"],
+                  "fi": ["Ulos vaunusta!", "Vaunu on mennyttä - ulos!"],
+                  "hu": ["Kifelé a kocsiból!", "A harckocsinak vége - kifelé!"],
+                  "ro": ["Afară din tanc!", "Tancul e pierdut - afară!"],
+                  "zh": ["Qì chē! Kuài chūlái!", "Tǎnkè wán le - chūlái!"]},
+    "tank_fire": {"en": ["We're burning! Get out!", "She's on fire - out, out!"],
+                  "de": ["Wir brennen! Raus!", "Feuer im Panzer - raus, raus!"],
+                  "ru": ["Gorim! Naruzhu!", "Tank gorit - vse naruzhu!"],
+                  "ja": ["Moeteru zo! Dero!", "Kasai da - soto e!"],
+                  "it": ["Bruciamo! Fuori!", "Il carro brucia - fuori!"],
+                  "fr": ["On brûle! Dehors!", "Le char brûle - sortez!"],
+                  "pl": ["Palimy się! Wyłazić!", "Czołg się pali - uciekać!"],
+                  "fi": ["Me palamme! Ulos!", "Vaunu palaa - ulos!"],
+                  "hu": ["Égünk! Kifelé!", "Ég a kocsi - kifelé!"],
+                  "ro": ["Ardem! Afară!", "Tancul arde - afară!"],
+                  "zh": ["Zháohuǒ le! Kuài chūlái!", "Tǎnkè zháohuǒ le - chūlái!"]},
+})
+ZH_EXTRA.update({"Qì chē! Kuài chūlái!": "弃车！快出来！", "Tǎnkè wán le - chūlái!": "坦克完了，出来！",
+                 "Zháohuǒ le! Kuài chūlái!": "着火了！快出来！", "Tǎnkè zháohuǒ le - chūlái!": "坦克着火了，出来！"})
+
 # which shouted line goes with each order the player gives
 ORDER_PHRASE = {"follow": "follow_me", "come": "follow_me", "hold": "o_hold", "defend": "o_hold", "dig": "o_dig",
                 "move": "o_move", "retreat": "o_retreat", "flank": "flank", "suppress": "o_suppress",
@@ -570,7 +598,11 @@ def lang(nation: str) -> str:
 def phrase(rng, nation: str, key: str) -> str:
     t = P.get(key, {})
     lst = t.get(lang(nation)) or t.get("en") or ["!"]
-    return rng.choice(lst)
+    text = rng.choice(lst)                 # (the simulation's own draw, as ever: the dice stay where they were)
+    from .. import speechdir
+    if speechdir.CURRENT is None:
+        return text
+    return speechdir.pick_for_army(nation, key, text)       # more to say, chosen with the director's dice
 
 
 def all_lines(nation: str):

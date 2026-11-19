@@ -34,6 +34,8 @@ from .footprint import FACING_VEC
 from .gamemap import octant
 from .entities import riding
 from .senses import update_actor_vision
+from . import judgement as J
+from .judgement import reload_sense as _reload_sense
 
 UNIT = 4.0   # dijkstra units per tile (cost 2 * cardinal 2)
 
@@ -321,6 +323,11 @@ def path_step(game, a, tx, ty, margin=10) -> int | None:
         sx, sy = o.x, o.y
         if x0 <= sx < x1 and y0 <= sy < y1 and cost[sx - x0, sy - y0] > 0:
             cost[sx - x0, sy - y0] += 8
+    # a vehicle's hull is not ground (the map of the going doesn't know where the lorries are parked: a man
+    # sent through one walked into its side every second for as long as it stood there)
+    for (vx, vy) in game.vehicle_at:
+        if x0 <= vx < x1 and y0 <= vy < y1:
+            cost[vx - x0, vy - y0] = 0
     if cost[tx - x0, ty - y0] == 0:
         # target not walkable: go next to it
         cost[tx - x0, ty - y0] = 1
@@ -331,6 +338,15 @@ def path_step(game, a, tx, ty, margin=10) -> int | None:
         return None
     pts = [(int(px) + x0, int(py) + y0) for px, py in p]
     if len(pts) < 2:
+        # no way inside the window - but the gap in the hedge may be further round than that: look wider
+        # (now and then, not every second, for a man who is really shut in)
+        if margin < 30:
+            pf = ai.get("path_fail")
+            if pf is None or game.turn - pf[2] >= 8 or max(abs(pf[0] - tx), abs(pf[1] - ty)) > 2:
+                c = path_step(game, a, tx, ty, margin=30)
+                if c is None:
+                    ai["path_fail"] = (tx, ty, game.turn)
+                return c
         return None
     ai["path"] = pts[1:]
     ai["path_goal"] = (tx, ty)
@@ -492,6 +508,8 @@ def choose_target(game, a, vis):
     if fo is not None and t - fo[2] > 6:
         fo = None
     aim = a.aim_target
+    from .judgement import target_sense
+    sense = target_sense(a)                       # (a green man shoots at the nearest; an old hand at the gun)
     for e in vis:
         if getattr(e, "vt", None) is not None:
             if e.dead or e.abandoned or not can_hurt_vehicle(a, e):
@@ -511,7 +529,7 @@ def choose_target(game, a, vis):
             if respects_red_cross(a, e) and (w.t.cat == "sniper" or d > 3):
                 continue                          # a man picking his shot doesn't pick the medic
             p = estimate_hit(game, a, w, e)
-            s = threat_value(e, a, game) * (0.2 + p) / (1 + d / 30)
+            s = threat_value(e, a, game) ** sense * (0.2 + p) / (1 + d / 30)
             if e.is_player:
                 s *= 1.05
             if aim is not None and aim == (e.x, e.y):
@@ -574,6 +592,7 @@ def squad_update(game, sq: Squad):
     if sq.leader is None or (not sq.leader.active and not sq.leader.__dict__.get('_stream_dormant')) or \
             sq.leader not in sq.members or sq.leader.downed:
         cands = [m for m in sq.members if m.active and not m.downed]
+        cands = [m for m in cands if not m.ai.get("relieved")] or cands      # (a man relieved of it stays relieved)
         if cands:
             new = max(cands, key=lambda m: (m.is_player and sq.player_led, m.command_grade, m.skill))
             old_leader = sq.leader
@@ -584,6 +603,11 @@ def squad_update(game, sq: Squad):
             cmd = getattr(game, "command", None)
             if cmd is not None and new is not old_leader:
                 cmd.on_leader_change(game, sq, old_leader, new)
+        elif sq.leader is not None and sq.leader.alive and sq.leader.state != "ok":
+            # He has put his hands up (or gone off the map) and there is nobody on his feet to take over: the
+            # section has no leader, rather than one who is a prisoner.  (When a stunned man came round before
+            # the next look, the squad was still being led from the enemy's cage.)
+            sq.leader = None
     if sq.initial == 0:
         sq.initial = max(1, len(sq.members) + 4 * len(sq.vehicles))
     brain = game.brains[sq.side]
@@ -615,7 +639,7 @@ def squad_update(game, sq: Squad):
     act = [m for m in sq.members if m.active]
     avg_sup = sum(m.suppression for m in act) / max(1, len(act))
     avg_mor = sum(m.morale for m in act) / max(1, len(act)) if act else 50.0
-    lead_bonus = 8 if sq.leader is not None and sq.leader.state == 'ok' and not sq.leader.downed else -10
+    lead_bonus = J.lead_bonus(game, sq)           # (the man himself, and what the section thinks of him)
     sq.morale = avg_mor - cas * 35 - avg_sup * 0.15 + lead_bonus
     mod = getattr(sq.order, "mod", None) or {}
     sq.morale += mod.get("morale", 0.0)
@@ -627,6 +651,31 @@ def squad_update(game, sq: Squad):
         sq.rep["decoy_issued"] = _o.issued
         from .doctrine import decoys
         decoys(game, sq, _o.target or sq.anchor() or (game.player.x, game.player.y))
+    if mod.get("initiative") and _o.target is not None and sq.rep.get("initiative_issued") != _o.issued:
+        # Auftragstaktik: the leader is given the mission and the ground, and the way is his (intent.py)
+        sq.rep["initiative_issued"] = _o.issued
+        sq.rep["intent"] = dict(mission="seize", target=tuple(_o.target), freedom="free", risk="normal",
+                                source="ai" if _o.src == "ai" else "player", issued=t, strength=sq.strength(),
+                                next=t, completed=False)
+    if mod.get("probe") and _o.kind in ("attack", "move", "assault"):
+        frm = sq.rep.get("probe_from")
+        if frm is None or frm[0] != _o.issued:
+            frm = sq.rep["probe_from"] = (_o.issued, sq.anchor())
+        if seen and t - _o.issued > 3 and frm[1] is not None:
+            # it went to draw fire, and it has: back with what it found, by bounds, not on into the position
+            back = Order("rally", target=tuple(frm[1]), radius=4, issued=t, src=_o.src, roe=_o.roe)
+            back.mod = {"bounds": True, "smoke": True}
+            sq.order = back
+            sq.arrived = False
+            sq.rep.pop("probe_from", None)
+            sq.rep["initiative_note"] = "The probe drew fire; coming back with what it found."
+            mod = back.mod
+            lead = sq.leader
+            if lead is not None and lead.active and not lead.is_player:
+                lead.say(phrase(game.rng, lead.nation, "o_regroup"), t)
+            p = game.player
+            if p is not None and sq.side == p.side and (p.squad is sq or _o.src == "player"):
+                game.msg(f"{sq.short or sq.name}: the probe has drawn fire. They are coming back.", "radio")
     # enemy tanks nearby with no AT weapon
     if brain.contacts:
         tanks = [c for c in brain.live_contacts(15, False) if c.kind == "tank"]
@@ -655,7 +704,10 @@ def squad_update(game, sq: Squad):
             if lead.has_tool("whistle"):
                 game.emit_sound(lead.x, lead.y, 60, "whistle", "a whistle blast", sq.side, lead)
     collapse = sq.morale < 5 and cas > 0.45 and not sq.player_led
-    if mod.get("banzai") and sq.state not in ("rout",):
+    if mod.get("banzai") and sq.state not in ("rout",) and (
+            o.src != "ai" or sq.state == "banzai" or t - sq.last_contact < 20):
+        # (an officer who chooses it himself brings them up first: the charge starts when they've met the
+        # enemy, not from the far side of the field)
         sq.state = "banzai"
     elif mod.get("watch"):
         sq.arrived = True
@@ -749,10 +801,13 @@ def squad_update(game, sq: Squad):
         sq.__dict__.pop("bph", None)
     if sq.state in ("assault", "bound", "flank") and t % 6 == 0:
         call_smoke(game, sq)
+    elif sq.state == "retreat" and mod.get("smoke") and t % 3 == 0 and t - sq.last_contact < 12:
+        call_smoke(game, sq, breaking=True)       # breaking contact: smoke between you and him
     if sq.state == "hold" and t % 10 == 0:
         beaten_zone(game, sq)
     from .squadcare import dispatch
     dispatch(game, sq)
+    J.watch(game, sq)                             # what the men make of the man leading them
     return True
 
 
@@ -763,6 +818,9 @@ def designate(game, sq):
     anc = sq.anchor()
     if anc is None:
         return
+    from .judgement import controls_fire
+    if not controls_fire(game, sq):
+        return                                    # nobody names a target: every man shoots at his own
     best, bs = None, 0.0
     looked = set()
     for mm in sq.members:
@@ -797,6 +855,7 @@ def designate(game, sq):
                          "info")
     old = sq.__dict__.get("focus")
     sq.focus = (best.id, t)
+    J.fire_order(game, sq, best)                  # (the range and the mark, called by a man who can judge them)
     lead = sq.leader
     if (old is None or old[0] != best.id) and contact_kind(best) in ("mg", "hmg") and lead is not None and \
             lead.active and not lead.is_player and game.rng.random() < 0.5:
@@ -849,19 +908,17 @@ def bound_phase(game, sq):
     sq.phase = ph[0]
 
 
-def call_smoke(game, sq):
-    """Crossing ground a machine gun or an anti-tank gun covers: a smoke grenade between them and it."""
+def call_smoke(game, sq, breaking=False):
+    """Crossing ground a machine gun or an anti-tank gun covers: a smoke grenade between them and it.
+    (Breaking contact, whoever is shooting will do: the smoke is to get away behind.)"""
     t = game.turn
     if t - sq.__dict__.get("smoke_turn", -999) < 90:
         return
     anc = sq.anchor()
     if anc is None:
         return
-    brain = game.brains[sq.side]
-    if brain.exposure_at(anc[0], anc[1]) < 1.2:
-        return
-    guns = [c for c in brain.live_contacts(10, False) if c.kind in ("mg", "hmg", "atgun", "bunker") and
-            8 <= math.hypot(c.x - anc[0], c.y - anc[1]) <= 45]
+    from .judgement import smoke_targets
+    guns = smoke_targets(game, sq, anc, breaking)     # (what the section can see - if its leader thinks of smoke)
     if not guns:
         return
     c = min(guns, key=lambda c: (c.x - anc[0]) ** 2 + (c.y - anc[1]) ** 2)
@@ -931,13 +988,15 @@ def leashed(sq) -> bool:
 def _ambush_sprung(game, sq) -> bool:
     """An ambush fires when the enemy walks into it - or when it's discovered."""
     t = game.turn
+    from .judgement import ambush_range
+    near = ambush_range(game, sq)                 # (a leader who can't hold his men springs it early)
     for m in sq.members:
         if not m.active:
             continue
         if m.hit_turn >= t - 3 or m.suppression > 35:
             return True
         for e in m.visible:
-            if getattr(e, "alive", True) and max(abs(e.x - m.x), abs(e.y - m.y)) <= 7:
+            if getattr(e, "alive", True) and max(abs(e.x - m.x), abs(e.y - m.y)) <= near:
                 return True
     return False
 
@@ -967,6 +1026,10 @@ def roe_allows(game, a, target) -> bool:
 
 
 def decide_engagement(game, sq) -> str:
+    from .judgement import engagement
+    pick = engagement(game, sq)                   # the section leader's own appreciation, as good as he is
+    if pick is not None:
+        return pick
     doc = NATIONS[sq.nation]["doctrine"]
     brain = game.brains[sq.side]
     anc = sq.anchor()
@@ -998,8 +1061,13 @@ def decide_engagement(game, sq) -> str:
         # top of him and there are twice as many of us
         close = [c for c in near if max(abs(c.x - anc[0]), abs(c.y - anc[1])) <= 8]
         ready = enemy_sup > 40 or (close and ours >= theirs * 2.0)
+        mod = getattr(sq.order, "mod", None) or {}
+        if mod.get("storm") and theirs:
+            return "assault"                      # the storm party goes straight in, along the dead ground
         if near and ready and rng.random() < 0.3 + doc["aggression"] * 0.5:
             return "assault"
+        if mod.get("bounds"):
+            return "bound"                        # the drill is fire and movement: no wandering round a flank
         big = [c for c in contacts if c.kind in ("mg", "hmg", "bunker", "atgun")]
         if big and ours >= 4 and rng.random() < 0.35 + (1 - doc["aggression"]) * 0.3:
             sq.flank_target = (big[0].x, big[0].y)
@@ -1038,6 +1106,8 @@ def order_target(game, sq):
         return sq.leader.pos
     if o.obj is not None and o.obj < len(game.map.objectives):
         ob = game.map.objectives[o.obj]
+        if J.lost(sq):
+            return J.where(game, sq, (ob.x, ob.y))    # (where he thinks it is)
         return (ob.x, ob.y)
     return o.target
 
@@ -1098,6 +1168,7 @@ def assign_positions(game, sq):
     d2 = (xs - tgt[0]) ** 2 + (ys - tgt[1]) ** 2
     score = score - np.sqrt(d2) * 1.5
     walk = m.walk[x0:x1, y0:y1] & (T.DOOR[m.t[x0:x1, y0:y1]] == 0)
+    score = J.site(game, sq, score)               # (a leader with no eye for ground sites them by guess)
     score = np.where(walk, score, -1e9)
     flat = np.argsort(score, axis=None)[::-1]
     claimed = set()
@@ -1143,9 +1214,18 @@ def assign_positions(game, sq):
         taken.append((X, Y))
         got += 1
         block(X, Y)
-    # MG and snipers get the best spots
-    members.sort(key=lambda mm: 0 if (mm.weapon and mm.weapon.t.cat in ("lmg", "hmg")) else 1)
-    for mm, p in zip(members, taken[n_claimed:]):
+    # the machine guns get the best spots; each of the rest goes to the nearest man without one (a section
+    # taking up a position doesn't cross itself to do it)
+    spots = J.share_out(game, sq, None, taken[n_claimed:])
+    guns = [mm for mm in members if mm.weapon and mm.weapon.t.cat in ("lmg", "hmg")][:len(spots)]
+    for mm, p in zip(guns, spots):
+        sq.positions[mm.id] = p
+    rest = [mm for mm in members if mm.id not in sq.positions]
+    for p in spots[len(guns):]:
+        if not rest:
+            break
+        mm = min(rest, key=lambda q: (q.x - p[0]) ** 2 + (q.y - p[1]) ** 2)
+        rest.remove(mm)
         sq.positions[mm.id] = p
 
 
@@ -1158,6 +1238,9 @@ def soldier_act(game, a) -> int:
         return act(game, a) if a.alive and a.body.conscious else 100
     if not a.alive:
         return 100
+    if a.is_player and game.__dict__.get("autopilot"):
+        from .jobs import watch as job_watch
+        job_watch(game, a)                        # (what you handed over stays handed over; the panel says what he's at)
     b = a.body
     if not b.conscious:
         return 100
@@ -1166,6 +1249,9 @@ def soldier_act(game, a) -> int:
     if a.vehicle is not None:
         return 100
     if a.state == "surrendered":
+        if ai.get("camp_prisoner") and not a.downed:
+            from .camp import person_act
+            return person_act(game, a) or 100         # (behind the wire he mills about; he isn't walking to anybody's rear)
         return surrendered_act(game, a)
     if a.state != "ok":
         return 100
@@ -1283,6 +1369,11 @@ def soldier_act(game, a) -> int:
         return 100
     sstate = sstate0
     if sstate == "rout" or (a.morale < 10 and a.suppression > 50):
+        if a.is_player and not vis and a.suppression < 20 and a.morale >= 10 and game.__dict__.get("autopilot"):
+            from .jobs import broken as job_broken
+            c = job_broken(game, a, vis, sq, near_enemy)      # (the section is broken, he isn't: jobs.py)
+            if c:
+                return c
         return rout_act(game, a, vis, near_enemy)
     # ---- weapon upkeep
     w = a.weapon
@@ -1314,8 +1405,8 @@ def soldier_act(game, a) -> int:
         alt = switch_weapon(game, a)
         if alt:
             return alt
-    if w is not None and w.t.kind == "gun" and not vis and 0 < w.loaded <= w.t.mag // 3 and w.t.mag >= 5 and \
-            near_enemy > 15 and w.t.cat not in ("mortar", "at_launcher") and \
+    if w is not None and w.t.kind == "gun" and not vis and 0 < w.loaded <= w.t.mag // 2 and w.t.mag >= 5 and \
+            w.loaded <= w.t.mag * _reload_sense(a) and near_enemy > 15 and w.t.cat not in ("mortar", "at_launcher") and \
             (sq is None or game.turn - sq.last_contact > 2) and game.turn - ai.get("tac_reload", -99) > 20:
         ai["tac_reload"] = game.turn
         c = A.reload(game, a)                     # a lull: a full magazine on now, not when he's out
@@ -1351,10 +1442,22 @@ def soldier_act(game, a) -> int:
         c = support_act(game, a, vis)
         if c:
             return c
+    if ai.get("mate"):
+        from .comrades import act as mate_act
+        c = mate_act(game, a, vis, sq, near_enemy)    # something on for the man beside him (comrades.py)
+        if c:
+            return c
     # ---- the lull after a fight
     if a.ai.get("after") is not None and sq is not None and not a.is_player:
         from .consolidate import act as lull_act
         c = lull_act(game, a, vis, sq)
+        if c:
+            return c
+    # ---- his own needs: food, water, a dressing, sleep - in a quiet moment, a few men at a time (needs.py)
+    if ai.get("want") and not vis and not a.is_player and \
+            ((game.turn + a.id) % 3 == 0 or ai.get("need_on") or ai.get("ammo_on")):   # (on his way: he keeps going)
+        from .needs import act as needs_act
+        c = needs_act(game, a, vis, sq, near_enemy)
         if c:
             return c
     # ---- the trade (autopilot: your man does his job; jobs.py)
@@ -1438,7 +1541,7 @@ def engage_act(game, a, vis, sq, sstate) -> int:
     closest = min(near, key=lambda e: dist(a, e)) if near else None
     cd = dist(a, closest) if closest else 999
     # melee range
-    if closest is not None and cd < 1.5:
+    if closest is not None and cd < 1.5 and closest.z == a.z:       # (not the man on the floor above)
         if w is None or w.t.kind == "melee" or (w.t.kind == "gun" and (w.loaded == 0 or w.t.cat in ("at_launcher", "mortar", "at_rifle")) ) or rng.random() < 0.35:
             return A.melee(game, a, closest)
     # grenades at enemies in cover / groups
@@ -1469,7 +1572,7 @@ def engage_act(game, a, vis, sq, sstate) -> int:
         if sstate == "bound" and team == sq.phase and a is not sq.leader:
             moving = True
         elif sstate == "assault":
-            moving = rng.random() < 0.75
+            moving = rng.random() < J.goes(game, a, sq)      # (his nerve, and what he thinks of who ordered it)
         elif sstate == "flank" and team == 0:
             moving = True
     if sq is not None and sq.player_led and not a.is_player and sq.order.kind == "follow":
@@ -1484,7 +1587,7 @@ def engage_act(game, a, vis, sq, sstate) -> int:
         c = maneuver_step(game, a, sq, sstate, target)
         if c:
             return c
-    if cover < 35 and td > 4 and sstate not in ("assault", "banzai"):
+    if cover < 35 and td > 4 and sstate not in ("assault", "banzai") and J.uses_ground(game, a):
         c = fire_position(game, a, target, cover)
         if c:
             fix_stance(game, a, 1)
@@ -1505,6 +1608,10 @@ def engage_act(game, a, vis, sq, sstate) -> int:
     if not roe_allows(game, a, target):
         fix_stance(game, a, 2 if a.stance < 2 else a.stance)
         return 100
+    if td >= 4 and (J.reacting(game, a, sq) or J.freezes(game, a)):
+        # the second it takes to believe it - and the men who, under fire, never did pull the trigger
+        fix_stance(game, a, 2 if a.stance < 2 and sstate not in ("assault", "banzai") else a.stance)
+        return 100
     if w is not None and w.t.kind == "gun":
         p = estimate_hit(game, a, w, target) if getattr(target, "vt", None) is None else 0.5
         suppressor = w.t.cat in ("lmg", "hmg")
@@ -1519,7 +1626,9 @@ def engage_act(game, a, vis, sq, sstate) -> int:
             t = game.turn
             fo = a.ai.get("fired_on")
             opened = sq.__dict__.get("opened", -999)
-            if a.hit_turn < t - 20 and (fo is None or t - fo[2] > 10) and t - opened > 30 and td >= 20 and p < 0.15:
+            hold_d, hold_p = J.fire_discipline(game, sq, a)      # (how long this section can be made to wait)
+            if a.hit_turn < t - 20 and (fo is None or t - fo[2] > 10) and t - opened > 30 and td >= hold_d and \
+                    p < hold_p:
                 fix_stance(game, a, 2 if a.stance == 0 else a.stance)
                 return 100                        # hold your fire till they're close: don't give yourself away
             sq.opened = t                         # (once the section's opened up, it all fires)
@@ -1647,7 +1756,9 @@ def assault_tank(game, a, vis) -> int | None:
         return c
     # run in: keep low, and use what cover the way gives
     fix_stance(game, a, 1)
-    maps = [((v.x, v.y), 1.0)]
+    # (the way to the hull: a field, not a point - a bare (x, y) here raised, and the man stood in front of
+    # the tank instead of running at it)
+    maps = [(game.brains[a.side].point_map(v.x, v.y, covered=True, radius=1), 1.0)]
     safety = game.brains[a.side].safety
     if safety is not None:
         maps.append((safety, 0.4))
@@ -1722,8 +1833,7 @@ def return_fire(game, a, sq, fo) -> int | None:
     ty = min(game.map.h - 1, max(0, oy + rng.randint(-j, j)))
     if not los_clear(game, a.x, a.y, tx, ty):
         return None
-    if any(o.side == a.side and o.alive and abs(o.x - tx) <= 3 and abs(o.y - ty) <= 3 for o in game.actors
-           if o.vehicle is None):
+    if any(o.alive and o.vehicle is None for o in game.near(tx, ty, 3, a.side)):
         return None
     fix_stance(game, a, want_stance(game, a, True, False, False))
     if w.t.modes and "single" in w.t.modes and w.t.cat not in ("lmg", "hmg"):
@@ -1735,7 +1845,9 @@ def maneuver_step(game, a, sq, sstate, target) -> int | None:
     brain = game.brains[a.side]
     anc = sq.anchor() if sq else None
     if sstate == "assault" and brain.threat_dist is not None:
-        st = best_step(game, a, [(brain.threat_dist, 1.0)], exposure_w=0.5, cohesion=anc, spread=6)
+        storm = sq is not None and (getattr(sq.order, "mod", None) or {}).get("storm")
+        st = best_step(game, a, [(brain.threat_dist, 1.0)], exposure_w=(3.0 if storm else 0.5) * J.care(game, sq),
+                       cohesion=anc, spread=max(2, int(round((4 if storm else 6) * J.spacing(game, sq)))))
         fix_stance(game, a, 1 if a.stance == 2 else a.stance)
         return do_step(game, a, st)
     if sstate == "flank" and sq is not None and sq.flank_target is not None:
@@ -1744,13 +1856,14 @@ def maneuver_step(game, a, sq, sstate, target) -> int | None:
         if mp is not None:
             if int(mp.item(a.x, a.y)) <= 1:
                 return None
-            st = best_step(game, a, [(mp, 1.0)], exposure_w=4.0, cohesion=anc, spread=5)
+            st = best_step(game, a, [(mp, 1.0)], exposure_w=4.0 * J.ground_sense(a), cohesion=anc, spread=5)
             return do_step(game, a, st)
     # bound toward the objective (or the enemy) through covered ground
     tgt = order_target(game, sq) if sq else None
     mp = None
-    if sq is not None and sq.order.obj is not None and sq.order.obj < len(game.map.objectives):
-        mp = brain.objective_map(sq.order.obj, covered=True)
+    if sq is not None and sq.order.obj is not None and sq.order.obj < len(game.map.objectives) and \
+            not J.lost(sq):
+        mp = brain.objective_map(sq.order.obj, covered=J.covered_way(game, sq))
     elif tgt is not None:
         mp = brain.point_map(tgt[0], tgt[1], covered=True, radius=2)
     elif brain.threat_dist is not None:
@@ -1765,7 +1878,9 @@ def maneuver_step(game, a, sq, sstate, target) -> int | None:
         return None                               # pinned, but in cover: stay down and fire back
     if a.stance == 2 and (ec is None or in_cover_from(game, a, int(ec[0]), int(ec[1])) < 40):
         fix_stance(game, a, 1)                    # up - you don't crawl across open ground under fire
-    st = best_step(game, a, [(mp, 1.0)], exposure_w=6.0, cohesion=anc, spread=6)
+    wary = (J.care(game, sq) * J.ground_sense(a)) if sq is not None else J.ground_sense(a)
+    st = best_step(game, a, [(mp, 1.0)], exposure_w=6.0 * wary, cohesion=anc,
+                   spread=max(2, int(round(6 * (J.spacing(game, sq) if sq is not None else 1.0)))))
     c = do_step(game, a, st)
     if c:
         cov = in_cover_from(game, a, int(ec[0]), int(ec[1])) if ec is not None else 0.0
@@ -1829,7 +1944,8 @@ def maybe_grenade(game, a, near) -> int | None:
                     friendly = True
         if friendly:
             continue
-        if game.rng.random() < 0.35:
+        storm = a.squad is not None and (getattr(a.squad.order, "mod", None) or {}).get("storm")
+        if game.rng.random() < (0.7 if storm else 0.35):     # (a storm party goes in behind its grenades)
             return A.throw(game, a, g, e.x, e.y, cook=1 if game.rng.random() < 0.3 else 0)
     return None
 
@@ -1857,8 +1973,7 @@ def suppress_known(game, a, sq, force=False) -> int | None:
         # need a line of fire to near the contact
         from .senses import los_clear
         if los_clear(game, a.x, a.y, c.x, c.y):
-            near_friend = any(o.side == a.side and o.alive and abs(o.x - c.x) <= 3 and abs(o.y - c.y) <= 3
-                              for o in game.actors if o.vehicle is None)
+            near_friend = any(o.alive and o.vehicle is None for o in game.near(c.x, c.y, 3, a.side))
             if near_friend:
                 continue
             fix_stance(game, a, want_stance(game, a, True, False, False))
@@ -1895,8 +2010,8 @@ def move_with_squad(game, a, sq, sstate) -> int:
         return 100
     kind = sq.order.kind
     mod = getattr(sq.order, "mod", None) or {}
-    exp_mul = mod.get("exposure", 1.0)
-    spread = max(2, int(round(4 * mod.get("spread", 1.0))))
+    exp_mul = mod.get("exposure", 1.0) * J.care(game, sq)
+    spread = max(2, int(round(4 * mod.get("spread", 1.0) * J.spacing(game, sq))))
     if mod.get("echelon") and sq.leader is not None and a is not sq.leader and a.id % 2 and \
             max(abs(a.x - sq.leader.x), abs(a.y - sq.leader.y)) <= 12:
         return 100                                # the second echelon waits for the first to get on with it
@@ -1942,8 +2057,9 @@ def move_with_squad(game, a, sq, sstate) -> int:
         c = fix_stance(game, a, 1 if s == 0 and game.turn - sq.last_contact < 60 else s)
         if c:
             return c
-        quiet = 30 if kind != "dig" else 5
-        if m.pos_cover[a.x, a.y] < (40 if kind != "dig" else 55) and a.has_tool("shovel") \
+        eager = kind == "dig" or mod.get("dig_on_arrival")      # (taken, and dug in at once)
+        quiet = 5 if eager else 30
+        if m.pos_cover[a.x, a.y] < (55 if eager else 40) and a.has_tool("shovel") \
                 and T.DIG[m.t[a.x, a.y]] and game.turn - sq.last_contact > quiet and kind != "ambush":
             return A.dig(game, a) or 100
         return 100
@@ -1959,8 +2075,8 @@ def move_with_squad(game, a, sq, sstate) -> int:
     # advance toward the order target
     anc = sq.anchor()
     mp = None
-    if sq.order.obj is not None and sq.order.obj < len(m.objectives):
-        mp = brain.objective_map(sq.order.obj, covered=True)
+    if sq.order.obj is not None and sq.order.obj < len(m.objectives) and not J.lost(sq):
+        mp = brain.objective_map(sq.order.obj, covered=J.covered_way(game, sq))
     else:
         tgt = order_target(game, sq)
         if tgt is not None:
@@ -1970,8 +2086,10 @@ def move_with_squad(game, a, sq, sstate) -> int:
     here = int(mp.item(a.x, a.y))
     prog = a.ai.get("prog")
     okey = (sq.order.kind, sq.order.obj, sq.order.target, sq.order.issued)
-    if prog is None or prog[2] != okey or here < prog[0] - UNIT:
-        a.ai["prog"] = prog = (here, game.turn, okey)
+    if prog is None or prog[2] != okey or len(prog) < 5 or max(abs(a.x - prog[3]), abs(a.y - prog[4])) >= 4:
+        # (getting somewhere is ground covered, not the map's figure: that changes under a man standing still
+        # every time the enemy is seen somewhere new)
+        a.ai["prog"] = prog = (here, game.turn, okey, a.x, a.y)
     stuck = game.turn - prog[1] > 40 and game.turn - sq.last_contact > 30
     if a is sq.leader:
         # wait for stragglers (the wounded at the aid post and the men carrying them aren't stragglers)
@@ -2001,7 +2119,10 @@ def move_with_squad(game, a, sq, sstate) -> int:
             # getting nowhere for the crowd and the road: push on, round the others or through them
             st = best_step(game, a, [(mp, 1.0)], exposure_w=0.5, crowd=False, stay_bias=-3.0, swap_cost=0.5)
         else:
-            st = best_step(game, a, [(mp, 1.0)], exposure_w=(2.0 if sstate == "advance" else 0.8) * exp_mul)
+            # (his men keep within a few yards of him, some of them in front: he goes through them, or the
+            # whole section stands in the lane waiting for one another)
+            st = best_step(game, a, [(mp, 1.0)], exposure_w=(2.0 if sstate == "advance" else 0.8) * exp_mul,
+                           swap_cost=0.5)
     else:
         st = best_step(game, a, [(mp, 1.0)], exposure_w=(2.0 if not stuck else 0.5) * exp_mul, cohesion=anc,
                        spread=spread, crowd=not stuck, stay_bias=-2.0 if stuck else 0.0,
@@ -2024,6 +2145,8 @@ def suppress_order_act(game, a, sq) -> int | None:
     if w.loaded <= 0:
         return None
     tx, ty = tgt
+    if not game.map.in_bounds(tx, ty):
+        return None                               # (the frame has moved on and left the place behind)
     d = math.hypot(tx - a.x, ty - a.y)
     if d > w.t.rng * 1.6:
         return None
@@ -2035,8 +2158,23 @@ def suppress_order_act(game, a, sq) -> int | None:
             fix_stance(game, a, 2 if a.stance < 2 and a.suppression > 20 else a.stance)
             return 100
         fix_stance(game, a, want_stance(game, a, True, False, False))
-        jx = tx + rng.randint(-2, 2)
-        jy = ty + rng.randint(-2, 2)
+        jx = min(game.map.w - 1, max(0, tx + rng.randint(-2, 2)))
+        jy = min(game.map.h - 1, max(0, ty + rng.randint(-2, 2)))
+        mod = getattr(sq.order, "mod", None) or {}
+        if mod.get("recon_fire"):
+            # not one spot: the likely cover round it, a burst into each hedge and window in turn
+            mm = game.map
+            r = max(3, sq.order.radius)
+            best, bs = None, -1.0
+            for _ in range(5):
+                cx, cy = tx + rng.randint(-r, r), ty + rng.randint(-r, r)
+                if not mm.in_bounds(cx, cy):
+                    continue
+                sc = float(mm.conceal[cx, cy]) + float(mm.pos_cover[cx, cy]) + (40 if T.WINDOW[mm.t[cx, cy]] else 0)
+                if sc > bs and los_clear(game, a.x, a.y, cx, cy):
+                    best, bs = (cx, cy), sc
+            if best is not None:
+                jx, jy = best
         return safe_fire(game, a, jx, jy, None, area=True)
     # shift a few yards to get a line of fire
     best = None
@@ -2154,7 +2292,10 @@ def retreat_act(game, a, vis) -> int:
     sq = a.squad
     order = sq.order if sq is not None else None
     ral = sq.__dict__.get("rally") if sq is not None else None
-    rallying = order is not None and order.kind == "rally" and order.target is not None
+    rallying = order is not None and order.target is not None and (
+        order.kind == "rally" or (order.kind == "retreat" and (order.mod or {}).get("bounds")))
+    if order is not None and order.kind == "retreat" and order.target is not None:
+        ral = {"at": order.target}                # (told where to fall back to: there, not the map's edge)
     if rallying:
         ral = {"at": order.target}
         # back by bounds: half the section moves while the other half keeps the enemy's head down
@@ -2267,7 +2408,7 @@ def banzai_act(game, a, vis) -> int:
     near = [e for e in vis if getattr(e, "vt", None) is None and e.active]
     if near:
         e = min(near, key=lambda e: dist(a, e))
-        if dist(a, e) < 1.5:
+        if dist(a, e) < 1.5 and e.z == a.z:
             return A.melee(game, a, e)
         if dist(a, e) < 5 and a.weapon and a.weapon.t.kind == "gun" and a.weapon.loaded > 0 and game.rng.random() < 0.3:
             return safe_fire(game, a, e.x, e.y, e)
@@ -2331,8 +2472,23 @@ def prisoner_escort_act(game, a) -> int | None:
         a.ai.pop("escort_prisoner", None)
         game.exit_map(a, "withdrew")
         return 100
+    if pw.downed:
+        # he can't walk: nobody is marched back on his face. Leave him for the stretcher-bearers
+        pw.ai["pw_order"] = "stay"
+        a.ai.pop("escort_prisoner", None)
+        a.ai.pop("escort_wait", None)
+        return None
     if max(abs(pw.x - a.x), abs(pw.y - a.y)) > 4:
-        return 100                               # wait for him
+        # wait for him - and if he doesn't come, go back and fetch him; give it up after a few minutes
+        since = a.ai.setdefault("escort_wait", game.turn)
+        if game.turn - since > 240:
+            a.ai.pop("escort_prisoner", None)
+            a.ai.pop("escort_wait", None)
+            return None
+        if game.turn - since > 12:
+            return path_step(game, a, pw.x, pw.y, margin=20) or 100
+        return 100
+    a.ai.pop("escort_wait", None)
     st = best_step(game, a, [(brain.home, 1.0)], exposure_w=2.0, crowd=False)
     c = do_step(game, a, st)
     return c or 100
@@ -2366,6 +2522,15 @@ def surrendered_act(game, a) -> int:
         if int(brain.home.item(a.x, a.y)) <= 2 * UNIT if brain.home is not None else False:
             game.exit_map(a, "captured")
             return 100
+        road = escort.squad.__dict__.get("convoy") if escort.squad is not None else None
+        if road and road.get("kind") == "prisoners" and escort.squad.order.target is not None:
+            # A column going down the road to the rear is marched in front of the rifles, not trailed behind
+            # them.  (Following at the guard's heels they closed round him at the start line, a guard does not
+            # walk through the enemy, and the whole column stood where it was put down.)
+            tx, ty = escort.squad.order.target
+            if d > 6:
+                return path_step(game, a, escort.x, escort.y) or 100      # strung out: close up on the guard
+            return path_step(game, a, tx, ty) or 100
         if d > 1:
             c = path_step(game, a, escort.x, escort.y)
             if c:
@@ -2419,7 +2584,21 @@ def swim_act(game, a) -> int:
     mp = brain.threat_dist if brain.threat_dist is not None else brain.home
     tgt = order_target(game, a.squad) if a.squad else None
     if tgt is not None:
-        return path_step(game, a, tgt[0], tgt[1]) or 150
+        c = path_step(game, a, tgt[0], tgt[1])
+        if c:
+            return c
+    # no way to it that the map knows (deep water is no route): strike out for the nearest ground to stand on
+    x0, y0 = max(0, a.x - 24), max(0, a.y - 24)
+    land = np.argwhere(m.walk[x0:a.x + 25, y0:a.y + 25] & (m.water[x0:a.x + 25, y0:a.y + 25] < 2))
+    if len(land):
+        i = int(np.argmin(np.maximum(np.abs(land[:, 0] + x0 - a.x), np.abs(land[:, 1] + y0 - a.y))))
+        sx, sy = int(land[i, 0]) + x0, int(land[i, 1]) + y0
+        dx, dy = int(sx > a.x) - int(sx < a.x), int(sy > a.y) - int(sy < a.y)     # (a.x may be a numpy int)
+        for ddx, ddy in ((dx, dy), (dx, 0), (0, dy)):
+            if (ddx or ddy) and m.in_bounds(a.x + ddx, a.y + ddy) and (a.x + ddx, a.y + ddy) not in game.soldier_at:
+                c = A.move(game, a, ddx, ddy)
+                if c:
+                    return c
     st = best_step(game, a, [(mp, 1.0)] if mp is not None else [])
     return do_step(game, a, st) or 150
 
@@ -2464,7 +2643,10 @@ def buddy_aid_act(game, a, vis, near_enemy=999) -> int | None:
     (social.wounded: he called his name)."""
     from .squadcare import sees, aid_claimed
     hb = a.ai.get("help_buddy")
-    if hb is not None and game.turn - hb[1] < 150 and near_enemy >= 6:
+    if hb is not None and game.turn - hb[1] >= 150:
+        a.ai.pop("help_buddy", None)              # (too long ago: he's not still "on his way" to anyone)
+        hb = None
+    if hb is not None and near_enemy >= 6:
         o = next((m for m in game.near(a.x, a.y, 12, a.side) if m.id == hb[0]), None)
         if o is None or not o.alive or o.state != "ok" or o.ai.get("carried_by") or not sees(game, a, o, 12) or \
                 (not o.downed and o.body.bleed_rate() < 0.5):
@@ -2577,7 +2759,9 @@ def role_act(game, a, vis, sq, sstate, near_enemy=999) -> int | None:
     if r == "surgeon":
         return surgeon_act(game, a, vis)
     if r == "medic":
-        return medic_act(game, a, vis, near_enemy)
+        c = medic_act(game, a, vis, near_enemy)
+        if c or a.ai.get("to_aid") is None:
+            return c                              # (a medic hit badly enough goes back like any other man)
     c = wounded_act(game, a, vis)
     if c:
         return c
@@ -2630,7 +2814,7 @@ def role_act(game, a, vis, sq, sstate, near_enemy=999) -> int | None:
 def medic_act(game, a, vis, near_enemy=999) -> int | None:
     """Triage: the worst case you can reach first.  Treat, then get him out."""
     from . import medical as MED
-    from .squadcare import sees, aid_claimed, care_need
+    from .squadcare import sees, aid_claimed
     if a.carrying is not None:
         return evacuate_act(game, a, vis)
     beside = next((o for o in game.near(a.x, a.y, 2, a.side)
@@ -2752,6 +2936,8 @@ def evacuate_act(game, a, vis) -> int | None:
             A.put_down(game, a, spot)
             c.ai["at_aid"] = game.turn
             c.ai["to_aid"] = game.turn
+            from .skills import learn
+            learn(game, a, "carried", 1.0 + (a.suppression > 30))    # (brought in: more, under fire)
             if game.can_see(a.x, a.y):
                 game.msg_for(a, c, f"lay{'s' if not a.is_player else ''} "
                                    f"{'you' if c.is_player else game.name_of(c)} on a cot at the aid station", "info")
@@ -2818,8 +3004,7 @@ def wounded_act(game, a, vis) -> int | None:
     if game.turn - a.ai.get("wa_fight", -99) < 8:
         return None                     # (and a few seconds more before he turns his back on them)
     if MED.at_aid_post(game, a):
-        mended = (MED.fit_for_duty(a) if not a.is_player
-                  else not a.downed and a.body.bleed_rate() < 0.05 and MED.missing_hp(a.body) == 0)
+        mended = MED.fit_for_duty(a)    # (you too, on your training: back to the section when any man would be)
         if mended:
             a.ai.pop("to_aid", None)
             a.ai.pop("at_aid", None)
@@ -2874,13 +3059,14 @@ def officer_act(game, a, vis, sq) -> int | None:
             clusters.insert(0, (len(local), local[0].x, local[0].y, local))
     for weight, cx, cy, group in clusters:
         # danger close check
-        danger_close = any(o.side == a.side and o.alive and abs(o.x - cx) + abs(o.y - cy) < 12
-                           for o in game.actors)
+        danger_close = any(o.alive and abs(o.x - cx) + abs(o.y - cy) < 12 for o in game.near(cx, cy, 12, a.side))
         if danger_close and game.rng.random() > 0.08:
             continue
         ok = game.support.request_fire(a.side, cx, cy, caller=a)
         if ok:
             brain.arty_cooldown = 120
+            from .skills import learn
+            learn(game, a, "fire_mission", 1.0)
             a.say(phrase(game.rng, a.nation, "fire_mission"), game.turn, 4)
             return 300
     return None
@@ -2891,6 +3077,8 @@ def mortar_act(game, a, vis, sq) -> int | None:
     brain = game.brains[a.side]
     if a.ammo_for(w) is None:
         return None
+    if sq is not None and getattr(sq.order, "roe", "free") == "hold":
+        return None                               # (hold fire means the tube as well)
     from .intelligence import radio_link, local_contacts
     cs = brain.clusters(radius=5, min_size=2, max_age=60) if radio_link(game, a) else []
     cs += [(1, e.x, e.y, [e]) for e in vis]
@@ -2899,7 +3087,7 @@ def mortar_act(game, a, vis, sq) -> int | None:
     for weight, cx, cy, group in cs:
         d = math.hypot(cx - a.x, cy - a.y)
         if w.t.min_rng <= d <= w.t.rng:
-            if any(o.side == a.side and o.alive and abs(o.x - cx) + abs(o.y - cy) < 5 for o in game.actors):
+            if any(o.alive and abs(o.x - cx) + abs(o.y - cy) < 5 for o in game.near(cx, cy, 5, a.side)):
                 continue
             fix_stance(game, a, 2)
             return A.fire(game, a, cx, cy)
@@ -2938,6 +3126,8 @@ def at_act(game, a, vis, sq) -> int | None:
     d = dist(a, v)
     in_range = d <= w.t.rng and d >= w.t.min_rng
     visible = v in vis
+    if visible and not roe_allows(game, a, v):
+        return None                               # (an ambush isn't sprung by the man with the rocket)
     # side/rear shots preferred: stalk around the flank
     rel = (octant(a.x - v.x, a.y - v.y) - v.facing) % 8
     good_angle = rel in (2, 3, 4, 5, 6)
@@ -2999,7 +3189,10 @@ def sniper_act(game, a, vis, sq) -> int | None:
         # snipers pick officers, gunners and radiomen
         pref = [e for e in vis if getattr(e, "vt", None) is None and e.active and
                 (e.role in ("officer", "radioman", "squad_leader", "sniper") or contact_kind(e) in ("mg", "hmg"))]
-        tgt = pref[0] if pref else None
+        # (the one that matters most, and the nearer of two alike - not whoever he happened to see first)
+        tgt = max(pref, key=lambda e: threat_value(e, a, game) / (1 + dist(a, e) / 60)) if pref else None
+        if tgt is not None and not roe_allows(game, a, tgt):
+            tgt = None
         if tgt is not None:
             w = a.weapon
             if w.loaded <= 0:
@@ -3024,6 +3217,8 @@ def flamer_act(game, a, vis, sq) -> int | None:
     for e in near:
         d = dist(a, e)
         entrenched = m.pos_cover[e.x, e.y] > 40 or T.FLOOR[m.t[e.x, e.y]]
+        if not roe_allows(game, a, e):
+            continue
         if d <= w.t.rng and not friends_in_line(game, a, e.x, e.y, cone=0.15):
             return A.fire(game, a, e.x, e.y, e)
         if entrenched:
@@ -3086,7 +3281,8 @@ def engineer_act(game, a, vis, sq) -> int | None:
     if ch is None:
         return None
     # target: enemy bunker positions (occupied embrasures) or vehicles within 12
-    vehs = [e for e in vis if getattr(e, "vt", None) is not None and not e.dead and dist(a, e) < 12]
+    vehs = [e for e in vis if getattr(e, "vt", None) is not None and not e.dead and not e.abandoned
+            and dist(a, e) < 12]
     tgt = None
     if vehs:
         v = vehs[0]
@@ -3156,14 +3352,8 @@ def vehicle_act(game, v) -> int:
     if v.dead:
         return 100
     if v.burning:
-        v.burning -= 1
-        if game.rng.random() < 0.03:
-            from .combat import destroy_vehicle
-            destroy_vehicle(game, v, None, "fire", catastrophic=game.rng.random() < 0.3)
-            return 100
-        if v.crew > 0 and not v.player_crewed and game.rng.random() < 0.1:
-            from .combat import abandon_vehicle
-            abandon_vehicle(game, v)
+        from .vdamage import burn
+        if burn(game, v):                         # (the fire, the crew's fight with it, the ammunition: vdamage)
             return 100
     if not v.active:
         return 100
@@ -3183,6 +3373,9 @@ def vehicle_act(game, v) -> int:
     from . import crew as C
     seat = C.player_seat(v)
     if not v.player_crewed:
+        if v.ai.get("serial") is not None:
+            from .landing import craft_act
+            return craft_act(game, v)       # a boat of the landing table: its own run in, and out again
         # empty landing craft back off to the sea and leave
         if vt.vtype == "lc" and not v.passengers and v.ai.get("ramp"):
             return landing_craft_withdraw(game, v)
@@ -3305,7 +3498,7 @@ def vehicle_gunnery(game, v, vis, sq):
                     v.turret = (v.turret + (1 if diff <= 4 else -1)) % 8     # cranking the handwheel
                     return "crank", tgt
         if tgt is not None and laid:
-            blocked = friends_in_line(game, v, tgt.x, tgt.y, cone=0.05)
+            blocked = friends_in_line(game, v, tgt.x, tgt.y, cone=0.05) or VD.hull_in_lane(game, v, tgt.x, tgt.y, tgt)
             if not blocked and vt.main and v.gun_ok and v.reload <= 0 and ammo is not None:
                 if vehicle_fire_main(game, v, tgt.x, tgt.y, tgt, ammo):
                     res = "main"
@@ -3434,17 +3627,25 @@ def vehicle_choose_target(game, v, vis):
     for e in vis:
         d = dist(v, e)
         if getattr(e, "vt", None) is not None:
-            if e.dead or e.abandoned:
-                continue
+            from .vdamage import can_hurt, worth_a_round
+            if not worth_a_round(game, v, e):
+                continue                          # a wreck, a tank burning, one its crew has left
             if mt is None or mt.flame:
                 continue
             from .combat import vehicle_face
+            if v.he > 0 and d > 3 and (_soft(e) or contact_kind(e) == "atgun"):
+                # a gun behind its shield, a lorry: high explosive, not a solid shot through the canvas -
+                # and the anti-tank gun before anything else that isn't a tank
+                s = (7.0 if contact_kind(e) == "atgun" else 3.0) / (1 + d / 40)
+                if s > bs:
+                    bs, best, ammo = s, e, "he"
+                continue
             face = vehicle_face(e, v.x, v.y)
             arm = e.vt.armor[min(face, 2)]
             pen = mt.ap_pen * max(0.6, 1 - d / (mt.rng * 3))
             if v.ap <= 0:
                 continue
-            if pen < arm * 0.75:
+            if pen < arm * 0.75 and not can_hurt(e, v.x, v.y, pen, d):
                 continue                          # it'd bounce: hold the round for a flank shot or a softer target
             s = (8.0 if pen > arm * 0.9 else 1.5) / (1 + d / 40)
             if e.vt.vtype in ("tank", "td", "spg"):
@@ -3472,11 +3673,51 @@ def vehicle_choose_target(game, v, vis):
     return best, ammo
 
 
+def outgunned(game, v, vis):
+    """Armour in sight that can kill this vehicle and that it can do nothing to from here (the nearest such,
+    or None): a Sherman looking at a Tiger's front plate, a half-track looking at anything."""
+    from .combat import vehicle_face
+    mt = v.mount
+    worst, wd = None, 0.0
+    for e in vis:
+        if getattr(e, "vt", None) is None or e.dead or e.abandoned or e.vt.vtype in ("atgun", "fieldgun", "aagun"):
+            continue                              # (a gun is high explosive's business, and doesn't follow)
+        emt = e.mount
+        if emt is None or emt.flame or e.ap <= 0 or not e.gun_ok:
+            continue
+        d = dist(v, e)
+        if d > emt.rng * 1.2:
+            continue
+        if emt.ap_pen * max(0.6, 1 - d / (emt.rng * 3)) < v.vt.armor[min(vehicle_face(v, e.x, e.y), 2)]:
+            continue                              # he can't get through what we're showing him
+        if mt is not None and not mt.flame and v.ap > 0 and v.gun_ok and \
+                mt.ap_pen * max(0.6, 1 - d / (mt.rng * 3)) >= e.vt.armor[min(vehicle_face(e, v.x, v.y), 2)] * 0.75:
+            continue                              # we can hurt him too: that's a fight
+        if worst is None or d < wd:
+            worst, wd = e, d
+    return worst
+
+
 def vehicle_move(game, v, vis, tgt) -> int:
     brain = game.brains[v.side]
     sq = v.squad
     vt = v.vt
     wheeled = vt.vtype in ("car", "truck", "armcar")
+    # armour she can't hurt that can kill her: back out of its sight, front toward it, and don't drive
+    # round the corner into it again while it's known to be there
+    if vt.vtype != "lc":
+        big = outgunned(game, v, vis)
+        og = v.ai.get("outgunned")
+        if big is not None:
+            v.ai["outgunned"] = (big.x, big.y, game.turn, big.id)
+            return vehicle_step_away(game, v, big)
+        if og is not None:
+            c = brain.contacts.get(og[3]) if len(og) > 3 else None
+            gone = c is None or c.ref is None or c.ref.dead or c.ref.abandoned
+            if gone or game.turn - og[2] > 45 or max(abs(v.x - og[0]), abs(v.y - og[1])) > 60:
+                v.ai.pop("outgunned", None)
+            else:
+                return face_the_threat(game, v) or 100
     # hold at good range if engaging
     if tgt is not None:
         d = dist(v, tgt)
@@ -3505,11 +3746,16 @@ def vehicle_move(game, v, vis, tgt) -> int:
         mp = brain.vehicle_map(dest[0], dest[1], crush, wheeled)
     if mp is None:
         return 100
-    here = int(mp[v.x, v.y]) + brain.exposure_at(v.x, v.y) * 2
     # places it recently couldn't fit into: try another line for a while
     avoid = v.ai.setdefault("avoid", {})
     for k in [k for k, t0 in avoid.items() if game.turn - t0 > 90]:
         del avoid[k]
+    if avoid:
+        # (the only way on was one of them: without this she'd sit at the corner until the war ended)
+        alt = brain.vehicle_detour(dest[0], dest[1], crush, wheeled, wide, avoid)
+        if alt is not None and int(alt[v.x, v.y]) < BIG // 2:
+            mp = alt
+    here = int(mp[v.x, v.y]) + brain.exposure_at(v.x, v.y) * 2
     steps = []
     for dx in (-1, 0, 1):
         for dy in (-1, 0, 1):
@@ -3560,6 +3806,9 @@ def waits_for_infantry(game, v, dest) -> bool:
     ck = v.ai.get("inf_wait")
     if ck is not None and ck[0] == t // 4:
         return ck[1]
+    if not J.combined_arms(game, v):
+        v.ai["inf_wait"] = (t // 4, False)        # a commander who sends the armour on alone
+        return False
     dv = max(abs(v.x - dest[0]), abs(v.y - dest[1]))
     best = None
     for q in game.squads:

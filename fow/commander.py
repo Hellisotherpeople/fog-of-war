@@ -67,7 +67,12 @@ def update_objectives(game, interval: int):
                     o.owner = s
                     o.hold_time = 0
                     o.capturing_side = None
+                    o.__dict__["changed_turn"] = game.turn      # (no longer as the start-line briefing had it)
                     game.on_objective_taken(i, s, prev)
+                    from .opponent import note
+                    note(game, s, "win")              # (it goes on each commander's account: opponent.note)
+                    if prev is not None:
+                        note(game, prev, "fail")
             else:
                 o.hold_time = 0
                 o.capturing_side = None
@@ -94,8 +99,12 @@ def commander_update(game, side: str):
     my_str = sum(sq.strength() for sq in squads)
     en_str = sum(c.threat for c in game.brains[side].live_contacts(120, False))
     init = game.initial_strength.get(side, 1)
-    # general withdrawal
-    if my_str < init * 0.25 and en_str > my_str * 2.5 and game.turn > 300:
+    from . import judgement as J
+    J.review(game, side, squads)        # the section leaders who keep failing, and the ones who keep winning
+    # general withdrawal (when he sees it is lost: a good man early enough to save something, a stubborn or
+    # a stupid one too late, a frightened one while he could still have fought - judgement.withdrawal)
+    left, odds = J.withdrawal(game, side)
+    if my_str < init * left and en_str > my_str * odds and game.turn > 300:
         if not game.withdrawing.get(side):
             game.withdrawing[side] = True
             game.on_withdrawal(side)
@@ -127,8 +136,11 @@ def commander_update(game, side: str):
             continue                # pulling out of ground that's been given up (plan.withdraw)
         if sq.rep.get("shaken", 0) > game.turn:
             continue                # a commander has just gone: the section is getting its wind back
+        if sq.order.kind == "move" and sq.rep.get("relieved", 0) > game.turn and sq.rep.get("relieved_by"):
+            continue                # relieved (rear_cycle.rotate): going back for its half hour, not on again
         # quiet moment and the pouches are empty: back to the dump
-        if game.turn - sq.last_contact > 60 and sq.members and low_on_ammo(sq):
+        if game.turn - sq.last_contact > 60 and sq.members and low_on_ammo(sq) and \
+                J.remembers(game, sq, "ammo"):      # (a poor NCO finds out in the next fight)
             q = nearest_ammo(game, sq, max_d=70)
             if q is not None:
                 sq.order = Order("resupply", target=q, radius=3, issued=game.turn)
@@ -139,6 +151,8 @@ def commander_update(game, side: str):
         if consolidate_objective(game, sq):
             continue
         o = sq.order
+        if o.obj is not None and not 0 <= o.obj < len(objs):
+            o.obj = None            # (the frame moved and took that objective's number with it)
         if (o.kind == "defend" and o.obj is not None and not objs[o.obj].contested
                 and objs[o.obj].owner == side
                 and game.turn - sq.rep.get("objective_secured_turn", -999) < 60):
@@ -224,7 +238,9 @@ def commander_update(game, side: str):
                 sq.arrived = False
                 continue
             if o.kind in ("hold", "move") and sq.kind not in ("mg", "mortar", "sniper", "hq", "atgun"):
-                best = min(range(len(objs)), key=lambda i: load[i] * 40 +
+                # (ground we hold, if we hold any: "defend" the enemy's and the section walks into it in file)
+                ours = [i for i in range(len(objs)) if local_owners[i] == side] or range(len(objs))
+                best = min(ours, key=lambda i: load[i] * 40 +
                            ((objs[i].x - anc[0]) ** 2 + (objs[i].y - anc[1]) ** 2) ** 0.5)
                 load[best] += 1
                 from .doctrine import ai_order as _ai_order
@@ -233,6 +249,35 @@ def commander_update(game, side: str):
 
     from .intent import defaults
     for sq in squads:
+        defaults(game, sq)
+
+
+def replan_opening(game):
+    """The opening orders go out as the field is filled, before the platoons and companies exist
+    (command.organise): every section had a part of its own. Make the opening plans again now that there
+    are platoons to fight together, with the same units, so the plan the player is briefed on at the
+    start is the one that's carried out. (No dice: a plan is made from the ground and the odds.)"""
+    from .plan import plans, update as plan_update
+    from .intelligence import objective_owner
+    if game.map is None or not game.map.objectives:
+        return
+    n = len(game.map.objectives)
+    for side in SIDES:
+        mine = [p for k, p in plans(game).items() if k[0] == side and p["made"] == game.turn]
+        if not mine:
+            continue
+        ids = set()
+        for p in mine:
+            ids |= set(p["roles"])
+            p["regroup"] = True
+        there = [sq for sq in game.squads if sq.side == side and sq.id in ids and (sq.members or sq.vehicles)]
+        owners = {i: objective_owner(game, side, i) for i in range(n)}
+        plan_update(game, side, [sq for sq in there if not sq.player_led],
+                    owners, [sq for sq in there if sq.player_led])
+        for p in mine:
+            p.pop("regroup", None)
+    from .intent import defaults
+    for sq in game.squads:
         defaults(game, sq)
 
 

@@ -79,6 +79,24 @@ def aim_penalty(game, a, distance):
                                 precipitation(game) * .25)
 
 
+def coming(game):
+    """What the next change of weather brings.  It is decided the first time anyone looks at the sky for it
+    (the same draw the change itself would have made, so the weather's own sequence is what it was), and that
+    is what arrives: a man warned of rain gets rain."""
+    st = state(game)
+    kind = st.get("coming")
+    if kind is None:
+        weights = dict(game.theatre.get("weather", {"clear": 1}))
+        climate = game.theatre.get("climate")
+        if climate == "winter":
+            weights["blizzard"] = max(.05, weights.get("snow", 0) * .25)
+        elif climate != "desert":
+            weights["storm"] = max(.03, weights.get("rain", 0) * .3)
+        weights[game.weather] = weights.get(game.weather, .1) + sum(weights.values()) * .8
+        kind = st["coming"] = st["rng"].choices(list(weights), list(weights.values()))[0]
+    return kind
+
+
 def tick(game):
     st = state(game)
     dt = game.turn - st["last"]
@@ -87,14 +105,8 @@ def tick(game):
     st["last"] = game.turn
     rng = st["rng"]                         # weather cannot consume combat's random sequence
     if game.turn >= st["next"]:
-        weights = dict(game.theatre.get("weather", {"clear": 1}))
-        climate = game.theatre.get("climate")
-        if climate == "winter":
-            weights["blizzard"] = max(.05, weights.get("snow", 0) * .25)
-        elif climate != "desert":
-            weights["storm"] = max(.03, weights.get("rain", 0) * .3)
-        weights[game.weather] = weights.get(game.weather, .1) + sum(weights.values()) * .8
-        game.weather = rng.choices(list(weights), list(weights.values()))[0]
+        game.weather = coming(game)
+        st.pop("coming", None)
         st["next"] = game.turn + rng.randint(1200, 3600)
         st["intensity"] = rng.uniform(.45, 1)
         game.wind = rng.choice(((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)))

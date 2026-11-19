@@ -1079,7 +1079,6 @@ def clutter(gen):
 
 def historical(gen, site):
     """A place with a history: a burnt village, a ravine, a ruin - and the marker that tells it."""
-    from .data.history import SITES
     r = gen.rng
     kind = site["kind"]
     at = spot(gen, 26, 18, dense_ok=0.7, depth=(0.3, 0.8))

@@ -176,6 +176,11 @@ class Duty:
     # ------------------------------------------------------------ the turn
     def update(self, game):
         p = game.player
+        if p is not None and p.alive and p.state != "ok" and self._tasks():
+            # A prisoner's errands lapse. (They used to sit with their clocks running, and cost him a
+            # strike the moment he was a free man again.)
+            self._tasks().clear()
+            self.__dict__.pop("focus", None)
         if p is None or not p.alive or p.state != "ok":
             return
         t = game.turn
@@ -284,7 +289,8 @@ class Duty:
         sq = p.squad
         quiet = sq is None or game.turn - sq.last_contact > 90
         # 6. straying from your leader
-        if sq is not None and sq.leader is sup and max(abs(sup.x - p.x), abs(sup.y - p.y)) > 12:
+        if sq is not None and sq.leader is sup and max(abs(sup.x - p.x), abs(sup.y - p.y)) > 12 and \
+                not self._on_the_job(game, sq, sup):
             return self.give(game, "come", sup, sup.id)
         if rng.random() > 0.35 * strict:
             self.next_task = game.turn + rng.randint(40, 120)
@@ -315,8 +321,45 @@ class Duty:
                     return self.give(game, "scout", sup, (tx, ty), leg="out")
         self.next_task = game.turn + rng.randint(60, 180)
 
+    def _on_the_job(self, game, sq, sup) -> bool:
+        """Away from the leader, but where the section's own order sends a man: on its objective, or
+        between the leader and it and no further from it than he is. (He used to be called back for
+        walking at the objective he'd just been told to take.)"""
+        from .orders import squad_words, governing
+        p = game.player
+        pt = squad_words(game, sq)["point"]
+        if pt is None or sq.order.kind in ("follow", "regroup", "retreat"):
+            return False
+        mine = math.hypot(pt[0] - p.x, pt[1] - p.y)
+        his = math.hypot(pt[0] - sup.x, pt[1] - sup.y)
+        if mine <= max(6, sq.order.radius + 2):
+            return True
+        gov = governing(game)
+        nav = gov["point"] if gov is not None else None
+        if nav is not None and max(abs(nav[0] - pt[0]), abs(nav[1] - pt[1])) > 6 and gov["key"] != "squad":
+            # a briefing or a higher order sends him somewhere else than the section: that's his duty
+            return gov["authority"] >= sup.rank
+        return mine <= his and mine <= 40
+
+    def _issuer_gone(self, game, t) -> bool:
+        """The man who gave the order is dead, down, a prisoner or run off: nobody is waiting on it."""
+        by = self._actor(game, t.get("by"))
+        if by is None:
+            return game.turn - t["issued"] > 5       # (left the field, or the window moved on from him)
+        return not by.alive or by.downed or by.state != "ok" or by.side != game.player.side
+
     def _check_task(self, game, t):
         from .orders import deferred, compliance_pause
+        if self._issuer_gone(game, t):
+            # (it used to run to its deadline and end in "You didn't do what Sgt. X told you. He'll
+            # remember" - from a dead man)
+            self._drop(t)
+            gone = self._actor(game, t.get("by")) is None
+            game.msg(f"{t['by_name']} is {'nowhere near now' if gone else 'out of the fight'}. That order lapses.",
+                     "info")
+            self.next_task = max(self.next_task, game.turn + 30)
+            game.update_orders(force=True)
+            return
         blocked = deferred(game, f"duty:{t.get('uid')}")
         was_blocked = t.get("_priority_paused", False)
         p = game.player
@@ -328,16 +371,23 @@ class Duty:
             t["dig_seen"] = progress
             if not p.has_tool("shovel"):
                 working = True            # lack of tools is a supply problem, not refusal
-        elif t["kind"] == "track":
+        elif t["kind"] in ("track", "recover"):
             v = next((v for v in game.vehicles if v.id == t.get("vid")), None)
             working = v is not None and p.ai.get("helping") == v.id and v.near(p.x, p.y) <= 1
+            if v is not None and not working and t["kind"] == "recover":
+                from .maintenance import work_left
+                left = work_left(v)
+                working = left is not None and left[2] == "parts"      # (his part is done: the parts haven't come)
         elif t["kind"] == "help":
             patient = self._actor(game, t.get("target"))
             bleeding = patient.body.bleed_rate() if patient is not None else None
             previous = t.get("bleeding_seen")
             working = bleeding is not None and previous is not None and bleeding < previous
             t["bleeding_seen"] = bleeding
-        paused = compliance_pause(game, t, blocked, working=working, point=self.task_point(game, t))
+        # (a crewman doesn't leave his seat for an errand on foot: the clock waits while he's at his post)
+        crew = p.vehicle is not None and p not in p.vehicle.passengers
+        paused = compliance_pause(game, t, blocked, working=working, point=self.task_point(game, t),
+                                  excuse="at your post in the vehicle" if crew else None)
         if (blocked or was_blocked) and t["kind"] in ("help", "ammo", "come", "runner"):
             recipient = self._actor(game, t.get("target"))
             if recipient is None or not recipient.alive:
@@ -577,6 +627,8 @@ class Duty:
 
     def good_deed(self, game, kind, who=None):
         self.good[kind] = self.good.get(kind, 0) + 1
+        from .comrades import did_for
+        did_for(game, kind, who)                   # (he owes you one, and the men who saw it remember)
         gain = {"patched": 3, "rescue": 6, "ammo": 2, "prisoner": 2, "delivered": 3}.get(kind, 1)
         self.rep = min(100.0, self.rep + gain)
         under_fire = game.player.suppression > 15 or game.turn - game.player.hit_turn < 30 or \

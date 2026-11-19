@@ -7,7 +7,6 @@ battle outright: an overrun strip, a flooded crossing, a rail junction.
 """
 from __future__ import annotations
 
-import numpy as np
 
 from . import tiles as T
 

@@ -2393,3 +2393,42 @@ for _lg, _tbl in EN.items():
         _en = _P.get(_key, {}).get("en") or ["!"]
         for _i, _line in enumerate(_P.get(_key, {}).get(_lg) or []):
             _tbl.setdefault(_line, _en[_i % len(_en)])
+
+# The second set of lines (data/lines.py) carries its English beside each line; it lands here, where
+# everything that translates looks.  A first-table line keeps the rendering it already had.
+from .lines import TR as _TR  # noqa: E402
+
+for _lg, _more in _TR.items():
+    _tbl = EN.setdefault(_lg, {})
+    for _line, _en in _more.items():
+        _tbl.setdefault(_line, _en)
+
+
+# a tank crew getting out (phrases "tank_bail", "tank_fire")
+_TANK = {
+    "de": {"Ausbooten! Raus hier!": "Bail out! Out of here!", "Panzer ist hin - raus!": "The tank's done for - out!",
+           "Wir brennen! Raus!": "We're burning! Out!", "Feuer im Panzer - raus, raus!": "Fire in the tank - out, out!"},
+    "ru": {"Pokinut' mashinu!": "Abandon the vehicle!", "Tank podbit - naruzhu!": "The tank's knocked out - get out!",
+           "Gorim! Naruzhu!": "We're burning! Out!", "Tank gorit - vse naruzhu!": "The tank's burning - everybody out!"},
+    "ja": {"Dasshutsu! Soto e!": "Bail out! Outside!", "Sensha wa dame da - dero!": "The tank's finished - get out!",
+           "Moeteru zo! Dero!": "We're burning! Get out!", "Kasai da - soto e!": "Fire - outside!"},
+    "it": {"Fuori! Fuori tutti!": "Out! Everybody out!", "Il carro è andato - fuori!": "The tank's gone - out!",
+           "Bruciamo! Fuori!": "We're burning! Out!", "Il carro brucia - fuori!": "The tank's burning - out!"},
+    "fr": {"Évacuez le char!": "Abandon the tank!", "Le char est foutu - dehors!": "The tank's had it - out!",
+           "On brûle! Dehors!": "We're burning! Out!", "Le char brûle - sortez!": "The tank's burning - get out!"},
+    "pl": {"Opuścić wóz!": "Abandon the vehicle!", "Czołg trafiony - wyłazić!": "The tank's hit - climb out!",
+           "Palimy się! Wyłazić!": "We're burning! Climb out!", "Czołg się pali - uciekać!": "The tank's burning - run!"},
+    "fi": {"Ulos vaunusta!": "Out of the tank!", "Vaunu on mennyttä - ulos!": "The tank's done for - out!",
+           "Me palamme! Ulos!": "We're burning! Out!", "Vaunu palaa - ulos!": "The tank's burning - out!"},
+    "hu": {"Kifelé a kocsiból!": "Out of the vehicle!", "A harckocsinak vége - kifelé!": "The tank's finished - out!",
+           "Égünk! Kifelé!": "We're burning! Out!", "Ég a kocsi - kifelé!": "The vehicle's burning - out!"},
+    "ro": {"Afară din tanc!": "Out of the tank!", "Tancul e pierdut - afară!": "The tank's lost - out!",
+           "Ardem! Afară!": "We're burning! Out!", "Tancul arde - afară!": "The tank's burning - out!"},
+    "zh": {"Qì chē! Kuài chūlái!": "Abandon the tank! Get out quick!", "Tǎnkè wán le - chūlái!": "The tank's finished - get out!",
+           "Zháohuǒ le! Kuài chūlái!": "We're on fire! Get out quick!",
+           "Tǎnkè zháohuǒ le - chūlái!": "The tank's on fire - get out!"},
+}
+for _lg, _more in _TANK.items():
+    _tbl = EN.setdefault(_lg, {})
+    for _line, _en in _more.items():
+        _tbl.setdefault(_line, _en)

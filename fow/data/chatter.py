@@ -456,3 +456,7 @@ NOUN = {
            "lighter": "un briquet", "pistol": "le pistolet", "knife": "un couteau", "money": "du fric",
            "medal": "la médaille", "flag": "le drapeau", "binoculars": "les jumelles", "water": "de l'eau", "thing": "ça"},
 }
+
+
+# the second, larger set (data/lines.py): entered here under "x:<key>", chosen only by the speech director
+from . import lines as _more  # noqa: E402,F401

@@ -35,7 +35,7 @@ def prepare(game, ms):
     if ms["kind"] == "take":
         from .scenarios import mission_objectives
         ms.setdefault("capture_required", any(o.owner != p.side for o in mission_objectives(game)))
-        if ms.get("sid") == "armour":
+        if ms.get("sid") in ("armour", "tank_hunt"):       # (a tank hunt is for the tanks, not the ground under them)
             ms.setdefault("armour_targets", [v.id for v in game.vehicles if v.side != p.side and not v.dead
                                              and v.vt.vtype in ("tank", "td", "armcar")])
     if ms["kind"] == "raid":

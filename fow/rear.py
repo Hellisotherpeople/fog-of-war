@@ -46,9 +46,32 @@ CUT = {"ammunition": 0.12, "fuel": 0.14, "rations": 0.07, "troops": 0.08, "armou
 def _state(game) -> dict:
     s = game.__dict__.get("rear")
     here = (game.sector.x, game.sector.y) if game.sector is not None else None
-    if s is None or s.get("sector") != here:
+    if s is not None and s.get("sector") != here and _moving(game) is not None:
+        # walked over a boundary: other roads, the same world.  The lorries already out stay counted, a blown
+        # depot stays blown, and a sector that has its posts doesn't get a second set on the way back.
+        posted = s.setdefault("posted", set())
+        if s["posts"]:
+            posted.add(s["sector"])
+        s.update(sector=here, next={}, posts=here in posted)
+    elif s is None or s.get("sector") != here:
         s = game.rear = dict(sector=here, next={}, posts=False, convoys={}, depots={})
     return s
+
+
+def _moving(game):
+    """The moving world, when this map is its window."""
+    landscape = game.__dict__.get("landscape")
+    return landscape if landscape is not None and landscape.frame is game.map else None
+
+
+def _gap(game, info, x, y) -> int:
+    """How far short of the end of its road: the map's edge, or in the moving world the place it was sent to."""
+    land = _moving(game)
+    out = info.get("out")
+    if land is None or out is None:
+        return game._edge_gap(info["to"], x, y)
+    ex, ey = out[0] - land.origin[0], out[1] - land.origin[1]
+    return {"N": y - ey, "S": ey - y, "W": x - ex, "E": ex - x}.get(info["to"], 99)
 
 
 def lanes(game, side):
@@ -72,20 +95,24 @@ def lanes(game, side):
 def _road_point(game, edge):
     """Where a road crosses this edge of the map (else somewhere along it)."""
     from . import tiles as T
-    from .spawn import edge_band_point
+    from .spawn import arrival_box, arrival_point
     m = game.map
     roads = {T.ID[k] for k in ("road", "paved", "cobble") if k in T.ID}
+    # (the moving world's buffer runs on past the simulated circle: a convoy starts and ends inside it)
+    box = arrival_box(game)
+    x0, y0, x1, y1 = box or (0, 0, m.w - 1, m.h - 1)
+    cx, cy = (game.player.x, game.player.y) if box else (m.w // 2, m.h // 2)
     if edge in ("N", "S"):
-        y = 1 if edge == "N" else m.h - 2
-        xs = [x for x in range(2, m.w - 2) if int(m.t[x, y]) in roads]
+        y = y0 + 1 if edge == "N" else y1 - 1
+        xs = [x for x in range(x0 + 2, x1 - 1) if int(m.t[x, y]) in roads]
         if xs:
-            return min(xs, key=lambda x: abs(x - m.w // 2)), y
+            return min(xs, key=lambda x: abs(x - cx)), y
     else:
-        x = 1 if edge == "W" else m.w - 2
-        ys = [y for y in range(2, m.h - 2) if int(m.t[x, y]) in roads]
+        x = x0 + 1 if edge == "W" else x1 - 1
+        ys = [y for y in range(y0 + 2, y1 - 1) if int(m.t[x, y]) in roads]
         if ys:
-            return x, min(ys, key=lambda y: abs(y - m.h // 2))
-    return edge_band_point(game, edge, game.rng, depth=(1, 2))
+            return x, min(ys, key=lambda y: abs(y - cy))
+    return arrival_point(game, edge, game.rng, depth=(1, 2))
 
 
 # ============================================================================ each few seconds
@@ -101,6 +128,10 @@ def tick(game):
         ln = lanes(game, side)
         if ln is None:
             continue
+        if game.__dict__.get("landing") is not None:
+            from .landing import from_the_sea
+            if from_the_sea(game, side):
+                continue                      # (no lorries drive in off the sea: the lighters bring it)
         e_in, outs, traffic = ln
         nxt = st["next"].get(side)
         cut = game.strategic.cut_of(side, game.sector)
@@ -135,6 +166,10 @@ def _launch(game, side, e_in, e_out):
     dest = dest_s.name if dest_s is not None else "the front"
     info = dict(kind=kind, side=side, cargo=cargo, dest=dest, to=to, sq=None, start=game.turn,
                 n=0, lost=0)
+    info["from"] = (game.sector.x, game.sector.y)
+    land = _moving(game)
+    if land is not None:
+        info["out"] = land.world_pos(tx, ty)             # (world coordinates: the window moves under it)
     if kind in ("march", "prisoners"):
         sq = _column(game, side, nat, kind, x, y, tx, ty, info)
     else:
@@ -238,6 +273,7 @@ def _column(game, side, nat, kind, x, y, tx, ty, info):
         a.ai["searched"] = True
     info["n"] = len(guards.members)
     info["pws"] = pws.id
+    info["pw_ids"] = [a.id for a in pws.members]     # (by name: men with their hands up are in nobody's squad for long)
     return guards
 
 
@@ -252,12 +288,13 @@ def _arrivals(game):
             del st["convoys"][sid]
             continue
         e = info["to"]
+        sx, sy = info.get("from") or (game.sector.x, game.sector.y)    # (the sector whose road it set out on)
         left = [v for v in sq.vehicles if not v.dead]
         men = [a for a in sq.members if a.active and a.vehicle is None]
         gone_any = False
         for v in left:
-            if game._edge_gap(e, v.x, v.y) <= 6:       # (the lead lorry turning onto the road out: the next moves up)
-                dest = strat.at(game.sector.x + EDGE_VEC[e][0], game.sector.y + EDGE_VEC[e][1])
+            if _gap(game, info, v.x, v.y) <= 6:        # (the lead lorry turning onto the road out: the next moves up)
+                dest = strat.at(sx + EDGE_VEC[e][0], sy + EDGE_VEC[e][1])
                 if dest is not None and dest.control == info["side"] and info["kind"] in RESOURCE:
                     from .sustain import deliver
                     deliver(dest, info["side"], RESOURCE[info["kind"]], info.get("payload", 0) / max(1, info["n"]))
@@ -273,28 +310,41 @@ def _arrivals(game):
                 sq.vehicles.remove(v)
                 gone_any = True
         for a in men:
-            if game._edge_gap(e, a.x, a.y) <= 4:
+            if _gap(game, info, a.x, a.y) <= 4:
                 game.remove_actor(a)
                 a.state = "departed"
                 sq.members.remove(a)
                 gone_any = True
-        if info["kind"] == "prisoners" and info.get("pws"):
-            pw = next((q for q in game.squads if q.id == info["pws"]), None)
-            for a in list(pw.members if pw else ()):
-                if a.alive and game._edge_gap(e, a.x, a.y) <= 4:
-                    game.remove_actor(a)
+        if info["kind"] == "prisoners":
+            ids = set(info.get("pw_ids") or ())
+            guards = {m.id for m in sq.members}
+            held = [a for a in game.actors if a.state == "surrendered" and a.alive and
+                    (a.id in ids if ids else a.ai.get("captor") in guards)]
+            escort = next((m for m in men if m in sq.members), None)
+            through = gone_any and escort is None      # (the last rifle has gone off the end of the road)
+            for a in held:
+                if through or _gap(game, info, a.x, a.y) <= 4:
+                    game.remove_actor(a)               # the column goes off the road with its guards
                     a.state = "departed"
-                    pw.members.remove(a)
+                elif escort is not None and a.ai.get("captor") not in guards:
+                    a.ai["captor"] = escort.id         # the man who had them is down: the next guard takes them on
+            # (guards killed or run off leave their prisoners standing in the road, for whoever finds them)
         if gone_any and sq.state == "hold":
             sq.arrived = False                         # (the rest follow on)
             sq.state = "advance"
         if gone_any and not sq.vehicles and not [a for a in sq.members if a.active]:
-            dest = strat.at(game.sector.x + EDGE_VEC[e][0], game.sector.y + EDGE_VEC[e][1])
-            if dest is not None and dest.control == info["side"] and dest is not game.sector:
+            dest = strat.at(sx + EDGE_VEC[e][0], sy + EDGE_VEC[e][1])
+            land = _moving(game)
+            if dest is not None and dest.control == info["side"] and (land is not None or dest is not game.sector):
                 add = {"troops": {"inf": 1}, "armour": {"tank": 1}, "march": {"inf": 1}}.get(info["kind"])
                 if add:
                     from collections import Counter
-                    dest.units[info["side"]].update(Counter(add))
+                    if land is not None and strat.tactical(dest):
+                        # loaded ground is counted from its men: they come on down the road they left by
+                        land.reserves.setdefault((dest.x, dest.y), []).append(dict(
+                            side=info["side"], units=Counter(add), edge=OPP[e], turn=game.turn + 60, landing=False))
+                    else:
+                        dest.units[info["side"]].update(Counter(add))
             sq.gone = True
             del st["convoys"][sid]
         elif game.turn - info["start"] > 4000:
@@ -393,12 +443,19 @@ def _depots(game):
     if game.turn % 30:
         return
     ammo = T.ID.get("ammo_stack")
+    land = _moving(game)
     for r in getattr(game.map, "gen_positions", None) or []:
         if r.get("kind") != "depot" or not r.get("rect"):
             continue
         x0, y0, bw, bh = r["rect"]
-        n = int((game.map.t[x0:x0 + bw, y0:y0 + bh] == ammo).sum())
         key = (x0, y0, r.get("side"))
+        if land is not None:
+            # the window moves: remember the depot by where it is in the world, and count only a whole one
+            if x0 < 0 or y0 < 0 or x0 + bw > game.map.w or y0 + bh > game.map.h:
+                continue
+            key = (*land.world_pos(x0, y0), r.get("side"))
+            s = game.strategic.at(*r["_world_sector"]) if r.get("_world_sector") else game.sector
+        n = int((game.map.t[x0:x0 + bw, y0:y0 + bh] == ammo).sum())
         base = st["depots"].setdefault(key, n)
         if base and n <= base * 0.35 and not r.get("destroyed"):
             r["destroyed"] = True

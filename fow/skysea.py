@@ -53,6 +53,15 @@ def _latest(nation, year, ids):
     return ok[-1] if ok else (ids[0] if ids else None)
 
 
+def _land_is_counters(g):
+    """From a ship or a cockpit the land war is counters again.  The ground the player left is still counted
+    from its men until the window is put away (the next strategic tick does it), and a loss taken off a counter
+    before then is forgotten: so put it away now, and the dormant sections take the loss."""
+    land = g.__dict__.get("landscape")
+    if land is not None and land.frame is not None and g.__dict__.get("domain") == "aboard":
+        land.suspend(g)
+
+
 def flight(at):
     from .parked import DIMS
     role = at.role
@@ -876,6 +885,9 @@ class SkySea:
     def _ground_dead(self, g2, src):
         g2["dead"] = True
         g = self.game
+        if g2.get("vehicle") is not None or g2.get("landing"):
+            from .landing import ground_killed
+            ground_killed(g, g2, src)             # one of the landing beach's own guns: it is gone from there
         st = g.strategic
         c = st.at(*g2["sector"]) if g2.get("sector") else None
         if c is not None:
@@ -896,6 +908,7 @@ class SkySea:
                 if g2["kind"] in ("factory", "railyard", "city"):
                     g.__dict__.setdefault("bombed", {})[g2["side"]] = g.__dict__.get("bombed", {}).get(g2["side"], 0) + 1
             elif g2["kind"] in ("column", "tanks", "train"):
+                _land_is_counters(g)
                 st._attrit(c.units[g2["side"]], 2.0, g2["side"])
         if src is not None and getattr(src, "player", False):
             g.msg(f"The {g2['name']} is destroyed!", "good")
@@ -992,7 +1005,13 @@ class SkySea:
         m["shots"] = m.get("shots", 0) + 1
         st = self.game.strategic
         c = st.at(*sec)
+        from .landing import salvo_ashore
+        if salvo_ashore(self.game, ship, sec, gun):
+            # the landing beach: the salvo falls on that beach (landing.py), and is seen there
+            self.add_effect("blast", sx, sy, 2)
+            return True, f"A salvo roars off toward {name}. The shells go in over the boats."
         if c is not None and c.control in c.units:
+            _land_is_counters(self.game)
             st._attrit(c.units[c.control], gun[1] * gun[0] / 600.0, c.control)
             c.fort = max(0, c.fort - (1 if self.rng().random() < 0.1 else 0))
         self.add_effect("blast", sx, sy, 2)

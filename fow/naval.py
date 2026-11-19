@@ -160,6 +160,8 @@ def after_action(game, ss, ship, _again=False):
             return
     cls = ship.cls
     kinds = FOLLOW_UP.get(cls, ["surface"])
+    from .landing import follow_up as _landing_orders
+    kinds = _landing_orders(game, ship, kinds)        # (a ship of a landing's force stays with the landing)
     kind = game.rng.choice(kinds)
     from .skysea_missions import new_orders
     if new_orders(ss, game, kind, sorties=m.get("sorties", 0) + 1, home=m.get("home")):

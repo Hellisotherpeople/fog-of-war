@@ -44,8 +44,8 @@ def tick(game) -> None:
         pass
     elif st["front"] is None and game.turn >= w["next"] - 600:
         st["front"] = w["next"]
-        kind = game.weather
-        if kind in DANGER:
+        kind = weather.coming(game)               # (the weather on its way, not the weather he is standing in)
+        if kind in DANGER and kind != game.weather:
             game.msg(game.rng.choice(WARN.get(kind, ["Weather coming."])), "info")
             from . import diary
             diary.entry(game, "weather", "The weather is turning.")

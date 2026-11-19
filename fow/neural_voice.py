@@ -152,6 +152,14 @@ class Piper:
         self.lock = threading.Lock()
         self.dl = Downloader()
         self.genders = self._load_genders()
+        self._sorting = set()
+        self._sort_lock = threading.Lock()
+
+    def _sort_quietly(self, key, n):
+        try:
+            self._sort_speakers(key, n)
+        except Exception:
+            self.genders.setdefault(key, {"m": [0], "f": []})     # (a model that won't sort still speaks)
 
     # ---------------------------------------------------------------- which voices
     def _load_genders(self):
@@ -195,7 +203,13 @@ class Piper:
                 continue
             picks = self.genders.get(key)
             if picks is None:
-                picks = self._sort_speakers(key, n)
+                # (sorting a many-speaker model takes seconds of synthesis the first time: not on the game's
+                # thread.  Until it is done this model has no voices, and the system voice speaks.)
+                with self._sort_lock:
+                    if key not in self._sorting:
+                        self._sorting.add(key)
+                        threading.Thread(target=self._sort_quietly, args=(key, n), daemon=True).start()
+                continue
             chosen = picks.get("f" if female else "m") or picks.get("m") or [0]
             out += [f"piper:{key}:{s}" for s in chosen[:MAX_VARIANTS]]
         return out

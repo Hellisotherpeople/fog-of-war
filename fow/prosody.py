@@ -29,6 +29,10 @@ STYLES = {
     'urgent': Delivery(221, 1.025, emphasis=.13),
     'weary': Delivery(153, .98, .003, .018, .045, .8),
     'radio': Delivery(198, emphasis=.07),
+    # (the speech director's: a yell across a field is slower and higher than a shout, and held; a voice
+    # that has shouted for hours is lower, breathy and cracked)
+    'yell': Delivery(196, 1.06, .006, .01, .2),
+    'hoarse': Delivery(200, .97, .01, .06, .1, .85),
 }
 
 

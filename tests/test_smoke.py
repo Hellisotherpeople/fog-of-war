@@ -1077,9 +1077,18 @@ def test_walk_through_unseen_ground():
         cand = np.argwhere(~m.explored & m.walk)
         tx, ty = (int(v) for v in max(cand[::97], key=lambda q: abs(q[0] - p.x) + abs(q[1] - p.y)))
         assert not m.explored[tx, ty] and ps.start_travel(tx, ty)
+        again = 4
         for _ in range(3000):
-            if not ps.travel_path or not p.alive:
+            if not p.alive:
                 break
+            if not ps.travel_path:
+                # (personnel orders arriving stop the walk, as they should: put the paper away and go on)
+                if again <= 0 or max(abs(p.x - tx), abs(p.y - ty)) <= 1:
+                    break
+                again -= 1
+                ps.popups = []
+                if not ps.start_travel(tx, ty):
+                    break
             ps.anim = ps.anim_next = ps.auto_wait = 0
             ps.mark_interrupt()
             ps.tick()
@@ -1282,6 +1291,10 @@ def test_squad_tactics():
     for mm in sq.members:
         mm.visible = [mg]
         mm.vis_turn = g.turn
+    sq.leader.skills["leadership"] = 9.0        # (a leader who knows his trade: a poor one names no target)
+    from fow.skills import refresh
+    refresh(sq.leader)
+    sq.rep.pop("mind", None)
     AI.designate(g, sq)
     assert sq.focus[0] == mg.id
     assert AI.choose_target(g, man, [mg] + [e for e in g.actors if e.side == mg.side][:3]) is not None
@@ -1300,6 +1313,8 @@ def test_squad_tactics():
     ahead = (tank.x, tank.y + (tank.y - anc[1]) * 2)
     tank.ai.pop("inf_wait", None)
     tank.ai.pop("hit_turn", None)
+    from fow import judgement
+    judgement.side_mind(g, tank.side)["q"] = 8.0      # (a commander who knows it: a poor one sends them on alone)
     assert AI.waits_for_infantry(g, tank, ahead)
     tank.ai.pop("inf_wait", None)
     assert not AI.waits_for_infantry(g, tank, anc)                # (going back toward them: no waiting)
@@ -1427,7 +1442,9 @@ def test_talk_trade_and_the_noise_of_war():
     from fow.data.chatter import C, UNIVERSAL
     from fow.data.phrases import lang
     assert SO.say(g, e, "hit_bad", "scream", gap=0)
-    assert e.shout[0] in (C["hit_bad"].get(lang(e.nation)) or UNIVERSAL["hit_bad"])    # (in his own language)
+    from fow import speechdir                # (the speech director draws from the larger set of the same key)
+    assert e.shout[0] in (C["hit_bad"].get(lang(e.nation)) or UNIVERSAL["hit_bad"]) or \
+        e.shout[0] in speechdir.pool(e.nation, "hit_bad")[0]                           # (in his own language)
     # a failed order, then the objective taken: the slate is wiped
     if p.find(lambda i: i.t.tool == "shovel") is None:
         shovel = Item("shovel")

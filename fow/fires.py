@@ -40,20 +40,6 @@ PIECE = {"us_105": "m2a1_how", "us_155": "m1_155", "uk_25pdr": "25pdr_gun", "uk_
          "jp_75": "type38_gun", "jp_105": "type91_gun", "fr_75": "75mm_gun", "fr_155": "gpf155_gun",
          "pl_100": "wz14_gun", "cn_75": "type38_gun", "fi_122": "m30_gun", "hu_105": "lefh18_gun"}
 
-SHIPS = {
-    "omaha44": [("USS Texas (BB-35)", "us_bb"), ("USS Arkansas (BB-33)", "us_bb"), ("USS Carmick (DD-493)", "us_naval"),
-                ("USS McCook (DD-496)", "us_naval"), ("USS Doyle (DD-494)", "us_naval"),
-                ("USS Emmons (DD-457)", "us_naval"), ("USS Frankford (DD-497)", "us_naval")],
-    "sicily43": [("USS Boise (CL-47)", "us_naval"), ("USS Shubrick (DD-639)", "us_naval"),
-                 ("USS Jeffers (DD-621)", "us_naval")],
-    "iwojima45": [("USS Tennessee (BB-43)", "us_bb"), ("USS Nevada (BB-36)", "us_bb"), ("USS Idaho (BB-42)", "us_bb"),
-                  ("USS Henry A. Wiley (DM-29)", "us_naval"), ("USS Bryant (DD-665)", "us_naval")],
-    "okinawa45": [("USS Colorado (BB-45)", "us_bb"), ("USS Maryland (BB-46)", "us_bb"),
-                  ("USS Longshaw (DD-559)", "us_naval"), ("USS Callaghan (DD-792)", "us_naval")],
-    "guadalcanal42": [("USS Monssen (DD-436)", "us_naval"), ("USS Aaron Ward (DD-483)", "us_naval")],
-}
-
-
 def _lookup(table, cal, default):
     for key, v in table:
         if key in cal:
@@ -109,6 +95,110 @@ class Battery:
         return f"{self.name} ({what})"
 
 
+class NavalGun:
+    """A ship's main battery as the fire plan sees it: the gun she really mounts (data/ships.py), not a type of
+    battery from the artillery tables."""
+    naval = True
+    rocket = False
+
+    def __init__(self, st):
+        gun = st["main"] or st["sec"] or (127, 1, 100, 6, 50, 60)
+        mm = gun[0]
+        self.id = st["id"]
+        self.mm = mm
+        self.cal = f"{round(mm / 25.4)}-inch"
+        self.name = f"naval gunfire ({st['name']}, {self.cal})"
+        self.power = int(280 * (mm / 127.0) ** 1.33)
+        self.radius = int(round(5 + (mm - 127) / 57.0))
+        self.frags = int(60 + (mm - 127) * 0.175)
+        self.spread = 8 + (2 if mm >= 280 else 0)
+        self.delay = 50 + (20 if mm >= 280 else 0)
+        self.salvo = gun[1]
+        self.range_km = gun[2] * 0.1
+        self.reload = gun[3]
+        self.sound = "a freight train tearing through the sky" if mm >= 280 else "the shriek of incoming shells"
+
+
+class ShipBattery(Battery):
+    """Naval gunfire: a ship of the landing's force (landing.py; a `skysea.Ship`, the one the war at sea sails).
+    Her guns are the guns she mounts, her rounds her bombardment allowance, her place her station offshore -
+    and when she is sunk or driven off the gun line, this is gone with her."""
+
+    def __init__(self, bid, ship, sec):
+        self.ship = ship
+        self.id = bid
+        self.side = ship.side
+        self.nation = ship.nation
+        self.btype = None
+        self.kind = "naval"
+        self.sec = tuple(sec)
+        self.pos = None
+        self.busy_until = 0
+        self.mission = None
+        self.fired = 0
+        self.vids = []
+        self.squad_id = None
+        self.next_shot = {}
+
+    @property
+    def name(self):
+        return self.ship.name
+
+    @property
+    def bt(self):
+        g = self.__dict__.get("_gun")
+        if g is None:
+            g = self._gun = NavalGun(self.ship.st)
+        return g
+
+    @property
+    def guns_max(self):
+        gun = self.ship.st["main"] or self.ship.st["sec"]
+        return gun[1] if gun else 0
+
+    @property
+    def guns(self):
+        if not self.ship.alive or self.ship.ai.get("withdrawn"):
+            return 0
+        return max(0, self.guns_max - (self.ship.turret_out if self.ship.st["main"] else 0))
+
+    @guns.setter
+    def guns(self, n):
+        self.ship.turret_out = max(0, self.guns_max - n)          # (counter-battery on a ship: a turret out)
+
+    @property
+    def ammo(self):
+        return int(self.ship.ai.get("shells", 0))
+
+    @ammo.setter
+    def ammo(self, n):
+        self.ship.ai["shells"] = max(0, int(n))
+
+    @property
+    def ammo_max(self):
+        return int(self.ship.ai.get("shells_max", 0))
+
+    @property
+    def lost(self):
+        return not self.ship.alive or bool(self.ship.ai.get("withdrawn"))
+
+    @lost.setter
+    def lost(self, v):
+        if v:
+            self.ship.ai["withdrawn"] = True
+
+    @property
+    def range_km(self) -> float:
+        return self.bt.range_km
+
+    @property
+    def interval(self) -> int:
+        return max(2, int(self.bt.reload))
+
+    def describe(self) -> str:
+        return f"{self.name} ({self.guns} x {self.bt.cal})"
+
+
 class Squadron:
     def __init__(self, sid, side, nation, atype, sec, planes, name):
         self.id = sid
@@ -131,6 +221,29 @@ class Squadron:
 
     def ready(self, turn) -> int:
         return 0 if turn < self.ready_at else max(0, self.planes - self.out)
+
+
+class CarrierSquadron(Squadron):
+    """One of a carrier's air groups (fighters, dive bombers or torpedo planes): its aircraft are the ones on
+    her deck - the same count the war at sea flies and loses - and it has none when she is gone."""
+    replaces = False                  # (no replacement aircraft on station)
+
+    def __init__(self, sid, side, nation, atype, sec, ship, idx, name):
+        self.ship = ship
+        self.idx = idx
+        Squadron.__init__(self, sid, side, nation, atype, sec, ship.air[idx], name)
+
+    @property
+    def planes(self):
+        s = self.ship
+        if not s.alive or s.ai.get("withdrawn") or s.air is None:
+            return 0
+        return int(s.air[self.idx])
+
+    @planes.setter
+    def planes(self, n):
+        if self.ship.air is not None:
+            self.ship.air[self.idx] = max(0, int(n))
 
 
 class Fires:
@@ -190,19 +303,9 @@ class Fires:
                          and not any(h in b.cal for h in ("120", "320")) and b.freq > 0]
                 if types:
                     self._add_battery(game, side, nat, rng.choice(types), (s.x, s.y))
-        # ships off a landing beach (the attacker's), and air from the rear when there's no airfield near
+        # ships off a landing beach, and air from the rear when there's no airfield near
+        self.populate_fleet(game)
         for side in SIDES:
-            key = ("navy", side)
-            if key not in self._seen and "landing" in game.theatre.get("special", ()) and side == game.attacker:
-                self._seen.add(key)
-                sea = [c for c in st.sectors() if c.biome == "sea"]
-                spot = min(sea, key=lambda c: abs(c.x - game.sector.x) + abs(c.y - game.sector.y)) if sea else game.sector
-                ships = SHIPS.get(game.theatre_id) or [("a destroyer offshore", "us_naval")]
-                for nm, bid in ships:
-                    if bid in BATTERIES:
-                        b = Battery(self._id(), side, game.side_nation(side), bid, "naval", (spot.x, spot.y),
-                                    10 if bid == "us_bb" else 5, nm)
-                        self.batteries.append(b)
             key = ("rear_air", side)
             if key not in self._seen:
                 self._seen.add(key)
@@ -213,6 +316,17 @@ class Fires:
                     back = self._rear_point(game, side)
                     for _ in range(want - have):
                         self._add_squadrons(game, side, game.side_nation(side), back, AIRCRAFT, n=1)
+
+    def populate_fleet(self, game):
+        """The landing's ships (landing.py), each as a battery: once each, as they join."""
+        L = game.__dict__.get("landing")
+        if L is None:
+            return
+        have = {id(b.ship) for b in self.batteries if getattr(b, "ship", None) is not None}
+        for ship in L.ships:
+            if id(ship) in have or not (ship.st["main"] or ship.st["sec"]) or ship.cls in ("ap", "lst", "cv", "cve"):
+                continue
+            self.batteries.append(ShipBattery(self._id(), ship, L.sea or L.sec))
 
     def _rear_point(self, game, side):
         """A sector well behind a side's lines (where its airfields are, off the edge of what's mapped)."""
@@ -311,6 +425,13 @@ class Fires:
         return sec[0] * mw + x, sec[1] * mh + y
 
     def km(self, game, b, sec, pos) -> float:
+        if getattr(b, "ship", None) is not None and game.__dict__.get("landing") is not None:
+            # a ship: as far off the beach as she lies, and then as far inland as the target is
+            from .landing import ship_km
+            L = game.landing
+            bx, by = self._global(game, L.sec, None)
+            tx, ty = self._global(game, sec, pos)
+            return ship_km(game, L, b.ship) + math.hypot(bx - tx, by - ty) * 0.002
         bx, by = self._global(game, b.sec, b.pos)
         tx, ty = self._global(game, sec, pos)
         return math.hypot(bx - tx, by - ty) * 0.002
@@ -380,6 +501,9 @@ class Fires:
             return None
         here, canonical = self.map_address(game, (x, y))
         cands = self.ready(game, side, here, canonical, kinds)
+        if cands and game.__dict__.get("landing") is not None:
+            from .landing import screen_call
+            cands = screen_call(game, side, x, y, caller, cands)      # (the ships answer only their own liaison)
         if not cands:
             if caller is not None and getattr(caller, "is_player", False) and not silent:
                 allb = self.in_range(game, side, here, canonical)
@@ -400,6 +524,9 @@ class Fires:
             cands = [b for b in cands if b.kind in ("gun", "mortar")] or cands     # (rockets and ships fire HE)
         b = min(cands, key=score)
         self.start(game, b, ("map", here, (x, y)), caller, rounds, delay, silent, smoke=smoke)
+        if b.kind == "naval" and game.__dict__.get("landing") is not None:
+            from .landing import after_call
+            after_call(game, b, caller)
         return b
 
     def start(self, game, b, target, caller=None, rounds=None, delay=None, silent=False, smoke=False):
@@ -467,6 +594,9 @@ class Fires:
         batteries that took part (none: nobody could)."""
         here, canonical = self.map_address(game, (x, y))
         kinds = kinds or (("naval",) if naval else ("gun", "rocket", "naval", "mortar"))
+        if game.__dict__.get("landing") is not None:
+            from .landing import barrage_kinds
+            kinds = barrage_kinds(game, side, kinds, x, y)        # (no liaison ashore, no ships)
         cands = self.ready(game, side, here, canonical, kinds)
         if not cands:
             return []
@@ -724,8 +854,28 @@ class Fires:
         before = dict(s.units[enemy])
         if not before:
             return "nothing there"
-        st._attrit(s.units[enemy], min(4.0, w * 0.035 * game.rng.uniform(0.4, 1.4)), enemy)
-        lost = {k: before[k] - s.units[enemy].get(k, 0) for k in before if before[k] > s.units[enemy].get(k, 0)}
+        land = game.__dict__.get("landscape")
+        from collections import Counter
+        from .strategic import UNIT_POWER
+        if land is not None and land.frame is game.map and st.tactical(s):
+            # This ground is its men, counted afresh every tick: a counter taken off it is back in an hour and
+            # the observer has reported a section that is still standing there.  So the rounds are charged to
+            # the sections that stand under them, outside the fight round you (inside it the shells fell for
+            # real), and he reports what was hit.
+            would = Counter(before)
+            lose = st.losses[enemy]
+            st._attrit(would, min(4.0, w * 0.035 * game.rng.uniform(0.4, 1.4)), enemy)
+            st.losses[enemy] = lose
+            hit = land.strike_dormant(game, (s.x, s.y), enemy, Counter(before) - would)
+            lost = dict(hit)
+            for k, n in hit.items():
+                s.units[enemy][k] -= n
+                if s.units[enemy][k] <= 0:
+                    del s.units[enemy][k]
+                st.losses[enemy] += n * UNIT_POWER.get(k, 1.0)
+        else:
+            st._attrit(s.units[enemy], min(4.0, w * 0.035 * game.rng.uniform(0.4, 1.4)), enemy)
+            lost = {k: before[k] - s.units[enemy].get(k, 0) for k in before if before[k] > s.units[enemy].get(k, 0)}
         s.__dict__.setdefault("shelled_last", {})[b.side] = st.ticks
         if not lost:
             return "no observed effect"
@@ -858,7 +1008,11 @@ class Fires:
                 # battalion, or (here) when its tubes are
                 if s is game.sector and b.squad_id is not None:
                     sq = next((q for q in game.squads if q.id == b.squad_id), None)
-                    gone = sq is None or not any(a.active and not a.downed for a in sq.members)
+                    landscape = game.__dict__.get("landscape")
+                    if sq is None and landscape is not None:
+                        sq = landscape.squads.get(b.squad_id)
+                    # (a platoon outside the simulated circle is waiting there, not overrun)
+                    gone = sq is None or not any(a.state == "ok" and not a.downed for a in sq.members)
                 else:
                     gone = s is None or (not s.units[b.side].get("inf") and s.control != b.side)
             else:
@@ -881,7 +1035,7 @@ class Fires:
                 if take(s, b.side, "parts", 15):
                     b.guns += 1
         for q in self.squadrons:
-            if q.planes < q.planes_max and rng.random() < 0.15:
+            if q.planes < q.planes_max and getattr(q, "replaces", True) and rng.random() < 0.15:
                 q.planes += 1                             # a replacement aircraft and pilot
             a = st.at(*q.sec) if st else None
             if a is not None and a.playable and a.control not in (None, q.side):
@@ -890,6 +1044,9 @@ class Fires:
         self.link_mortars(game, spawn=False)            # a battalion come into your sector brings its tubes
         self._counter_battery_elsewhere(game)
         self._fire_at_the_front(game)
+        if game.__dict__.get("landing") is not None:
+            from .landing import strategic_tick as _landing_tick
+            _landing_tick(game)                         # the landing table, the ships, the coast guns
 
     def _counter_battery_elsewhere(self, game):
         """Outlying survey detachments are represented by observation installations."""
@@ -1068,9 +1225,12 @@ class Fires:
                 sq.no_count = True
                 sqs = [sq]
             sq = sqs[0]
+            anc = sq.anchor()
+            if anc is None:
+                continue                      # (a platoon with nobody on his feet has no place to be linked to)
             b.squad_id = sq.id
             taken.add(sq.id)
-            b.sec, b.pos = self.map_address(game, sq.anchor())
+            b.sec, b.pos = self.map_address(game, anc)
 
     # ================================================================ you, on a gun or a mortar
     def player_battery(self, game):

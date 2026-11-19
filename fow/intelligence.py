@@ -114,7 +114,11 @@ def objective_owner(game, side, index, observers=None):
     # Reports belong to the persistent landmark, not its index in a moving terrain window.
     reports = ob.__dict__.setdefault("reported_owners", {})
     if side not in reports:
-        reports[side] = known.get(index, ob.owner if game.turn < 30 else None)
+        # The start-line briefing: who held it when the battle opened. Ground that comes into the moving
+        # window later and has never changed hands is known the same way (it's on everyone's map).
+        # (This used to fall back on the report filed under the same *index*, which after a reframe is a
+        # different landmark's: a side could inherit another church's owner.)
+        reports[side] = ob.owner if game.turn < 30 or "changed_turn" not in ob.__dict__ else None
     from .senses import los_clear
     if observers is None:
         observers = game.near_people_many([(ob.x, ob.y, ob.radius + 6)])[0]
@@ -199,6 +203,23 @@ INTEL_GLYPH = {"bunker": "B", "mg_nest": "M", "trench": "·", "foxhole": "·", "
 FORT_DAYS = 1800            # how long pencil notes are worth acting on
 
 
+def map_origin(game):
+    """World coordinates of this map's corner: the moving window's, or the sector's own."""
+    landscape = game.__dict__.get("landscape")
+    if landscape is not None and landscape.frame is game.map:
+        return tuple(landscape.origin)
+    s = game.sector
+    return (s.x * game.map_w, s.y * game.map_h) if s is not None else (0, 0)
+
+
+def paper_positions(game, data):
+    """The positions pencilled into a captured paper, on the map as it lies now (they were written on the
+    map of their own sector, before the window moved)."""
+    was = data.get("map_origin")
+    dx, dy = (0, 0) if was is None else (was[0] - map_origin(game)[0], was[1] - map_origin(game)[1])
+    return [(aid, x + dx, y + dy) for aid, x, y in data.get("positions") or ()]
+
+
 def _note(game, player, x, y, kind, age=0):
     """A pencilled position on the player's map, deduplicated against what he already has."""
     notes = player.ai.setdefault("map_intel", [])
@@ -236,7 +257,7 @@ def study(game, player, it) -> list[str]:
     elif level >= 1:
         out.append("their section and its job")
     # the positions written into it, with the error of a hurried pencil
-    positions = d.get("positions") or ()
+    positions = paper_positions(game, d)
     if level >= 2 and positions:
         placed = 0
         for aid, x, y in positions[:60]:

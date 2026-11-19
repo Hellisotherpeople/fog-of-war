@@ -163,8 +163,10 @@ ZH = {"Chōng a!": "冲啊！", "Shā!": "杀！", "Shǒuliúdàn!": "手榴弹�
 def _zh_extra():
     from .data.phrases import ZH_EXTRA
     from .data.banter import ZH_BANTER
+    from .data.lines import ZH_MORE
     ZH.update(ZH_EXTRA)
     ZH.update(ZH_BANTER)
+    ZH.update(ZH_MORE)
 
 
 def native(text: str, locale: str) -> str | None:
@@ -331,7 +333,16 @@ def process(x, style, rng):
         x = np.concatenate([click, sq * 0.6, x, tail]).astype(np.float32)
         return x * 0.8
     if style in ("shout", "scream"):
-        x = _band(x, 170, 6000)
+        if style == "scream":
+            # a scream isn't the talking voice turned up: the pitch climbs as the breath goes, the throat
+            # tears (a rasp under the note), and the weight of the voice moves up out of the chest
+            n = len(x)
+            warp = np.cumsum(np.linspace(1.0, 1.12, n))
+            x = np.interp(warp[warp < n - 1], np.arange(n), x).astype(np.float32)
+            x = strain(x, 0.3, float(rng.uniform(58, 82)), rng)
+            x = _band(x, 260, 6500) + 0.35 * _band(x, 1800, 5200)
+        else:
+            x = _band(x, 170, 6000)
         drive = 2.2 if style == "shout" else 3.5
         x = np.tanh(x * drive) / np.tanh(drive)
         # the flat slap of a shout off walls and ground
@@ -343,6 +354,188 @@ def process(x, style, rng):
         return out * 0.85
     # talking: a little room, nothing more
     return _band(x, 120, 7000) * 0.7
+
+
+def strain(x, depth, rate, rng):
+    """A rasp under the note: the voice breaking up at `rate` Hz, with breath in the gaps."""
+    if len(x) == 0 or depth <= 0:
+        return x
+    t = np.arange(len(x), dtype=np.float32) / SR
+    wob = 1.0 + 0.08 * np.sin(2 * np.pi * 3.1 * t + rng.uniform(0, 6.28))
+    am = 1.0 - depth * (0.5 + 0.5 * np.sign(np.sin(2 * np.pi * rate * wob * t)))
+    y = x * am.astype(np.float32)
+    env = np.abs(x)
+    y += rng.standard_normal(len(x)).astype(np.float32) * env * depth * 0.35
+    return y.astype(np.float32)
+
+
+# ---------------------------------------------------------------- what isn't words
+_FORMANTS = {"a": (800, 1250), "e": (500, 1900), "i": (320, 2300), "o": (520, 950), "u": (350, 800),
+             "m": (260, 700)}
+
+
+def _env(n, attack, release):
+    """Up over `attack` seconds, down over `release`."""
+    t = np.arange(n, dtype=np.float32) / SR
+    dur = n / SR
+    return (np.minimum(1.0, t / max(1e-3, attack)) * np.minimum(1.0, (dur - t) / max(1e-3, release))).astype(np.float32)
+
+
+def _note(f0, vowel, rng, breath=0.0, rough=0.0, tremor=0.0):
+    """A held sound of the throat: f0 is the pitch, sample by sample."""
+    n = len(f0)
+    if n < 8:
+        return np.zeros(n, np.float32)
+    t = np.arange(n, dtype=np.float32) / SR
+    f = f0 * (1 + tremor * np.sin(2 * np.pi * rng.uniform(5.5, 8.0) * t + rng.uniform(0, 6.28)))
+    f = f * (1 + 0.012 * np.cumsum(rng.standard_normal(n)).astype(np.float32) / np.sqrt(np.arange(1, n + 1)))
+    ph = np.cumsum(2 * np.pi * f / SR)
+    glott = (np.mod(ph, 2 * np.pi) / np.pi - 1.0).astype(np.float32)
+    f1, f2 = _FORMANTS[vowel]
+    s = _band(glott, f1 * 0.6, f1 * 1.5) + 0.5 * _band(glott, f2 * 0.7, f2 * 1.3)
+    s = s / max(1e-4, float(np.max(np.abs(s))))
+    if rough:
+        s = strain(s, rough, float(np.mean(f0)) / 2.0, rng)
+    if breath:
+        s = s * (1 - breath * 0.5) + _band(rng.standard_normal(n).astype(np.float32), 700, 4500) * breath * 0.5
+    return s.astype(np.float32)
+
+
+def _air(dur, lo, hi, rng, attack=0.04, release=0.08):
+    """Breath: in or out."""
+    n = max(8, int(SR * dur))
+    return _band(rng.standard_normal(n).astype(np.float32), lo, hi) * _env(n, attack, release)
+
+
+def _glide(a, b, dur, bend=1.0):
+    n = max(8, int(SR * dur))
+    return (a + (b - a) * np.linspace(0, 1, n, dtype=np.float32) ** bend).astype(np.float32)
+
+
+def _gap(dur):
+    return np.zeros(max(0, int(SR * dur)), np.float32)
+
+
+def vocalise(kind, seed=0, pitch=1.0, female=False):
+    """The sounds of a fight that aren't words: a scream, a groan, a man panting, coughing, sobbing, laughing
+    too long afterwards.  Synthesised (a throat and a breath), never the same twice: the seed moves the length,
+    the pitch and the shape."""
+    rng = np.random.default_rng(seed % (2 ** 32))
+    f0 = (205.0 if female else 122.0) * pitch * float(rng.uniform(0.93, 1.08))
+    u = rng.uniform
+    parts = []
+    gain = 0.8
+    if kind in ("scream", "shriek"):
+        dur = u(0.7, 1.5) if kind == "scream" else u(0.45, 0.9)
+        top = f0 * (u(2.5, 3.1) if kind == "scream" else u(3.3, 3.9))
+        n = int(SR * dur)
+        k = int(n * u(0.2, 0.4))
+        f = np.concatenate([_glide(top * 0.72, top, k / SR, 0.6), _glide(top, top * u(0.62, 0.8), (n - k) / SR, 1.6)])
+        x = _note(f, "a" if kind == "scream" else "e", rng, 0.12, u(0.25, 0.45), 0.02)
+        x = np.tanh(x * 3.2) * _env(len(x), 0.03, u(0.12, 0.3))
+        parts = [x]
+        if kind == "scream" and u(0, 1) < 0.4:              # (and again, shorter, on what breath is left)
+            f = _glide(top * 0.9, top * 0.6, u(0.3, 0.5), 1.4)
+            y = _note(f, "a", rng, 0.15, 0.4, 0.02)
+            parts += [_air(0.16, 900, 4200, rng) * 0.35, np.tanh(y * 3.0) * _env(len(y), 0.03, 0.15) * 0.8]
+        gain = 0.95
+    elif kind == "yell":
+        dur = u(0.9, 1.7)
+        top = f0 * u(1.9, 2.3)
+        x = _note(_glide(top * 0.8, top, dur, 0.5), "a" if u(0, 1) < 0.6 else "o", rng, 0.08, u(0.12, 0.25), 0.012)
+        ramp = np.linspace(0.55, 1.0, len(x), dtype=np.float32)
+        parts = [np.tanh(x * 2.4) * ramp * _env(len(x), 0.06, 0.12)]
+        gain = 0.9
+    elif kind == "groan":
+        dur = u(0.45, 1.0)
+        x = _note(_glide(f0 * u(0.95, 1.1), f0 * u(0.68, 0.8), dur, 1.3), "o" if u(0, 1) < 0.5 else "u", rng,
+                  0.2, u(0.25, 0.4), 0.01)
+        parts = [x * _env(len(x), 0.05, dur * 0.5)]
+        gain = 0.6
+    elif kind == "moan":
+        for i in range(int(rng.integers(1, 3))):
+            dur = u(0.6, 1.2)
+            x = _note(_glide(f0 * u(0.98, 1.08), f0 * u(0.8, 0.9), dur), "u", rng, 0.3, 0.1, 0.015)
+            parts += [x * _env(len(x), 0.15, dur * 0.55), _gap(u(0.15, 0.35))]
+        gain = 0.42
+    elif kind == "whimper":
+        for i in range(int(rng.integers(2, 5))):
+            dur = u(0.16, 0.3)
+            x = _note(_glide(f0 * u(1.7, 2.0), f0 * u(1.4, 1.6), dur), "m", rng, 0.25, 0.0, 0.05)
+            parts += [x * _env(len(x), 0.04, 0.1), _gap(u(0.1, 0.22))]
+        gain = 0.3
+    elif kind == "gasp":
+        parts = [_air(u(0.16, 0.28), 700, 4200, rng, attack=0.12, release=0.03)]
+        if u(0, 1) < 0.5:
+            x = _note(_glide(f0 * 1.5, f0 * 1.3, 0.07), "a", rng, 0.3)
+            parts.append(x * _env(len(x), 0.01, 0.05) * 0.5)
+        gain = 0.45
+    elif kind == "grunt":
+        dur = u(0.11, 0.22)
+        x = _note(_glide(f0 * u(0.95, 1.15), f0 * u(0.7, 0.8), dur), "u" if u(0, 1) < 0.5 else "a", rng, 0.1, 0.25)
+        parts = [x * _env(len(x), 0.008, dur * 0.6), _air(0.08, 500, 2500, rng) * 0.3]
+        gain = 0.6
+    elif kind == "pant":
+        for i in range(int(rng.integers(3, 6))):
+            parts += [_air(u(0.18, 0.26), 400, 2600, rng, 0.03, 0.12), _gap(u(0.04, 0.09)),
+                      _air(u(0.13, 0.19), 900, 4200, rng, 0.08, 0.03) * 0.6, _gap(u(0.03, 0.08))]
+        gain = 0.4
+    elif kind == "cough":
+        for i in range(int(rng.integers(2, 5))):
+            burst = _air(u(0.05, 0.09), 250, 3600, rng, 0.004, 0.05)
+            x = _note(_glide(f0 * u(1.0, 1.25), f0 * 0.8, u(0.05, 0.09)), "a", rng, 0.3, 0.3)
+            parts += [burst, x * _env(len(x), 0.005, 0.05) * 0.6, _gap(u(0.1, 0.24))]
+        gain = 0.6
+    elif kind == "retch":
+        for i in range(int(rng.integers(1, 3))):
+            dur = u(0.25, 0.42)
+            x = _note(_glide(f0 * 0.8, f0 * 0.6, dur), "o", rng, 0.25, 0.6)
+            parts += [x * _env(len(x), 0.03, 0.12), _air(0.12, 200, 1400, rng) * 0.5, _gap(u(0.15, 0.3))]
+        gain = 0.5
+    elif kind == "sob":
+        for i in range(int(rng.integers(3, 6))):
+            dur = u(0.12, 0.2)
+            x = _note(_glide(f0 * u(1.4, 1.7), f0 * u(1.1, 1.25), dur), "u" if i % 2 else "a", rng, 0.3, 0.1, 0.06)
+            parts += [_air(u(0.07, 0.12), 900, 4000, rng, 0.05, 0.02) * 0.5, x * _env(len(x), 0.02, 0.08),
+                      _gap(u(0.06, 0.2))]
+        gain = 0.38
+    elif kind == "laugh":
+        n = int(rng.integers(5, 10))
+        for i in range(n):
+            up = 1.5 + 0.5 * np.sin(np.pi * i / n) + (0.25 if u(0, 1) < 0.2 else 0)    # (it cracks upward now and then)
+            dur = u(0.07, 0.11)
+            x = _note(_glide(f0 * up, f0 * up * 0.9, dur), "a", rng, 0.25, 0.1, 0.03)
+            parts += [_air(0.03, 800, 4000, rng, 0.01, 0.01) * 0.5, x * _env(len(x), 0.01, 0.05),
+                      _gap(u(0.04, 0.09) * (1 + i / n))]
+        gain = 0.5
+    elif kind == "rattle":
+        dur = u(0.9, 1.4)
+        n = int(SR * dur)
+        t = np.arange(n, dtype=np.float32) / SR
+        x = _band(rng.standard_normal(n).astype(np.float32), 150, 1300)
+        bub = 0.5 + 0.5 * np.sign(np.sin(2 * np.pi * u(17, 26) * t * (1 + 0.2 * np.sin(2 * np.pi * 1.3 * t))))
+        y = _note(_glide(f0 * 0.62, f0 * 0.5, dur), "u", rng, 0.4, 0.5) * 0.35
+        parts = [(x * bub.astype(np.float32) + y[:n]) * _env(n, 0.1, dur * 0.7)]
+        gain = 0.32
+    elif kind in ("hum", "whistle"):
+        steps = (0, 2, 4, 7, 9, 7, 4, 2, 0, -3)
+        k = int(rng.integers(0, 5))
+        for i in range(int(rng.integers(4, 7))):
+            semi = steps[(k + i) % len(steps)]
+            dur = u(0.24, 0.42)
+            if kind == "hum":
+                x = _note(np.full(int(SR * dur), f0 * 2 ** (semi / 12), np.float32), "m", rng, 0.05, 0.0, 0.01)
+            else:
+                t = np.arange(int(SR * dur), dtype=np.float32) / SR
+                x = np.sin(2 * np.pi * 1400 * 2 ** (semi / 12) * t * (1 + 0.004 * np.sin(2 * np.pi * 5.5 * t)))
+                x = (x + _band(rng.standard_normal(len(t)).astype(np.float32), 1200, 3000) * 0.1).astype(np.float32)
+            parts += [x * _env(len(x), 0.05, 0.1), _gap(u(0.02, 0.06))]
+        gain = 0.26
+    else:
+        return vocalise("groan", seed, pitch, female)
+    x = np.concatenate([p.astype(np.float32) for p in parts])
+    peak = float(np.max(np.abs(x))) if len(x) else 0.0
+    return (x / max(1e-4, peak) * gain).astype(np.float32)
 
 
 def babble(text, rng, pitch=1.0, female=False):
@@ -372,14 +565,35 @@ def babble(text, rng, pitch=1.0, female=False):
 # ====================================================================== the voice bank
 
 class Speaker:
-    __slots__ = ("voice", "pbas", "pitch", "female", "locale")
+    __slots__ = ("voice", "pbas", "pitch", "female", "locale", "rough", "tilt")
 
-    def __init__(self, voice, pbas, pitch, female, locale):
+    def __init__(self, voice, pbas, pitch, female, locale, rough=0.0, tilt=0.0):
         self.voice = voice
         self.pbas = pbas
         self.pitch = pitch
         self.female = female
         self.locale = locale
+        self.rough = rough           # gravel in the voice (0 for most men)
+        self.tilt = tilt             # darker (-) or brighter (+) than the model's voice
+
+
+def character(sid):
+    """The grain of one man's voice, the same every time he speaks: (gravel, brightness)."""
+    h = int(hashlib.md5(f"grain:{sid}".encode()).hexdigest()[:8], 16)
+    rough = 0.0 if h % 5 < 3 else 0.12 + (h >> 4) % 100 / 100 * 0.2
+    tilt = ((h >> 12) % 200 - 100) / 100 * 0.45
+    return round(rough, 2), round(tilt, 2)
+
+
+def grain(x, rough, tilt, seed=0):
+    """One man's voice out of the model's: a little gravel, a darker or a brighter mouth."""
+    if len(x) < 64:
+        return x
+    if tilt:
+        x = x + _band(x, 1500, None) * tilt * (1.2 if tilt > 0 else 0.55)
+    if rough:
+        x = strain(x, rough, 34.0 + seed % 13, np.random.default_rng(seed))
+    return (x / max(1.0, float(np.max(np.abs(x))))).astype(np.float32)
 
 
 class VoiceBank:
@@ -401,6 +615,8 @@ class VoiceBank:
         self.failed: set = set()
         self.queued: set = set()
         self.urgent: set = set()      # live lines promoted ahead of background warming
+        self.live = 0                 # live lines waiting on the synthesiser (bounded: see request)
+        self.vocq: set = set()        # wordless sounds being made
         self.rendering: set = set()
         self.clips: dict = {}          # (render key, pitch, style) -> processed clip
         self.lock = threading.Lock()
@@ -447,7 +663,7 @@ class VoiceBank:
             pitch = 0.96 + (h % 1000) / 1000 * 0.08
             if role == "volkssturm":
                 pitch *= 0.95
-            return Speaker(nv[h % len(nv)], 0, pitch, female, loc)
+            return Speaker(nv[h % len(nv)], 0, pitch, female, loc, *character(sid))
         pool = self._pools.get(loc)
         if pool is None:
             male, fem = self.synth.voices(loc)
@@ -457,20 +673,20 @@ class VoiceBank:
         pitch = 0.93 + (h % 1000) / 1000 * 0.15
         if female:
             if fem:
-                return Speaker(fem[h % min(2, len(fem))], 0, pitch, True, loc)
+                return Speaker(fem[h % min(2, len(fem))], 0, pitch, True, loc, *character(sid))
             if male:
-                return Speaker(male[0], 70, pitch, True, loc)
+                return Speaker(male[0], 70, pitch, True, loc, *character(sid))
         else:
             if role == "volkssturm":
                 old = [v for v in male if v.startswith("Grandpa")]
                 if old:
-                    return Speaker(old[0], 0, pitch * 0.97, False, loc)
+                    return Speaker(old[0], 0, pitch * 0.97, False, loc, *character(sid))
             usable = [v for v in male if not v.startswith("Grandpa")] or male
             if usable:
-                return Speaker(usable[h % min(2, len(usable))], 0, pitch, False, loc)
+                return Speaker(usable[h % min(2, len(usable))], 0, pitch, False, loc, *character(sid))
             if fem:
-                return Speaker(fem[0], MALE_PBAS + h % 6, pitch, False, loc)
-        return Speaker(None, 0, pitch, female, loc)
+                return Speaker(fem[0], MALE_PBAS + h % 6, pitch, False, loc, *character(sid))
+        return Speaker(None, 0, pitch, female, loc, *character(sid))
 
     def voice_set(self, nation):
         """One speaker for each distinct voice this army's men can have (for warming the cache) - a few of them,
@@ -489,11 +705,30 @@ class VoiceBank:
         tail = f"|en>{accent}" if accent else ""
         return hashlib.sha1(f"{eng}|{spk.voice}|{spk.pbas}|{rate}|{text}{tail}".encode()).hexdigest()[:20]
 
-    def request(self, spk, line, style="shout", warm=False, emotion=None, english=False):
-        """Ask for a line.  Returns a processed clip if it's ready, else queues it and returns None."""
+    MAX_LIVE = 24                    # live lines the synthesiser may owe: beyond it, idle talk isn't asked for
+
+    def vocal(self, spk, kind, n=0):
+        """A sound that isn't a word (voice.vocalise): made off the game's thread, then kept."""
+        key = ("voc", kind, n % 6, round(spk.pitch, 2), spk.female)
+        clip = self.clips.get(key)
+        if clip is not None:
+            return clip
+        with self.lock:
+            if key not in self.vocq:
+                self.vocq.add(key)
+                self._seq += 1
+                self.jobs.put((0, -self._seq, (key, None, kind, 0, 0, "__voc")))
+        return None
+
+    def request(self, spk, line, style="shout", warm=False, emotion=None, english=False, idle=False):
+        """Ask for a line.  Returns a processed clip if it's ready, else queues it and returns None.
+
+        idle: talk that can be missed.  When the synthesiser is behind, it isn't queued at all: an order
+        or a shout near you is never waiting behind somebody's remark about the rain."""
         from .prosody import STYLES, shape
         delivery = emotion or style
-        acoustic = "radio" if style == "radio" else "scream" if delivery in ("scream", "pain") else "shout" if delivery in ("shout", "panic", "urgent") else "talk"
+        acoustic = "radio" if style == "radio" else "scream" if delivery in ("scream", "pain") else \
+            "shout" if delivery in ("shout", "panic", "urgent", "yell", "hoarse") else "talk"
         if spk.voice is None:
             key = ("babble", line, round(spk.pitch, 2), spk.female, style, delivery)
             clip = self.clips.get(key)
@@ -509,7 +744,7 @@ class VoiceBank:
             return None
         rate = STYLES.get(delivery, STYLES["talk"]).rate
         rk = self._key(spk, text, rate, accent)
-        ck = ("expressive-v1", rk, round(spk.pitch, 2), style, delivery)
+        ck = ("expressive-v2", rk, round(spk.pitch, 2), style, delivery, spk.rough, spk.tilt)
         clip = self.clips.get(ck)
         if clip is not None:
             return clip
@@ -517,15 +752,23 @@ class VoiceBank:
             raw = self.ready.get(rk)
             if raw is None:
                 if rk not in self.failed and (rk not in self.queued or not warm and rk not in self.urgent):
+                    if not warm and idle and self.live >= self.MAX_LIVE:
+                        return None                 # (behind already: this one is let go rather than queued)
                     self.queued.add(rk)
                     if not warm:
                         self.urgent.add(rk)
+                        self.live += 1
                     self._seq += 1
-                    self.jobs.put((1 if warm else 0, self._seq, (rk, spk.voice, text, rate, spk.pbas, accent)))
+                    # live lines newest first: one that has gone stale waiting sinks, and is rendered for the
+                    # cache when there's nothing better to do; warming comes after everything live
+                    order = (2, self._seq) if warm else (1 if idle else 0, -self._seq)
+                    self.jobs.put((*order, (rk, spk.voice, text, rate, spk.pbas, accent)))
                 return None
         x, sr = raw
         seed = int(hashlib.sha1(str(ck).encode()).hexdigest()[:8], 16)
-        clean = _resample(x, sr, SR, spk.pitch)
+        clean = grain(_resample(x, sr, SR, spk.pitch), spk.rough, spk.tilt, seed)
+        if delivery == "hoarse":
+            clean = strain(clean, 0.3, 41.0, np.random.default_rng(seed))
         clip = shape(process(clean, acoustic, np.random.default_rng(seed)), delivery, SR, seed)
         self._store(ck, clip)
         return clip
@@ -546,6 +789,16 @@ class VoiceBank:
     def _work(self):
         while True:
             _, _, (rk, voice, text, rate, pbas, accent) = self.jobs.get()
+            if accent == "__voc":
+                try:
+                    _v, kind, n, pitch, female = rk
+                    seed = int(hashlib.sha1(str(rk).encode()).hexdigest()[:8], 16)
+                    self._store(rk, vocalise(kind, seed, pitch, female))
+                except Exception:
+                    pass
+                with self.lock:
+                    self.vocq.discard(rk)
+                continue
             with self.lock:
                 if rk not in self.queued or rk in self.rendering:
                     continue                 # a promoted live request already completed this warm job
@@ -556,7 +809,9 @@ class VoiceBank:
                 # (a full disk or a vanished cache folder mustn't kill the worker - and with it every voice)
                 with self.lock:
                     self.queued.discard(rk)
-                    self.urgent.discard(rk)
+                    if rk in self.urgent:
+                        self.urgent.discard(rk)
+                        self.live = max(0, self.live - 1)
                     self.failed.add(rk)
             finally:
                 with self.lock:
@@ -589,7 +844,9 @@ class VoiceBank:
                 raw = None
         with self.lock:
             self.queued.discard(rk)
-            self.urgent.discard(rk)
+            if rk in self.urgent:
+                self.urgent.discard(rk)
+                self.live = max(0, self.live - 1)
             if raw is not None:
                 if len(self.ready) > self.MAX_READY:
                     for k in list(self.ready)[: self.MAX_READY // 4]:

@@ -128,7 +128,12 @@ def open_talk(ps, who, said=None):
 def _head(g, who) -> list:
     lf = PP.life(who)
     nick = f" - '{lf['nick']}'" if lf["nick"] else ""
-    return [(f"{who.rank_short} {who.name}{nick}, {who.role_name.lower()}. He {PP.feeling(g, who)}.", UI_DIM)]
+    out = [(f"{who.rank_short} {who.name}{nick}, {who.role_name.lower()}. He {PP.feeling(g, who)}.", UI_DIM)]
+    if who.side == g.player.side:
+        said = PP.repute(g, who)                 # (what the men say about him, if they say anything)
+        if said:
+            out.append((said, UI_DIM))
+    return out
 
 
 def _comrade(ps, who, said):
@@ -243,6 +248,9 @@ def _comrade_choice(ps, who, v):
         who.ai["chatted"] = g.turn
         from .data.banter import BANTER
         opener, reply = rng.choice(BANTER.get("en"))
+        if lang(p.nation) == "en":
+            from . import speechdir
+            opener, reply = speechdir.banter_pair(g, p, (opener, reply))      # (one you haven't had lately)
         _did(ps, f"You: '{opener}'")
         say = reply
         PP.like(g, who, 3)
@@ -388,21 +396,15 @@ def _rumour(g, a) -> str:
                       "Heard the cooks are bringing up hot chow tonight. Heard it last week too.",
                       "Supposedly there's a whole Panzer division in front of us. Or a platoon. Depends who you ask.",
                       "Word is the whole regiment's going back to England to refit. Yeah, right."]}
-    return rng.choice(latrine["en"])
+    text = rng.choice(latrine["en"])
+    if lang(a.nation) == "en":
+        from . import speechdir
+        text = speechdir.pick(g, a, "rumour", text) or text       # (the latrine has more than five rumours)
+    return text
 
 
 def _leader_words(g, a) -> str:
-    from .skills import level
-    ld = a.squad.leader
-    lv = level(ld, "leadership")
-    temper = PP.life(a)["temper"]
-    if temper == "cynical":
-        return "They're all the same. He'll do what they tell him and we'll do the dying."
-    if lv >= 6.5:
-        return f"{ld.last_name}? Best there is. If anybody gets us out of this, he will."
-    if lv >= 4:
-        return f"{ld.last_name}'s all right. Knows his job. Doesn't take chances he doesn't have to."
-    return f"{ld.last_name}'s going to get us all killed. Keep that to yourself."
+    return PP.leader_words(g, a)                 # (what the section has made of him: people.regard)
 
 
 def _ask_ammo(ps, who):

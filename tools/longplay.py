@@ -20,11 +20,20 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 os.environ.setdefault("FOW_HOME", "/tmp/fowlong")
 
 
+DEAD = {}
+
+
 def check(game, turn):
     g = game
     m = g.map
     ids = set()
     for a in g.actors:
+        if not a.alive and a is not g.player:
+            since = DEAD.setdefault(a.id, turn)    # (a man may die and be struck off a second apart)
+            if turn - since >= 8:
+                return (f"actor {a.id} ({a.name}) has been dead and on the roll since turn {since} "
+                        f"(cause {a.body.cause!r}, killed flag {getattr(a, '_killed', None)}, state {a.state}, "
+                        f"z {a.z}, vehicle {a.vehicle is not None}, civilian {a.ai.get('civilian')})")
         if a.id in ids:
             return f"actor {a.id} is in the actor list twice"
         ids.add(a.id)
@@ -41,7 +50,13 @@ def check(game, turn):
             if getattr(a, "z", 0):
                 from fow import floors
                 if floors.tile_at(m, a.x, a.y, a.z) is None:
-                    return f"actor {a.id} on storey {a.z} over air at {a.x},{a.y}"
+                    b = m.building_at(a.x, a.y, a.z)
+                    lv = sorted((floors.plans(m).get(tuple(b[0])) or {}).keys()) if b else None
+                    return (f"actor {a.id} on storey {a.z} over air at {a.x},{a.y} (building {b}, its storeys {lv}, "
+                            f"ground {m.tile(a.x, a.y).key}, active {active}, alive {a.alive}, downed {a.downed}, "
+                            f"state {a.state}, carried {a.ai.get('carried_by')}, asleep {a.ai.get('sleeping') is not None}, "
+                            f"moved {a.moved_turn}, squad {getattr(a.squad, 'state', None)}, "
+                            f"keys {[k for k in a.ai if a.ai[k] not in (None, False)][:30]})")
         for k, v in a.body.hp.items():
             if v < -0.01 or v > a.body.max[k] + 0.01:
                 return f"actor {a.id} {k} hp {v}/{a.body.max[k]}"
@@ -93,17 +108,30 @@ def main():
     ap.add_argument("--scenario", default="front")
     ap.add_argument("--radius", type=int, default=240)
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--carry-on", action="store_true",
+                    help="when the player dies, carry on as another soldier (succession) instead of stopping")
     ns = ap.parse_args()
     from fow.game import Game
     from fow.streaming import ensure
     g = Game(ns.theatre, ns.nation, ns.role, seed=ns.seed,
              setup=dict(battlefield="standard", scenario=ns.scenario, reality_radius=ns.radius))
     ensure(g)
-    g.__dict__["autopilot"] = True
+    from fow.succession import set_autopilot
+    set_autopilot(g, True)         # (the real switch: it hands his section and his vehicle back to the AI too)
     last, quarantined = 0, 0
+    lives = 0
     for i in range(ns.turns):
         if not g.player.alive:
-            break
+            if not ns.carry_on:
+                break
+            from fow.succession import candidates, choose
+            dead = g.player
+            cands = candidates(g, dead, "squad", "own") or candidates(g, dead, "any", "any")
+            if not cands:
+                break
+            choose(g, cands[0])            # (the game's own way on: his body, his kit, his unit)
+            set_autopilot(g, True)
+            lives += 1
         try:
             g.world_turn()
         except Exception as e:
@@ -122,9 +150,15 @@ def main():
         if q:
             quarantined += 1
     active = sum(1 for s in g.squads if not s.gone)
+    if lives:
+        print(f"carried on {lives} times")
     print(f"ok {g.turn} turns, {len(g.actors)} actors, {active} live squads, player "
           f"{'alive' if g.player.alive else 'dead'}, kills {g.stats.get('kills')}, "
           f"objectives taken {g.stats.get('objectives')}")
+    tally = g.__dict__.get("needs_tally") or {}          # (what the men did for themselves: needs.py)
+    asleep = sum(1 for a in g.actors if a.alive and a.ai.get("sleeping") is not None)
+    print("needs: " + (", ".join(f"{k} {v}" for k, v in sorted(tally.items())) or "nothing wanted") +
+          f"; asleep now {asleep}")
     return None
 
 

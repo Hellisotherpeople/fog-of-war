@@ -13,11 +13,17 @@ A WWII roguelike on python-tcod. About 83,000 lines of Python in `fow/`, so read
   After interface or AI changes also run `tools/fuzz.py bocage44,kursk43 1 300`.
 - **New content:** drills live in `doctrine.py` (nation/rank/skill gated, mods read by `ai.py`); camps in `camp.py`;
   politics in `politics.py`; quotes in `quotes.py`; autopilot trades and survival in `jobs.py` (the player only,
-  called from `ai.soldier_act`), sleep and rest in `sleep.py` (NPC sleep is hooked in `garrison.py`), and vehicle
+  called from `ai.soldier_act`), every man's food, water, dressings and sleep in `needs.py` (one loop for NPCs and
+  the autopilot player; `sustain.tick` flags who is asked), sleep and rest in `sleep.py` (a section's routine
+  and its sentries are `garrison.py`), and vehicle
   repair seeking in `maintenance._seek_repair`; trade duties in `trade.py`, section memory in `bonds.py`, the
   enemy commander in `opponent.py`, the rear in `rear_cycle.py`, and the diary in `diary.py`; command reception
   in `friction.py`, reputation in `renown.py`, the lull in `consolidate.py`, the manual in `manual.py`, fronts in
-  `weather_director.py`, packs in `packs.py`. Storeys are separate plans in `floors.py` (`soldier_at` is the
+  `weather_director.py`, packs in `packs.py`, assault landings in `landing.py` (the plans are `LANDINGS` in
+  `data/theatres.py`; `game.landing` is None everywhere else); unprompted cooperation in `comrades.py` (event-driven: called with
+  the man concerned, never a scan) and what rank brings in `staffwork.py`. How good a man is at anything is `skills.effective(a, ability)`
+  (aptitude, training, rank, times his condition today); how well a decision gets made is `judgement.py`
+  (the AI asks it before deciding; it never decides for the player); learning is `skills.learn(game, a, deed)`. Storeys are separate plans in `floors.py` (`soldier_at` is the
   ground store only; `soldier_at_z` and `actor_at/set_actor_at/pop_actor_at` carry upper floors). Difficulty is
   `difficulty.py`; run slots are `runs.py`/`runcode.py`; the after-action record is `reportcard.py`; the first
   hour is `enlist.py`; map marks and the map sheet are `marks.py`/`mapui.py` (marks live on `game.map_marks`

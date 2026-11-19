@@ -378,7 +378,44 @@ KH = 1.32                    # and so are heads (the helmet is the best clue to 
 SHOULDER = {"bazooka", "schreck", "piat", "mortar"}
 
 
+ACTS_UPRIGHT = {"idle", "walk", "creep", "run", "flee", "drag", "climb", "fire", "reload", "dig", "throw", "treat",
+                "shout", "swim", "sleep", "duck", "hit", "signal", "sit", "shift", "mortar", "feed", "melee", "work",
+                "salute"}
+ACTS_PRONE = {"idle", "crawl", "fire", "swim", "sleep", "reload", "hit"}
+
+
+def animate(key, act="", fr=0) -> tuple:
+    """The same man caught at one moment of doing something: the pose field becomes 'stand+run2'.
+
+    (An act the pose can't show - a prone man 'walking' - gives the plain key back, so nothing is painted twice.)"""
+    if not act or (act == "idle" and not fr):
+        return key                       # (breathing in is the pose as painted)
+    pose = key[17]
+    if pose == "hands_up":
+        ok = act == "sway"
+    elif pose == "downed":
+        ok = act in ("writhe", "sleep")
+    elif pose.startswith("prone"):
+        if act in ("walk", "creep", "run", "flee", "drag", "climb"):
+            act = "crawl"
+        ok = act in ACTS_PRONE
+    else:
+        if act == "crawl":
+            act = "creep"
+        ok = act in ACTS_UPRIGHT
+    if not ok:
+        return key
+    if act == "fire" and not pose.endswith("_aim"):
+        pose += "_aim"
+    return key[:17] + (f"{pose}+{act}{int(fr)}",) + key[18:]
+
+
 def paint_figure(key) -> np.ndarray:
+    pose, _, act = key[17].partition("+")
+    fr = 0
+    if act:
+        act, fr = act[:-1], int(act[-1])
+        key = key[:17] + (pose,) + key[18:]
     (nation, clim, crew, skin_i, helm, wshape, sling, back, rigk, coat, stick, frag, binos, shovel, medic,
      bandaged, bleeding, pose, face) = key
     jacket, trousers, helmc, webc, boots = UNIFORMS.get(nation, UNIFORMS["usa"])
@@ -399,35 +436,51 @@ def paint_figure(key) -> np.ndarray:
         jacket = shade(mix(jacket, (110, 104, 88), 0.3), 0.92)
     skin = (SKINS.get(nation, SKIN_DEFAULT))[skin_i % len(SKINS.get(nation, SKIN_DEFAULT))]
     f = Fig()
-    if pose == "prone" or pose == "prone_aim":
-        _prone(f, key, jacket, trousers, helmc, webc, boots, skin)
+    f.glow = Fig() if (act == "fire" and fr == 0) or (act == "mortar" and fr == 1) else None   # flash: over the outline
+    flat = pose in ("prone", "prone_aim", "downed")
+    if act == "sleep":
+        _asleep(f, key, jacket, trousers, helmc, webc, boots, skin, fr)
+        flat = True
+    elif act == "swim":
+        _swim(f, key, jacket, helmc, skin, fr)
+        flat = None
+    elif act == "sit":
+        _sitting(f, key, jacket, trousers, helmc, webc, boots, skin, fr)
+    elif pose == "prone" or pose == "prone_aim":
+        _prone(f, key, jacket, trousers, helmc, webc, boots, skin, act, fr)
     elif pose == "downed":
-        _downed(f, key, jacket, trousers, helmc, webc, boots, skin)
+        _downed(f, key, jacket, trousers, helmc, webc, boots, skin, act, fr)
     else:
-        _upright(f, key, jacket, trousers, helmc, webc, boots, skin)
+        _upright(f, key, jacket, trousers, helmc, webc, boots, skin, act, fr)
     img = f.img
+    over = f.glow.img if f.glow is not None else None
     if face < 0:
         img = img.transpose(Image.FLIP_LEFT_RIGHT)
-    return _finish(img, pose)
+        if over is not None:
+            over = over.transpose(Image.FLIP_LEFT_RIGHT)
+    return _finish(img, flat, over)
 
 
-def _finish(img, pose):
-    """Dark outline for contrast, and a soft shadow on the ground."""
+def _finish(img, flat, over=None):
+    """Dark outline for contrast, and a soft shadow on the ground (flat: a lying man's; None: none, he's in water)."""
     a = img.split()[3]
     grow = a.filter(ImageFilter.MaxFilter(S * 2 + 1 if S % 2 else S * 2 - 1))
     out = Image.new("RGBA", img.size, (0, 0, 0, 0))
     # shadow
-    sh = Image.new("L", img.size, 0)
-    ds = ImageDraw.Draw(sh)
-    if pose in ("prone", "prone_aim", "downed"):
-        ds.ellipse((3 * S, 25.5 * S, 29 * S, 30.5 * S), fill=110)
-    else:
-        ds.ellipse((8 * S, 28.2 * S, 24 * S, 31.2 * S), fill=110)
-    sh = sh.filter(ImageFilter.GaussianBlur(S * 0.8))
-    out.paste((0, 0, 0, 255), (0, 0), sh)
+    if flat is not None:
+        sh = Image.new("L", img.size, 0)
+        ds = ImageDraw.Draw(sh)
+        if flat:
+            ds.ellipse((3 * S, 25.5 * S, 29 * S, 30.5 * S), fill=110)
+        else:
+            ds.ellipse((8 * S, 28.2 * S, 24 * S, 31.2 * S), fill=110)
+        sh = sh.filter(ImageFilter.GaussianBlur(S * 0.8))
+        out.paste((0, 0, 0, 255), (0, 0), sh)
     ol = Image.new("RGBA", img.size, OUTLINE + (255,))
     out.paste(ol, (0, 0), grow)
     out.alpha_composite(img)
+    if over is not None:
+        out.alpha_composite(over)
     return np.asarray(out, np.uint8).copy()
 
 
@@ -594,52 +647,318 @@ def _arm(f, shoulder, hand, jacket, skin, w=1.8):
     f.ell(hx - 0.9, hy - 0.9, hx + 0.9, hy + 0.9, skin)
 
 
-def _upright(f, key, jacket, trousers, helmc, webc, boots, skin):
+
+
+def _muzzle(shape) -> float:
+    """How far the muzzle is from the grip, in the weapon's own units."""
+    far = 0.0
+    for kind, geo, _c in weapon_parts(shape)[0]:
+        if kind == "box":
+            far = max(far, geo[2])
+        elif kind == "poly":
+            far = max(far, max(u for u, _v in geo))
+        elif kind == "line":
+            far = max(far, max(u for u, _v in geo[:-1]))
+        elif kind == "disc":
+            far = max(far, geo[0] + geo[2])
+    return far
+
+
+def _flash(f, x, y, ang=0.0):
+    """A muzzle flash at (x, y), kept inside the tile (a long rifle's muzzle is past the edge of it)."""
+    g = f.glow
+    if g is None:
+        return
+    if x > 28.0:
+        y -= (x - 28.0) * math.tan(-ang) if abs(ang) < 1.2 else 0.0
+        x = 28.0
+    x, y = max(4.0, x), max(4.0, min(28.0, y))
+    for k in range(8):
+        a = k / 8 * math.tau + 0.2
+        r = 4.2 if k % 2 == 0 else 2.4
+        g.poly([(x, y - 0.9), (x + math.cos(a) * r, y + math.sin(a) * r), (x, y + 0.9)], (255, 214, 96))
+    g.ell(x - 2.2, y - 2.2, x + 2.2, y + 2.2, (255, 236, 150))
+    g.ell(x - 1.2, y - 1.2, x + 1.2, y + 1.2, (255, 255, 236))
+
+
+# a stride, frame by frame: (near foot forward, its lift, far foot forward, its lift), in logical pixels
+GAIT = {
+    "walk": ((3.4, 0.0, -3.2, 0.5), (0.8, 0.0, -0.4, 1.7), (-3.2, 0.5, 3.4, 0.0), (-0.4, 1.7, 0.8, 0.0)),
+    "run": ((5.6, 0.7, -5.4, 3.0), (0.4, 0.0, 2.2, 4.2), (-5.4, 3.0, 5.6, 0.7), (2.2, 4.2, 0.4, 0.0)),
+}
+GAIT["climb"] = GAIT["walk"]
+GAIT["flee"] = GAIT["run"]
+GAIT["creep"] = tuple((a * 0.75, b * 0.7, c * 0.75, d * 0.7) for a, b, c, d in GAIT["walk"])
+GAIT["drag"] = tuple((a * 0.7, b * 0.6, c * 0.7, d * 0.6) for a, b, c, d in GAIT["walk"])
+
+
+def _stride(f, hx, hip, step, trousers, boots, leggings):
+    """Two legs in mid-step from the hips at (hx, hip)."""
+    near_dx, near_up, far_dx, far_up = step
+    for dx, up, col, hipx in ((far_dx, far_up, shade(trousers, 0.86), hx - 0.9), (near_dx, near_up, trousers, hx + 0.9)):
+        fx, fy = hx + dx, 27.6 - up
+        kx = (hipx + fx) / 2 + 1.3 + up * 0.45         # the knee leads
+        ky = (hip + fy) / 2 - up * 0.15
+        f.line([(hipx, hip), (kx, ky), (fx, fy)], col, 2.2)
+        f.rect(fx - 1.4, fy - 0.2, fx + 1.9, fy + 2.2, boots)
+        if leggings:
+            f.rect(fx - 1.1, fy - 1.9, fx + 1.5, fy, (160, 146, 104))
+
+
+def _upright(f, key, jacket, trousers, helmc, webc, boots, skin, act="", fr=0):
     (nation, clim, crew, skin_i, helm, wshape, sling, back, rigk, coat, stick, frag, binos, shovel, medic,
      bandaged, bleeding, pose, face) = key
     kneel = pose.startswith("kneel")
     aim = pose.endswith("_aim")
     hands_up = pose == "hands_up"
+    lean = 0.0                               # how far the shoulders are ahead of the hips
+    bob = 0.0                                # and how far they've sunk
+    step = None
     drop = 4.6 if kneel else 0.0             # a kneeling man is shorter
-    top = 11.4 + drop                        # shoulders
+    if act == "idle":
+        bob = 0.8 * fr                       # breathing out
+    elif act in GAIT:
+        step = GAIT[act][fr % 4]
+        kneel = aim = False
+        if act in ("run", "flee"):
+            lean, bob, drop = 3.0, (0.5, -0.9, 0.5, -0.9)[fr % 4], 0.6
+        elif act == "creep":
+            lean, bob, drop = 2.0, (0.0, -0.4, 0.0, -0.4)[fr % 4], 2.6        # bent low, knees bent
+        elif act == "drag":
+            lean, bob, drop = -2.6, (0.0, -0.4, 0.0, -0.4)[fr % 4], 1.6       # leaning back against the weight
+        else:
+            lean, bob = 0.7, (0.0, -0.7, 0.0, -0.7)[fr % 4]
+    elif act == "dig":
+        aim = False
+        lean, bob = (0.4, 3.4, 2.0)[fr % 3], (0.0, 1.8, 0.9)[fr % 3]
+    elif act == "throw":
+        aim = False
+        lean = (-1.6, 2.4)[fr % 2]
+    elif act == "fire":
+        lean = (-1.0, -0.4)[fr % 2]
+    elif act == "reload":
+        aim = False
+        bob = 0.5
+    elif act == "treat":
+        kneel, aim = True, False
+        drop = 4.6
+        lean, bob = 3.2, 0.6 + 0.5 * fr
+    elif act == "sway":
+        lean = (-0.6, 0.6)[fr % 2]
+    elif act == "duck":                      # a near miss: head down, knees bent
+        kneel = aim = False
+        lean, bob, drop = 2.6, 1.2, 3.4
+        step = (2.6, 0.0, -2.4, 0.0)
+    elif act == "hit":
+        kneel = aim = False
+        if fr == 1:                          # a leg: it goes from under him
+            lean, bob, drop = 1.8, 1.4, 4.2
+            step = (3.4, 0.0, -3.6, 1.2)
+        elif fr == 2:                        # the head: snapped back, arms loose
+            lean, bob = -2.6, 0.4
+            step = (1.2, 0.0, -2.4, 0.0)
+        else:                                # the body: thrown back and half round
+            lean, bob = -3.4, 0.8
+            step = (2.6, 0.6, -2.2, 0.0)
+    elif act == "signal":
+        aim = False
+        lean = (0.6, 0.0, 0.8, -0.4)[(fr // 2) % 4]
+    elif act in ("mortar", "feed", "work"):  # down on one knee, busy with his hands
+        kneel, aim = True, False
+        drop = 4.6
+        lean, bob = (2.4, 3.0)[fr % 2] if act != "mortar" else (1.2, -1.0)[fr % 2], 0.4
+    elif act == "melee":                     # in with the butt and the bayonet
+        kneel = aim = False
+        lean, bob, drop = (-1.0, 3.6)[fr % 2], (0.0, 0.8)[fr % 2], 1.0
+        step = ((1.0, 0.0, -2.2, 0.0), (4.6, 0.0, -3.4, 0.6))[fr % 2]
+    elif act == "salute":
+        aim = False
+    elif act == "shift":                     # a sentry easing his weight onto the other foot
+        lean, bob = -0.7, 0.3
+        step = (1.6, 0.0, -0.6, 0.0)
+    top = 11.4 + drop + bob                  # shoulders
     hip = 20.6 + drop
-    x0, x1 = 12.2, 19.6                      # torso
+    h0, h1 = 12.2, 19.6                      # hips
+    x0, x1 = h0 + lean, h1 + lean            # shoulders
     # back gear first
     _back(f, key, x0 + 0.8, top, jacket, webc)
     # legs
-    if kneel:
+    if step is not None:
+        _stride(f, (h0 + h1) / 2, hip, step, trousers, boots, nation == "usa" and not crew)
+    elif kneel:
         # rear knee on the ground, front shin upright
-        f.line([(x0 + 1.8, hip), (x0 - 1.0, 28.2)], trousers, 2.3)
-        f.line([(x0 - 1.0, 28.2), (x0 - 4.2, 28.6)], shade(trousers, 0.85), 2.0)
-        f.rect(x0 - 5.8, 27.6, x0 - 3.4, 29.6, boots)
-        f.line([(x1 - 1.6, hip), (x1 + 2.6, hip + 1.0)], trousers, 2.4)
-        f.line([(x1 + 2.6, hip + 1.0), (x1 + 2.4, 28.4)], shade(trousers, 0.9), 2.2)
-        f.rect(x1 + 1.2, 27.6, x1 + 4.6, 29.8, boots)
+        f.line([(h0 + 1.8, hip), (h0 - 1.0, 28.2)], trousers, 2.3)
+        f.line([(h0 - 1.0, 28.2), (h0 - 4.2, 28.6)], shade(trousers, 0.85), 2.0)
+        f.rect(h0 - 5.8, 27.6, h0 - 3.4, 29.6, boots)
+        f.line([(h1 - 1.6, hip), (h1 + 2.6, hip + 1.0)], trousers, 2.4)
+        f.line([(h1 + 2.6, hip + 1.0), (h1 + 2.4, 28.4)], shade(trousers, 0.9), 2.2)
+        f.rect(h1 + 1.2, 27.6, h1 + 4.6, 29.8, boots)
     else:
-        f.line([(x0 + 1.6, hip), (x0 + 0.4, 27.6)], shade(trousers, 0.9), 2.3)
-        f.line([(x1 - 1.4, hip), (x1 + 0.6, 27.6)], trousers, 2.3)
-        f.rect(x0 - 0.9, 27.4, x0 + 2.3, 29.8, boots)
-        f.rect(x1 - 0.8, 27.4, x1 + 2.6, 29.8, boots)
+        f.line([(h0 + 1.6, hip), (h0 + 0.4, 27.6)], shade(trousers, 0.9), 2.3)
+        f.line([(h1 - 1.4, hip), (h1 + 0.6, 27.6)], trousers, 2.3)
+        f.rect(h0 - 0.9, 27.4, h0 + 2.3, 29.8, boots)
+        f.rect(h1 - 0.8, 27.4, h1 + 2.6, 29.8, boots)
         if nation == "usa" and not crew:
-            f.rect(x0 - 0.6, 25.6, x0 + 1.9, 27.6, (160, 146, 104))                    # canvas leggings
-            f.rect(x1 - 0.4, 25.6, x1 + 2.2, 27.6, (160, 146, 104))
+            f.rect(h0 - 0.6, 25.6, h0 + 1.9, 27.6, (160, 146, 104))                    # canvas leggings
+            f.rect(h1 - 0.4, 25.6, h1 + 2.2, 27.6, (160, 146, 104))
     # torso (a greatcoat hangs to the knee)
-    f.rect(x0, top, x1, hip + 0.6, jacket)
+    if lean:
+        f.poly([(x0, top), (x1, top), (h1, hip + 0.6), (h0, hip + 0.6)], jacket)
+    else:
+        f.rect(x0, top, x1, hip + 0.6, jacket)
     if coat in ("coat", "smock") and not kneel:
-        f.poly([(x0, hip - 0.5), (x1, hip - 0.5), (x1 + 1.4, hip + 5.6), (x0 - 1.2, hip + 5.6)], jacket)
-    f.rect(x0, top, x0 + 1.4, hip + 0.6, shade(jacket, 0.82))                          # shading at the back
-    _torso_details(f, key, x0, top, x1, hip, webc, coat)
+        f.poly([(h0, hip - 0.5), (h1, hip - 0.5), (h1 + 1.4, hip + 5.6), (h0 - 1.2, hip + 5.6)], jacket)
+    if lean:
+        f.poly([(x0, top), (x0 + 1.4, top), (h0 + 1.4, hip + 0.6), (h0, hip + 0.6)], shade(jacket, 0.82))
+    else:
+        f.rect(x0, top, x0 + 1.4, hip + 0.6, shade(jacket, 0.82))                      # shading at the back
+    m0, m1 = (x0 + h0) / 2, (x1 + h1) / 2
+    _torso_details(f, key, m0, top, m1, hip, webc, coat)
     if medic:
         f.rect(x0 + 0.6, top + 2.2, x0 + 3.2, top + 3.8, WHITE)                        # armband
         f.rect(x0 + 1.5, top + 2.4, x0 + 2.3, top + 3.6, RED)
     # head
-    hx, hy = 16.2 + (0.8 if aim else 0), top - 3.3 * KH
+    hx, hy = 16.2 + lean * 1.15 + (0.8 if aim else 0), top - 3.3 * KH
+    if act in ("reload", "treat", "dig", "duck"):
+        hx, hy = hx + 0.6, hy + 0.9 + (1.2 if act == "duck" else 0.0)                  # looking down at his hands
+    if act == "hit" and fr == 2:
+        hx, hy = hx - 1.6, hy - 0.4
     rear_sh = (x0 + 2.2, top + 1.6)
     front_sh = (x1 - 1.2, top + 1.4)
     if hands_up:
         _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
         _arm(f, rear_sh, (x0 + 0.4, top - 8.0), jacket, skin)
         _arm(f, front_sh, (x1 + 0.6, top - 8.2), jacket, skin)
+        return
+    # the things a man does with his hands that aren't holding a weapon
+    if act == "dig":
+        _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
+        hand, ang = (((x1 + 1.6, top - 0.6), -1.15), ((x1 + 2.8, hip + 1.4), 0.95), ((x1 + 1.8, hip - 2.2), 0.3))[fr % 3]
+        f.part((hand[0] - 2.0 * math.cos(ang), hand[1] - 2.0 * math.sin(ang)), ang, weapon_parts("shovel")[0], WU, WV)
+        _arm(f, rear_sh, (hand[0] - 3.4 * math.cos(ang), hand[1] - 3.4 * math.sin(ang)), jacket, skin)
+        _arm(f, front_sh, hand, jacket, skin)
+        return
+    if act == "throw":
+        _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
+        if fr % 2 == 0:                      # wound up, the bomb behind his ear
+            hand = (x0 - 2.8, top - 3.6)
+            _arm(f, front_sh, (x1 + 3.4, top + 3.6), jacket, skin)
+            _arm(f, rear_sh, hand, jacket, skin)
+            f.ell(hand[0] - 1.3, hand[1] - 2.2, hand[0] + 1.1, hand[1] + 0.2, (58, 68, 48))
+        else:                                # and gone: the arm through, the other back for balance
+            _arm(f, rear_sh, (x0 - 1.8, hip - 0.6), jacket, skin)
+            _arm(f, front_sh, (x1 + 5.4, top - 2.6), jacket, skin)
+        return
+    if act == "treat":
+        _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
+        st = fr % 4
+        if st < 2:                           # the dressing: unrolled and bound on
+            a1, a2 = (x1 + 3.6, 25.4 + st * 1.3), (x1 + 1.4, 26.8 - st * 1.1)
+            _arm(f, rear_sh, a2, jacket, skin)
+            _arm(f, front_sh, a1, jacket, skin)
+            f.rect(a1[0] - 0.4, a1[1] + 0.6, a1[0] + 2.4, a1[1] + 1.8, WHITE)
+        elif st == 2:                        # the tourniquet: both hands hauling it tight
+            a1, a2 = (x1 + 4.4, 25.0), (x1 + 0.2, 24.2)
+            _arm(f, rear_sh, a2, jacket, skin)
+            _arm(f, front_sh, a1, jacket, skin)
+            f.line([a2, a1], (60, 50, 40), 0.5)
+        else:                                # morphine: the syrette held up to the light, then in
+            a1, a2 = (x1 + 2.2, top - 1.6), (x1 + 3.4, 26.2)
+            _arm(f, rear_sh, a2, jacket, skin)
+            _arm(f, front_sh, a1, jacket, skin)
+            f.line([(a1[0], a1[1] - 0.4), (a1[0] + 0.4, a1[1] - 2.6)], (226, 226, 216), 0.45)
+        return
+    if act == "drag":
+        _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
+        # the man he's hauling: by the collar, heels trailing (which way round depends on the stride)
+        sag = 0.5 * (fr % 2)
+        f.line([(x1 + 9.5, 28.6), (x1 + 13.2, 29.0 + sag)], (96, 92, 80), 2.0)         # legs
+        f.ell(x1 + 3.4, 25.6 + sag, x1 + 10.4, 29.8 + sag, (104, 100, 86))             # body
+        f.ell(x1 + 2.2, 24.2 + sag, x1 + 5.2, 27.2 + sag, skin)                        # head, lolling
+        _arm(f, rear_sh, (x1 + 3.0, hip + 3.4 + sag), jacket, skin)                    # both hands in his webbing
+        _arm(f, front_sh, (x1 + 4.2, hip + 4.2 + sag), jacket, skin)
+        return
+    if act == "mortar":
+        _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
+        # the tube on its baseplate in front of him; a bomb held over the muzzle, then dropped and his head turned away
+        f.line([(x1 + 4.6, 28.6), (x1 + 7.8, 18.4)], (70, 78, 60), 1.7)
+        f.rect(x1 + 3.2, 28.2, x1 + 6.4, 29.6, (50, 54, 44))
+        f.line([(x1 + 7.2, 20.4), (x1 + 9.6, 28.8)], (50, 54, 44), 0.5)
+        if fr % 2 == 0:
+            hand = (x1 + 7.6, 16.6)
+            f.ell(hand[0] - 0.9, hand[1] - 2.8, hand[0] + 0.9, hand[1] - 0.2, (60, 66, 52))
+            _arm(f, rear_sh, (hand[0] - 1.0, hand[1] + 0.6), jacket, skin)
+            _arm(f, front_sh, hand, jacket, skin)
+        else:
+            _arm(f, rear_sh, (x0 + 1.0, top - 1.0), jacket, skin)            # hands to his ears
+            _arm(f, front_sh, (x1 - 0.6, top - 1.4), jacket, skin)
+            if f.glow is None:
+                f.glow = Fig()
+            _flash(f, x1 + 8.2, 16.6, -1.2)
+        return
+    if act == "feed":
+        _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
+        a1 = (x1 + 5.0, 24.6 - fr % 2 * 1.2)
+        f.line([(x1 + 1.0, 26.6 + fr % 2), (a1[0] + 2.4, a1[1] + 0.4)], (160, 128, 56), 0.9)       # the belt, fed flat
+        _arm(f, rear_sh, (x1 + 1.4, 26.2 + fr % 2), jacket, skin)
+        _arm(f, front_sh, a1, jacket, skin)
+        return
+    if act == "work":
+        _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
+        a1, a2 = (x1 + 4.2, 26.2 - fr % 2 * 1.6), (x1 + 2.0, 27.0)
+        _arm(f, rear_sh, a2, jacket, skin)
+        _arm(f, front_sh, a1, jacket, skin)
+        f.line([(a1[0], a1[1]), (a1[0] + 2.2, a1[1] + 1.0 - fr % 2 * 1.8)], (60, 60, 64), 0.6)    # cutters, or the fuse
+        return
+    if act == "salute":
+        _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
+        _arm(f, rear_sh, (x0 + 0.8, hip - 0.6), jacket, skin)
+        f.line([front_sh, (x1 + 3.2, top + 0.6), (hx + 2.6, hy - 0.6)], shade(jacket, 0.92), 1.8)   # elbow out, hand to the brim
+        f.ell(hx + 1.8, hy - 1.5, hx + 3.6, hy + 0.3, skin)
+        return
+    if act == "melee":
+        _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
+        if wshape in ("none",) or wshape in SHOULDER:
+            _arm(f, rear_sh, (x0 - 1.0, top + 2.0), jacket, skin)
+            _arm(f, front_sh, ((x1 + 2.0, top + 1.0), (x1 + 6.0, top + 2.4))[fr % 2], jacket, skin)       # fists
+        else:
+            grip, ang = (((x0 + 1.6, top + 0.4), -0.9), ((x1 + 2.4, top + 3.4), 0.12))[fr % 2]     # butt back, then the lunge
+            _weapon(f, key, grip, ang)
+            _arm(f, rear_sh, grip, jacket, skin)
+            _arm(f, front_sh, (grip[0] + 4.0 * math.cos(ang), grip[1] + 4.0 * math.sin(ang)), jacket, skin)
+        return
+    if act == "signal":
+        _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
+        sig, k = (fr // 2) % 4, fr % 2
+        hand = ((x1 + 5.6, top + 2.4 - k * 3.4),          # advance: the arm swept forward and up
+                (x0 + 3.8, top - 8.4 + k * 0.8),          # halt: the fist straight up
+                (x1 + 5.0, hip - 4.6 + k * 3.4),          # down: the flat hand pressing at the ground
+                (x0 + 2.0 + k * 4.0, top - 7.6))[sig]     # on me: the hand circling over his head
+        low = (x0 + 3.0, hip - 0.2)
+        if wshape not in ("none",) and wshape not in SHOULDER:
+            _weapon(f, key, low, 0.3 if wshape not in ("pistol", "katana", "sword", "knife") else 1.0)
+        _arm(f, rear_sh, low, jacket, skin)
+        _arm(f, front_sh, hand, jacket, skin, 2.0)
+        return
+    if act == "hit":
+        _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
+        if fr == 1:
+            _arm(f, rear_sh, (x0 - 1.6, hip + 1.0), jacket, skin)
+            _arm(f, front_sh, (x1 + 2.6, hip + 4.6), jacket, skin)                     # a hand going down to the leg
+        else:
+            _arm(f, rear_sh, (x0 - 3.6, top - 2.6), jacket, skin)                      # arms flung out
+            _arm(f, front_sh, (x1 + 4.0, top - 1.6 + fr), jacket, skin)
+            if wshape not in ("none",) and wshape not in SHOULDER:
+                _weapon(f, key, (x1 + 4.6, top + 1.6), 1.2)                            # the weapon leaving his hand
+        return
+    if act == "flee":
+        _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
+        sw = (1.0, 0.0, -1.0, 0.0)[fr % 4]
+        hand = (x0 - 1.4 + sw * 1.6, top + 6.6)
+        if wshape not in ("none",) and wshape not in SHOULDER:
+            _weapon(f, key, hand, 0.9)                                                 # the rifle dragged by its small
+        _arm(f, rear_sh, hand, jacket, skin)
+        _arm(f, front_sh, (x1 + 2.4 - sw * 2.2, top + 4.2 + sw * 1.2), jacket, skin)
         return
     # the weapon and the arms that hold it
     if wshape in SHOULDER:
@@ -649,33 +968,64 @@ def _upright(f, key, jacket, trousers, helmc, webc, boots, skin):
         _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
         _weapon(f, key, (grip[0] - 1.2, grip[1] - 1.8), ang)
         _arm(f, front_sh, (grip[0] + 2.6, grip[1] + 0.8), jacket, skin)
+        if act == "fire":
+            _flash(f, grip[0] - 1.2 + _muzzle(wshape) * WU, grip[1] - 1.8)
         return
     _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
     if wshape == "none":
-        _arm(f, rear_sh, (x0 + 0.8, hip - 0.6), jacket, skin)
-        _arm(f, front_sh, (x1 + 0.4, hip - 0.4), jacket, skin)
+        if act == "shout":
+            _arm(f, rear_sh, (x0 + 0.8, hip - 0.6), jacket, skin)
+            _arm(f, front_sh, (x1 + 4.2, top - 1.6 - fr * 1.6), jacket, skin)
+            return
+        sw = (1.0, 0.0, -1.0, 0.0)[fr % 4] if step is not None else 0.0                # arms swing against the legs
+        _arm(f, rear_sh, (x0 + 0.8 + sw * 1.8, hip - 0.6), jacket, skin)
+        _arm(f, front_sh, (x1 + 0.4 - sw * 1.8, hip - 0.4), jacket, skin)
         return
     heavy = wshape in HEAVY
     one_hand = wshape in ("pistol", "katana", "sword", "knife")
+    if act == "shout":
+        hand = (x0 + 3.0, hip - 0.2)
+        _weapon(f, key, hand, 0.3 if not one_hand else 1.0)                            # the weapon at the trail in one hand
+        _arm(f, rear_sh, hand, jacket, skin)
+        _arm(f, front_sh, (x1 + 4.2, top - 1.6 - fr * 1.6), jacket, skin)              # and the other waving them on
+        return
     if one_hand:
         if aim or wshape in ("katana", "sword"):
             hand = (x1 + 5.2, top + 1.8) if aim else (x1 + 2.8, top - 1.0)
             ang = 0.0 if wshape == "pistol" else (-1.1 if not aim else -0.5)
+            if act == "fire":
+                hand, ang = (hand[0] - (0.9, 0.3)[fr % 2], hand[1] - (0.8, 0.2)[fr % 2]), ang - (0.3, 0.1)[fr % 2]
         else:
             hand = (x1 + 1.0, hip - 0.8)
             ang = 1.0
         _arm(f, rear_sh, (x0 + 0.8, hip - 0.6), jacket, skin)
         _weapon(f, key, hand, ang)
         _arm(f, front_sh, hand, jacket, skin)
+        if act == "fire" and wshape == "pistol":
+            _flash(f, hand[0] + _muzzle(wshape) * WU * math.cos(ang), hand[1] + _muzzle(wshape) * WU * math.sin(ang), ang)
+        return
+    if act == "reload":
+        grip = (x0 + 3.6, hip - 2.4)
+        ang = -0.95                                                                    # muzzle up, the breech under his eyes
+        _weapon(f, key, grip, ang)
+        _arm(f, rear_sh, grip, jacket, skin)
+        if fr % 2 == 0:
+            _arm(f, front_sh, (grip[0] + 2.2 * math.cos(ang) + 0.6, grip[1] + 2.2 * math.sin(ang)), jacket, skin)
+        else:
+            _arm(f, front_sh, (x1 - 0.4, hip - 1.4), jacket, skin)                     # a hand to the pouch
         return
     if aim:
         # shouldered: stock in the shoulder, sighting along the barrel
         grip = (x1 + 0.6, top + 1.4)
         ang = 0.02
+        if act == "fire":                                                              # the kick: back and up
+            grip, ang = (grip[0] - (0.5, 0.2)[fr % 2], grip[1] - (0.3, 0.0)[fr % 2]), (-0.11, -0.04)[fr % 2]
         _weapon(f, key, grip, ang)
         _arm(f, rear_sh, (grip[0] + 0.2, grip[1] + 0.8), jacket, skin)
         g2 = _grip2(wshape)
         _arm(f, front_sh, (grip[0] + min(g2, 7.0), grip[1] + 1.0), jacket, skin)
+        if act == "fire":
+            _flash(f, grip[0] + _muzzle(wshape) * WU * math.cos(ang), grip[1] + _muzzle(wshape) * WU * math.sin(ang), ang)
     else:
         # port arms / carried low for the heavy ones
         if heavy:
@@ -684,58 +1034,183 @@ def _upright(f, key, jacket, trousers, helmc, webc, boots, skin):
         else:
             grip = (x0 + 3.4, hip - 1.2)
             ang = -0.72
+        if act == "run":                                                               # at the trail, pumping with the stride
+            grip, ang = (x0 + 3.0, hip - 1.6 + (0.0, 1.0, 0.0, 1.0)[fr % 4]), -0.16 + (0.0, 0.1, 0.0, 0.1)[fr % 4]
+        elif step is not None:
+            grip = (grip[0], grip[1] + (0.0, 0.5, 0.0, 0.5)[fr % 4])
         _weapon(f, key, grip, ang)
         _arm(f, rear_sh, grip, jacket, skin)
         g2 = min(_grip2(wshape), 6.5)
         _arm(f, front_sh, (grip[0] + g2 * math.cos(ang), grip[1] + g2 * math.sin(ang)), jacket, skin)
 
 
-def _prone(f, key, jacket, trousers, helmc, webc, boots, skin):
+def _prone(f, key, jacket, trousers, helmc, webc, boots, skin, act="", fr=0):
     (nation, clim, crew, skin_i, helm, wshape, sling, back, rigk, coat, stick, frag, binos, shovel, medic,
      bandaged, bleeding, pose, face) = key
     y = 24.6
+    crawl = act == "crawl"
+    sh = (0.0, 1.2, 0.0, -1.0)[fr % 4] if crawl else 0.0       # the body hitching forward and settling
+    breath = 0.7 if act == "idle" and fr else 0.0
     # legs out behind, boots at the left
-    f.line([(4.0, y + 1.6), (13.0, y + 1.0)], trousers, 2.2)
-    f.line([(4.6, y + 3.2), (13.0, y + 2.4)], shade(trousers, 0.88), 2.0)
-    f.rect(1.4, y + 0.4, 4.4, y + 2.6, boots)
-    f.rect(2.0, y + 2.4, 5.0, y + 4.4, boots)
+    if crawl and fr % 2 == 0:
+        # one knee drawn up to push (which one, turn about)
+        up, lo = ((y + 1.0, y + 2.4), (y + 2.4, y + 1.0))[(fr // 2) % 2]
+        f.line([(4.6, lo + 0.8), (13.0 + sh, lo)], shade(trousers, 0.88), 2.0)
+        f.rect(1.8, lo - 0.2, 4.8, lo + 2.0, boots)
+        f.line([(13.0 + sh, up), (8.4, up - 3.6), (6.2, up - 0.4)], trousers, 2.2)
+        f.rect(4.4, up - 1.4, 7.2, up + 0.8, boots)
+    else:
+        f.line([(4.0 + sh, y + 1.6), (13.0 + sh, y + 1.0)], trousers, 2.2)
+        f.line([(4.6 + sh, y + 3.2), (13.0 + sh, y + 2.4)], shade(trousers, 0.88), 2.0)
+        f.rect(1.4 + sh, y + 0.4, 4.4 + sh, y + 2.6, boots)
+        f.rect(2.0 + sh, y + 2.4, 5.0 + sh, y + 4.4, boots)
     # body along the ground
-    f.ell(11.5, y - 2.2, 22.5, y + 3.2, jacket)
+    f.ell(11.5 + sh, y - 2.2 - breath, 22.5 + sh, y + 3.2, jacket)
     if back in ("radio", "rocketbag", "pack", "tornister", "sack", "flamer"):
         col = {"radio": (78, 84, 58), "flamer": (110, 110, 98), "rocketbag": (104, 96, 66)}.get(back, shade(webc, 0.78))
-        f.ell(13.0, y - 4.4, 20.0, y - 0.6, col)
+        f.ell(13.0 + sh, y - 4.4 - breath, 20.0 + sh, y - 0.6 - breath, col)
         if back == "radio":
-            f.line([(14.5, y - 4.0), (9.0, y - 12.5)], (36, 36, 36), 0.35)
+            f.line([(14.5 + sh, y - 4.0), (9.0 + sh, y - 12.5)], (36, 36, 36), 0.35)
     if rigk != "none":
-        f.rect(12.2, y + 0.4, 21.6, y + 1.3, webc if rigk != "leather" else (44, 38, 32))
+        f.rect(12.2 + sh, y + 0.4, 21.6 + sh, y + 1.3, webc if rigk != "leather" else (44, 38, 32))
     if medic:
-        f.rect(16.0, y - 1.4, 18.4, y + 0.0, WHITE)
-        f.rect(16.8, y - 1.2, 17.6, y - 0.2, RED)
+        f.rect(16.0 + sh, y - 1.4, 18.4 + sh, y + 0.0, WHITE)
+        f.rect(16.8 + sh, y - 1.2, 17.6 + sh, y - 0.2, RED)
     if bleeding:
-        f.ell(15.0, y + 1.6, 19.5, y + 4.6, (140, 10, 10))
-    # head up, looking forward
-    _head(f, 24.4, y - 2.0, skin, helm, helmc, medic, bandaged, nation, k=1.2)
-    if wshape not in ("none",):
+        f.ell(15.0 + sh, y + 1.6, 19.5 + sh, y + 4.6, (140, 10, 10))
+    # head up, looking forward (down between heaves when he's crawling)
+    _head(f, 24.4 + sh * 0.6, y - 2.0 + (0.9 if crawl and fr % 2 else 0.0) + breath * 0.5, skin, helm, helmc, medic,
+          bandaged, nation, k=1.2)
+    kick = (1.0, 0.3)[fr % 2] if act == "fire" else 0.0
+    if act == "reload" and wshape not in ("none",) and wshape not in SHOULDER:
+        # rolled half on his side, the breech drawn back under his chin
+        parts, _ = weapon_parts(wshape)
+        f.part((19.6, y + 0.2), -0.42, parts, WU * 0.85, WV)
+        f.ell(19.2, y - 0.4, 21.0, y + 1.4, skin)
+        hx_, hy_ = ((22.6, y - 1.2), (18.4, y + 2.0))[fr % 2]              # a hand at the breech, then at the pouch
+        f.line([(20.0, y + 0.6), (hx_, hy_)], shade(jacket, 0.92), 1.6)
+        f.ell(hx_ - 0.9, hy_ - 0.9, hx_ + 0.9, hy_ + 0.9, skin)
+    elif act == "hit":
+        f.ell(14.0, y - 4.4, 18.4, y - 1.0, (150, 12, 12))                 # he jerks, and it shows on his back
+        f.line([(21.0, y + 0.6), (27.6, y - 2.6)], shade(jacket, 0.92), 1.8)
+        f.ell(26.8, y - 3.4, 28.6, y - 1.6, skin)
+    elif wshape not in ("none",):
         parts, _ = weapon_parts(wshape)
         if wshape in SHOULDER:
-            f.part((19.5, y - 3.6), 0.0, parts, WU, WV)
+            f.part((19.5 + sh - kick, y - 3.6), 0.0, parts, WU, WV)
+            if act == "fire":
+                _flash(f, 19.5 + _muzzle(wshape) * WU, y - 3.6)
         else:
-            f.part((21.6, y + 0.6), -0.05, parts, WU * 0.85, WV)
-        f.ell(22.0, y + 0.2, 23.8, y + 2.0, skin)          # hands on the weapon
-        f.ell(25.8, y + 0.4, 27.4, y + 2.0, skin)
+            f.part((21.6 + sh * 0.6 - kick, y + 0.6 - kick * 0.3), -0.05, parts, WU * 0.85, WV)
+            if act == "fire":
+                _flash(f, 21.6 + _muzzle(wshape) * WU * 0.85, y + 0.2, -0.05)
+        f.ell(22.0 + sh * 0.6 - kick, y + 0.2, 23.8 + sh * 0.6 - kick, y + 2.0, skin)          # hands on the weapon
+        f.ell(25.8 + sh * 0.6 - kick, y + 0.4, 27.4 + sh * 0.6 - kick, y + 2.0, skin)
+    elif crawl:
+        reach = (2.4, 0.8, -0.6, 0.8)[fr % 4]                 # an elbow, then the other
+        f.line([(21.0 + sh, y + 1.0), (25.6 + reach, y + 2.6)], shade(jacket, 0.92), 1.8)
+        f.ell(25.0 + reach, y + 1.8, 26.8 + reach, y + 3.6, skin)
 
 
-def _downed(f, key, jacket, trousers, helmc, webc, boots, skin):
+def _downed(f, key, jacket, trousers, helmc, webc, boots, skin, act="", fr=0):
     (nation, clim, crew, skin_i, helm, wshape, sling, back, rigk, coat, stick, frag, binos, shovel, medic,
      bandaged, bleeding, pose, face) = key
     y = 24.0
+    w = fr % 3 if act == "writhe" else 0
     f.ell(8.0, y - 1.5, 26.0, y + 6.0, (120, 12, 12))       # blood under him
     f.line([(4.0, y + 2.4), (13.0, y + 1.2)], trousers, 2.2)
-    f.line([(5.0, y + 0.2), (12.5, y + 1.8)], shade(trousers, 0.88), 2.0)   # one knee drawn up
+    if w == 0:
+        f.line([(5.0, y + 0.2), (12.5, y + 1.8)], shade(trousers, 0.88), 2.0)   # one knee drawn up
+        f.rect(3.0, y - 1.0, 6.0, y + 1.0, boots)
+    else:
+        # the knee coming up and going down again: he can't lie still
+        kx, ky, bx = ((8.6, y - 3.4, 6.4), (9.8, y - 2.0, 5.2))[w - 1]
+        f.line([(12.5, y + 1.8), (kx, ky), (bx, y + 0.6)], shade(trousers, 0.88), 2.0)
+        f.rect(bx - 2.2, y - 0.6, bx + 0.6, y + 1.6, boots)
     f.rect(2.0, y + 1.2, 5.0, y + 3.4, boots)
-    f.rect(3.0, y - 1.0, 6.0, y + 1.0, boots)
-    f.ell(11.5, y - 2.2, 22.5, y + 3.2, jacket)
-    f.ell(15.0, y - 2.6, 19.0, y + 0.2, skin)                # a hand pressed to the wound
+    f.ell(11.5, y - 2.2 - (0.5 if w == 1 else 0.0), 22.5, y + 3.2, jacket)
+    hx = (15.0, 16.2, 14.2)[w]
+    f.ell(hx, y - 2.6 - (0.6 if w == 2 else 0.0), hx + 4.0, y + 0.2, skin)   # a hand pressed to the wound
     if bandaged:
         f.rect(14.0, y - 0.6, 18.0, y + 0.6, WHITE)
-    _head(f, 24.4, y + 0.2, skin, helm, helmc, medic, False, nation, k=1.2)
+    _head(f, 24.4 - (0.5 if w == 2 else 0.0), y + 0.2 - (0.0, 1.5, 0.6)[w], skin, helm, helmc, medic, False, nation, k=1.2)
+
+
+def _asleep(f, key, jacket, trousers, helmc, webc, boots, skin, fr=0):
+    """Curled on his side, the helmet tipped over his face; the only thing moving is his breathing."""
+    (nation, clim, crew, skin_i, helm, wshape, sling, back, rigk, coat, stick, frag, binos, shovel, medic,
+     bandaged, bleeding, pose, face) = key
+    y = 24.4
+    up = 0.9 * (fr % 2)
+    f.line([(13.0, y + 1.6), (8.6, y - 0.6), (4.8, y + 2.4)], trousers, 2.3)      # knees drawn up
+    f.line([(13.0, y + 2.6), (9.0, y + 1.2), (5.6, y + 3.6)], shade(trousers, 0.88), 2.0)
+    f.rect(2.6, y + 1.6, 5.6, y + 3.6, boots)
+    f.rect(3.6, y + 3.0, 6.6, y + 4.8, boots)
+    f.ell(11.0, y - 2.4 - up, 22.5, y + 3.6, jacket)
+    f.ell(12.0, y - 2.4 - up, 21.0, y + 0.2, shade(jacket, 1.08))                  # the shoulder that rises and falls
+    blanket = (104, 98, 84) if nation not in ("germany", "finland") else (92, 94, 92)
+    f.poly([(5.4, y + 0.2), (13.0, y - 2.0 - up), (20.6, y - 2.2 - up), (21.6, y + 3.8), (5.8, y + 4.6)], blanket)   # his blanket
+    f.line([(8.0, y + 1.0), (19.6, y - 0.6 - up)], shade(blanket, 0.82), 0.5)
+    if rigk != "none":
+        f.rect(12.4, y + 1.2, 21.4, y + 2.0, webc if rigk != "leather" else (44, 38, 32))
+    f.line([(20.0, y + 0.4), (24.6, y + 3.0)], shade(jacket, 0.92), 1.8)           # an arm under his head
+    _head(f, 24.6, y + 0.8, skin, helm, helmc, medic, bandaged, nation, k=1.15)
+    if wshape not in ("none",) and wshape not in SHOULDER:
+        f.part((9.0, y + 6.0), -0.04, weapon_parts(wshape)[0], WU * 0.8, WV * 0.9)   # his weapon beside him
+
+
+def _swim(f, key, jacket, helmc, skin, fr=0):
+    """Head and shoulders above the water, and an arm coming over."""
+    (nation, clim, crew, skin_i, helm, wshape, sling, back, rigk, coat, stick, frag, binos, shovel, medic,
+     bandaged, bleeding, pose, face) = key
+    y = 21.0 + (0.5 if fr % 2 else 0.0)
+    water = (196, 220, 240)
+    f.ell(9.0, y + 0.4, 21.5, y + 5.6, jacket)
+    hand = ((25.6, y - 2.2), (23.4, y + 2.6), (8.0, y + 2.0), (11.0, y - 3.4))[fr % 4]
+    f.line([(18.4, y + 1.6), hand], shade(jacket, 0.92), 1.8)
+    f.ell(hand[0] - 0.9, hand[1] - 0.9, hand[0] + 0.9, hand[1] + 0.9, skin)
+    _head(f, 21.4, y - 1.4, skin, helm, helmc, medic, bandaged, nation, k=1.2)
+    for k, (xa, xb) in enumerate(((5.0, 13.0), (10.5, 20.5), (17.5, 27.0))):
+        o = (0.0, 1.0, 0.4, -0.8)[(fr + k) % 4]
+        f.line([(xa + o, y + 4.6 + k % 2), (xb + o, y + 4.6 + k % 2)], water, 0.9)
+    f.line([(7.0, y + 6.6), (25.0, y + 6.6)], shade(water, 0.9), 0.7)
+
+
+def _sitting(f, key, jacket, trousers, helmc, webc, boots, skin, fr=0):
+    """Off his feet in a quiet hour: resting (0, 1), writing a letter on his knee (2, 3), or minding a brew (4, 5)."""
+    (nation, clim, crew, skin_i, helm, wshape, sling, back, rigk, coat, stick, frag, binos, shovel, medic,
+     bandaged, bleeding, pose, face) = key
+    what, k = fr // 2, fr % 2
+    seat = 25.4
+    top = 16.2 + (0.6 * k if what == 0 else 0.0)
+    x0, x1 = 10.6, 17.6
+    _back(f, key, x0 + 0.8, top, jacket, webc)
+    # legs out in front, knees up
+    f.line([(x1 - 1.0, seat), (x1 + 4.4, seat - 3.4), (x1 + 7.6, 27.8)], shade(trousers, 0.88), 2.2)
+    f.line([(x1 - 1.0, seat + 0.6), (x1 + 5.4, seat - 2.6), (x1 + 8.8, 28.0)], trousers, 2.3)
+    f.rect(x1 + 6.6, 27.4, x1 + 9.6, 29.6, boots)
+    f.rect(x1 + 7.8, 27.6, x1 + 10.9, 29.8, boots)
+    f.poly([(x0, top), (x1, top), (x1 + 0.4, seat + 1.8), (x0 - 0.6, seat + 1.8)], jacket)
+    f.poly([(x0, top), (x0 + 1.4, top), (x0 + 0.8, seat + 1.8), (x0 - 0.6, seat + 1.8)], shade(jacket, 0.82))
+    _torso_details(f, key, x0, top, x1, seat + 1.0, webc, coat)
+    hx, hy = 14.8 + (0.8 if what else 0.0), top - 3.3 * KH + (0.9 if what else 0.0)
+    _head(f, hx, hy, skin, helm, helmc, medic, bandaged, nation)
+    rear_sh, front_sh = (x0 + 2.2, top + 1.6), (x1 - 1.2, top + 1.4)
+    if what == 0:                                    # arms on his knees, the rifle across them
+        if wshape not in ("none",) and wshape not in SHOULDER:
+            _weapon(f, key, (x1 - 0.6, seat - 2.6), -0.1)
+        _arm(f, rear_sh, (x1 + 1.6, seat - 2.4), jacket, skin)
+        _arm(f, front_sh, (x1 + 4.4, seat - 3.0), jacket, skin)
+    elif what == 1:                                  # a sheet of paper on his knee and a pencil going across it
+        f.rect(x1 + 2.4, seat - 5.0, x1 + 6.2, seat - 3.4, (232, 228, 212))
+        _arm(f, rear_sh, (x1 + 2.6, seat - 3.6), jacket, skin)
+        _arm(f, front_sh, (x1 + 3.6 + 1.8 * k, seat - 4.6), jacket, skin)
+        f.line([(x1 + 3.6 + 1.8 * k, seat - 4.8), (x1 + 4.2 + 1.8 * k, seat - 6.6)], (70, 50, 30), 0.35)
+    else:                                            # a mess tin on a few sticks, and a mug coming up
+        f.rect(26.0, 24.6, 30.0, 26.6, (120, 124, 120))
+        f.poly([(25.6, 29.4), (27.2, 26.8 - k), (28.4, 28.2), (29.4, 26.6 + k), (30.6, 29.4)], (255, 150, 40))
+        f.poly([(26.8, 29.4), (27.8, 27.8 + k), (29.2, 29.4)], (255, 226, 110))
+        _arm(f, rear_sh, (x1 + 1.6, seat - 2.4), jacket, skin)
+        hand = (hx + 3.4, hy + 2.6) if k else (x1 + 4.6, seat - 3.6)
+        _arm(f, front_sh, hand, jacket, skin)
+        f.rect(hand[0] - 0.4, hand[1] - 1.8, hand[0] + 1.6, hand[1] + 0.2, (150, 154, 150))

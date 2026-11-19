@@ -129,8 +129,10 @@ def grappling(game, a):
     if gid is None:
         return None
     o = next((x for x in game.actors if x.id == gid), None)
-    if o is None or not o.alive or o.downed or max(abs(o.x - a.x), abs(o.y - a.y)) > 1 or o.ai.get("grapple") != a.id:
+    if o is None or not o.alive or o.downed or max(abs(o.x - a.x), abs(o.y - a.y)) > 1 or o.z != a.z or \
+            o.ai.get("grapple") != a.id:              # (a man who has gone through the floor is out of the clinch)
         a.ai.pop("grapple", None)
+        a.ai.pop("choked", None)
         return None
     return o
 
@@ -138,6 +140,8 @@ def grappling(game, a):
 def _release(a, b):
     a.ai.pop("grapple", None)
     b.ai.pop("grapple", None)
+    a.ai.pop("choked", None)                 # (the hold is broken: he has his breath back)
+    b.ai.pop("choked", None)
 
 
 def surprised(game, target, attacker) -> bool:
@@ -176,8 +180,8 @@ def _arms_ok(a) -> float:
 
 def _fighting(a) -> float:
     """His skill at it, as it is now: training, wounds, wind, nerves."""
-    from .skills import level
-    s = level(a, "melee") + (1.5 if "brawler" in a.traits else 0)
+    from .skills import now
+    s = now(a, "melee") * 1.25 - 1.0 + (1.5 if "brawler" in a.traits else 0)     # (starved, frozen men fight worse)
     s *= _arms_ok(a)
     s -= a.suppression / 40
     if a.body.stunned:
@@ -251,6 +255,10 @@ def attack(game, a, target, move=None) -> int:
 def _attack(game, a, target, move=None):
     """One exchange.  Returns the time it took (moves)."""
     from .actions import face
+    if a.z != target.z:
+        if a.is_player:
+            game.msg("He is on another floor. You can't reach him from here.", "info")
+        return 100                                    # (nobody is bayoneted through a ceiling)
     face(a, target.x)
     rng = game.rng
     opts = moves_for(game, a, target)
@@ -292,10 +300,16 @@ def _attack(game, a, target, move=None):
         dx, dy = target.x - a.x, target.y - a.y
         nx, ny = target.x + dx, target.y + dy
         m = game.map
-        if m.in_bounds(nx, ny) and m.walk[nx, ny] and (nx, ny) not in game.soldier_at and (nx, ny) not in game.vehicle_at:
-            game.soldier_at.pop((target.x, target.y), None)
+        z = target.z
+        if z:
+            from .floors import floor_under
+            room = m.in_bounds(nx, ny) and floor_under(m, nx, ny, z)     # (upstairs: his own storey's floor)
+        else:
+            room = m.in_bounds(nx, ny) and m.walk[nx, ny] and (nx, ny) not in game.vehicle_at
+        if room and game.actor_at(nx, ny, z) is None:
+            game.pop_actor_at(target, target.x, target.y, z)
             target.x, target.y = nx, ny
-            game.soldier_at[(nx, ny)] = target
+            game.set_actor_at(target, nx, ny, z)
             game.note_move(target)
         if rng.random() < 0.35:
             target.stance = 2

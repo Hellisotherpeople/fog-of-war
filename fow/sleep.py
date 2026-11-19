@@ -60,7 +60,7 @@ def can(game, a) -> tuple[bool, str]:
         return False, "out cold"
     if a.suppression > 30:
         return False, "under fire"
-    if any(math.hypot(o.x - a.x, o.y - a.y) <= 8 for o in (game.seen_enemies(12) or ())):
+    if any(o.side != a.side and math.hypot(o.x - a.x, o.y - a.y) <= 8 for o in (game.seen_enemies(12) or ())):
         return False, "the enemy's too close"
     return True, ""
 
@@ -98,6 +98,9 @@ def begin(game, a, why="sleep") -> bool:
     a.moved_turn = game.turn
     if a.is_player:
         game.msg("You lie down and close your eyes. (N or Esc: get up)", "info")
+    else:
+        from .needs import tally
+        tally(game, "sleeps")
     return True
 
 
@@ -140,7 +143,8 @@ def act(game, a) -> int:
     if a.suppression > WAKE_SUPPRESSION:
         wake(game, a, "shot")
         return 100
-    close = [o for o in game.near(a.x, a.y, 12) if o.side != a.side and o.alive]
+    close = [o for o in game.near(a.x, a.y, 12) if o.side != a.side and o.active and not o.downed]
+    # (men on their feet: a prisoner sitting with his hands on his head, or a man lying shot, wakes nobody)
     if close and (any(abs(o.x - a.x) + abs(o.y - a.y) <= 10 for o in close) or game.turn % 3 == 0):
         # (the sentry's challenge, boots, a twig: it reaches you a moment late)
         if game.can_see(a.x, a.y) or any(abs(o.x - a.x) + abs(o.y - a.y) <= 6 for o in close):
@@ -174,6 +178,10 @@ def act(game, a) -> int:
         if parts:
             p = min(parts, key=lambda p: b.hp[p] / b.max[p])
             b.hp[p] = min(b.max[p], b.hp[p] + 1)
+    # enough: slept out (a man who lay down in daylight because he was falling over gets up when he isn't)
+    if a.fatigue <= 8 and debt(a) <= 40 and t - st["since"] > 1800 and not game.is_night():
+        wake(game, a, "enough")
+        return 100
     # enough: after about eight hours, or at first light
     if t - st["since"] > 28800 or (game.is_night() is False and 5 <= game.now().hour <= 7 and
                                    t - st["since"] > 1800 and game.rng.random() < 0.01):

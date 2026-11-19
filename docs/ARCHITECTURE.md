@@ -226,7 +226,9 @@ somewhere else.
 
 `Fires` (on `game.fires`, reached through `game.support.fires`) holds `Battery` and `Squadron`
 objects: gun batteries from each "artillery" installation, a mortar platoon per battalion in the
-line and in your sector, ships for the attacker of a landing, squadrons at airfields (or in the rear
+line and in your sector, ships for the attacker of a landing (a `ShipBattery` is a view of a
+`skysea.Ship` on `game.landing.ships`: her guns, her shells, her station; a carrier's air groups are
+`CarrierSquadron`s over the same `ship.air`), squadrons at airfields (or in the rear
 when there are none). Each has a sector, guns or aircraft, ammunition or readiness, and a name.
 `Support.request_fire` / `barrage` / `launch_sortie` keep their signatures and delegate. A mission
 is `battery.mission`: a target on your map (`("map", sector, (x, y))`) or another sector
@@ -262,17 +264,36 @@ is done, not through a central modifier:
 
 ## Vehicles: parts
 
-`vdamage.py`: every vehicle has `parts` (tracks, engine, transmission, fuel, gun, turret, optics,
-radio, one per machine gun, ammo), each 2 working / 1 damaged / 0 knocked out. The old flags
-`engine`, `tracks` and `gun_ok` are properties over them (and `__setstate__` migrates saves). A
-penetration picks one to three locations from a table for the face it came through; a location is
-a part or a crew seat. Crew seats: `crew_hit` puts the seat in `ai["seat_out"]` for 20-60 s, and
-`crew.manned` skips it until the crew has shifted across. The effects live where the work is done:
-`can_move` / `move_mult` in movement, `traverse` (power / hand / jammed / hull) in the gunnery,
-`gun_disp` and `reload_mult` in `vehicle_fire_main`, `mg_ok` in `vehicle_fire_mg`, `has_radio` via
-`command.vehicle_has_radio`, `optics_mult` in `senses.vehicle_eye`. Hatches: `v.buttoned`, set by
-`hatch_ai` (or the player commander); `exposed_hit` gives bullets and splinters a chance at an
-open-hatched commander.
+`vdamage.py`: every vehicle has `parts` (tracks, engine, transmission, radiator, fuel, gun, sight,
+turret ring, traverse, optics, radio, one per machine gun, ammo), each 2 working / 1 damaged / 0
+knocked out. `engine`, `tracks` and `gun_ok` are properties over them, and `hp` is a property too:
+`vdamage.health` works it out from `struct` (how much of the hull is shot away) and the parts, and
+setting it moves `struct` (`__setstate__` migrates saves from when `hp` was stored and adds the newer
+parts). Everything else that has happened to a vehicle is in `v.dmg`, a dict made on first use
+(`vdamage.rec`; `peek` reads without making it): `fire` {stage, where, since, cook}, `wounded` seats,
+`dead`, `hatch_stuck`, `hits` (zone, outcome, kind), `events` (the last eight, for the animation),
+`log` (the crew's lines), `killer`, `bailed`, `silent`, `burnt`, `turret_off`, `mended`.
+
+A hit is `vdamage.resolve` (called by `combat._hit_vehicle`, same signature plus `aim` and `cal`):
+`vlayout.strike` picks the zone, the angle off the plate and the side from the geometry of shooter,
+hull facing and turret facing; `vlayout.plate`/`effective` give the thickness (`data/vehicles.PLATES`
+for the well-known tanks, otherwise from the four armour figures); a ricochet, a bounce, a spalling
+near-miss or a penetration follows; a penetration walks `vlayout.path` (the things behind that plate,
+nearest first, by the vehicle's layout: drive front or rear, racks in sponson/floor/turret, wet
+stowage, fuel, which side the gunner sits). `break_part` applies consequences (`_rack_hit`,
+`_fuel_hit`, the slew of a thrown track), `crew_hit` hits the man in a seat (a real actor through
+`man_in`, otherwise the abstract crew: wounded stays, killed empties the seat via `ai["seat_out"]`).
+Fire is `ignite` / `burn` (one call a turn from `ai.vehicle_act` while `v.burning`) / `fight_fire` /
+`cook_off` / `blow_up`; getting out is `escapers` (hatches from `vlayout.hatch_of` and
+`data/vehicles.HATCHES`), used by `combat.abandon_vehicle` and `destroy_vehicle`. For the AI:
+`aim_point`, `can_hurt`, `worth_a_round`, `looks_dead`. For pictures: `anim_state(v, turn)`. For the
+interface: `vpanel.py` (side panel strip, the damage report, the `vstatus` picture key) and
+`visible_damage` / `far_damage` / `wreck_words`. The effects live where the work is done:
+`can_move` / `move_mult` / `stalls` in movement, `traverse` (power / hand / jammed / hull) in the
+gunnery, `gun_disp`, `reload_mult` and `fire_strain` in `vehicle_fire_main`, `mg_ok` in
+`vehicle_fire_mg`, `has_radio` via `command.vehicle_has_radio`, `optics_mult` in `senses.vehicle_eye`.
+Hatches: `v.buttoned`, set by `hatch_ai` (or the player commander); `exposed_hit` gives bullets and
+splinters a chance at an open-hatched commander.
 
 ## Seeing
 
@@ -310,6 +331,48 @@ Sprites are **painted by code** at 64 px (`sprites.py`): terrain textures per bi
 vehicles from their real footprints, and soldier figures built from what each man is actually
 wearing and carrying (`figures.py`), so a Soviet sniper in a winter smock looks like one. Nothing
 is loaded from image files except the fonts.
+
+The battlefield moves between turns (`anim.py`). Its clock is wall time, not turns: while nothing is
+pressed the main loop asks `PlayState.frame_interval` how long it may sleep and redraws about fifteen
+times a second (four with Options > Animation off, or the window unfocused); a frame is never a turn.
+An `Animator` kept beside the game (never on it, so nothing drawn is saved) remembers where each
+visible man and vehicle was last drawn. A step is drawn as a slide between the two tiles: the sprite
+leaves its layer console for that layer's `loose` list, which `gfx.present` draws at pixel offsets
+(with a rotation, for a turret coming round). `Animator.soldier` reads what a man is doing (pace,
+stance, a shot, a reload, digging, a wound, sleep) into an act and a frame, and `figures.animate`
+turns that into a sprite key (`stand+run2`), painted on first use, a few new ones a frame at most.
+Water, fire, smoke, leaning trees and crops are terrain sprites swapped in place, only where
+`m.visible`; rain, snow, exhaust, dust and smoking shell holes are loose sprites. Variation between
+one man and the next is a hash of his id (`anim.jig`), never `game.rng`. A bare `draw_sprite_layers`
+call (tests, tools) is still: only a `PlayState` turns the clock on.
+
+Everything that flies, bursts, drifts or hangs in the air is a particle (`anim.Particles`): a fixed pool
+whose members are born with a place, a velocity and a lifetime and are never touched again (where one
+is now is worked out from its age), scattered by a hash of the seed it was born with. Their looks are
+one table, `anim.EFFECTS` (sprite, count, life, speed, gravity, wind, size, colour, layer, tier); a new
+effect is a row there and an `an.emit("name", wx, wy, seed)` where it happens. `Animator.observe` reads
+`game.effects` once per entry and turns a tracer into streaks in flight at the weapon's own rate
+(`_shot`), a strike that depends on what the bullet hit (`strike`), and an explosion into flash,
+fireball, ring, clods, column and a smoking hole scaled by its radius (`_blast`). `Animator.fallen`
+plays a death by its cause before the corpse is drawn. `render_sprites._ambient` stirs the country
+four times a second. `anim.Governor` times each frame: when frames run long it sheds tier 2 (ambient),
+then tier 1 (combat cosmetics); poses and slides are never shed. Reduced motion keeps only the quick
+bursts. `SpriteBank.figure` keeps at most `fig_limit` figures and repaints the stalest codepoint.
+`anim.Tween`, `anim.ease` and `anim.arrival` are for anything that should ease, settle or slide in.
+
+What the newer systems expose is drawn the same way, read only: `vdamage.anim_state` (hatches and a
+commander's head, a thrown track and the slew, fire by seat and stage, the cook-off, the turret off its
+ring, a scorched hull, each recorded hit as a bounce, a penetration or a strike on the running gear:
+`render_sprites._vehicle_hit`), `landing.py`'s marks on a craft (`lc`, `ramp`, `broached`, `dd`:
+`_craft`) and its ships as silhouettes on the seaward edge that flash when a battery's rounds go down
+(`_fleet`), `comrades.cue` and `a.ai["mate"]` (a marker over a man who wants you or is helping, a
+thrown magazine), `map.lights` (a flare on its parachute). Where an act leaves nothing to read
+afterwards the action says so in passing with `anim.note(game, kind, x, y, who)` (wire cut, a charge
+set, a parachute landing): one comparison when animation is off, and kept on the animator, never in
+the save. `gfx.present` skips any layer with nothing on it. The interface's own motion is
+`anim.interface` (called from the main loop: a screen easing in, a changed number in the panel
+showing once), `anim.settle` (the order needle) and `anim.arrival` (messages, the kit notice); all of
+it is under a quarter of a second and none of it happens in reduced motion.
 
 Terrain follows one rule so the going can be read at a glance: a tile you can't walk through
 (`T.WALK` false) is painted on its own layer and stood on its ground by `Canvas.stand` - a dark rim
@@ -395,6 +458,7 @@ the English sounds his language lacks swapped for its nearest ones (`neural_voic
 | `helpdata.py` | the help's sections (keys, labels, text; `{key}` marks bold); "Right now" comes from `PlayState.help_now` |
 | `render.py`, `render_sprites.py`, `gfx.py` | drawing: text console, sprite layers, compositing |
 | `sprites.py`, `figures.py`, `fonts.py` | procedural sprites, soldier figures, font tilesets |
+| `anim.py` | the screen's own clock: slides between tiles, poses for what a man is doing, puffs and gusts (drawing only) |
 | `audio.py`, `voice.py`, `neural_voice.py` | synthesised positional sound, spoken lines (system speech, or Piper neural voices) |
 | `mixer.py`, `soundpack.py`, `music.py` | the one-stream mixer and limiter, recorded sound packs, period music |
 | `translate.py`, `data/translations.py` | your own side's lines in English (Options) |
@@ -411,8 +475,10 @@ the English sounds his language lacks swapped for its nearest ones (`neural_voic
 | `duty.py`, `medical.py`, `logistics.py`, `qmui.py`, `prisoners.py`, `pow.py` | discipline, medicine, supply, the quartermaster, taking prisoners, being one |
 | `crew.py`, `footprint.py` | vehicle crew seats, vehicle sizes |
 | `maintenance.py` | field repairs, rearming, ammunition trucks, riders on the hull |
-| `vdamage.py` | vehicle parts, what breaking each costs, hatches, crew seats hit |
+| `vdamage.py` | vehicle parts, one hit resolved, fire and cook-off, bailing out, what breaking each part costs |
+| `vlayout.py`, `vpanel.py` | where a round strikes, plate thickness and what lies behind it; the crew's status panel |
 | `fires.py` | real batteries, mortar platoons, ships and squadrons; fire missions; the gun line |
+| `landing.py` | the assault landing: the table of waves from the force afloat, the boat pool, lanes and gaps, the ships' fire plan and liaison, coast guns, carrier air, supply over the beach; plans are `LANDINGS` in `data/theatres.py` |
 | `tasks.py` | squad tasks: scavenging, the wounded, prisoners, a hand for the tanks |
 | `medevac.py` | calling stretcher-bearers, the evacuation chain, hospital time, back to duty |
 | `agents.py`, `data/agents.py`, `data/items_special.py` | the secret war: careers, covers, agent and resistance missions, the wireless and direction-finding, supply drops from special-duties squadrons, the special weapons and gadgets |
@@ -423,15 +489,21 @@ the English sounds his language lacks swapped for its nearest ones (`neural_voic
 | `varia.py` | country furniture and rare set pieces: sidings, canals, sunken lanes, kilns, camps, crossings, strip and flood |
 | `data/history.py` | the historical places a sector may hold, and what happened there (shown when looked at) |
 | `data/items.py` | the arms and kit: firearms, launchers, grenades (including rifle grenades, whose `launch` flag makes the throw a muzzle-cup shot), charges, gear |
+| `kitstrip.py` | a set of things shown as things: the kit screen's item block, strips of blocks for the briefing, the look box, lists and the notice by your feet, the picture a menu line carries, and the words for a reader without pictures |
 | `icons.py` | pictures in the interface: painters (kit, body, stance, rounds, a face with its wounds, the ground, sky, map sheet, sight picture...), keys, and the per-frame picture list that `gfx.present` paints, caches and draws under, over and above the consoles |
 | `rear.py` | the living rear: convoys, columns and posts on the supply roads; destroying them cuts the road on the war map (`Strategic.interdict`, supply parents and traffic in `compute_supply`) |
 | `orders.py` | the orders book (all the orders you hold, who gave them, rewards and punishments, carried out) |
 | `people.py` | every soldier's life (home, trade, family, temper, vices), his opinion of you, his buddy, and what things are worth to him (`worth`, `deal`: the same rules for his trades with you and with his mates) |
 | `talk.py` | talking to anyone (E): comrades, the wounded, prisoners; favours, intelligence, trading, gifts |
+| `comrades.py` | what men do for each other unprompted, for every soldier and you among them: warnings, covering fire, a magazine thrown, a hit man dragged in and stayed with, smoke, the gun taken over; a quiet hour's ration, canteen, dressing, spade, watch, tip, story and rumour. `willing` decides it (esteem, nerve, state, habit, what he has seen the man do: `witnessed`, from `heroism.py`); `allow` rations what reaches the player; `ask`/`answer` are offers and requests (Space, E); `lend_hand`/`did_for` are for the autopilot and `duty.good_deed` |
+| `staffwork.py` | rank on top of `comrades.py`: the second's state of the section and what he sees to unasked, an officer's runner, orderly, radio operator and senior NCO (`appoint`, from the men he has), the tray and the single visit (`post`, `call`), requests and decisions with consequences, `returns` (the command counted from the men themselves) |
 | `social.py` | the noise of a fight (cries by wound and part, buddies, calls, panic, NCOs) and the life of a quiet hour (smokes, trades, photos, letters, prayers, songs, mourning, souvenirs) - lines in `data/chatter.py`, every army's own language |
+| `speechdir.py` | the speech director behind `Actor.say`, `phrase`, `Game.shout` and `social.line`: a bag of lines per man, a budget per neighbourhood, context (who he is, what is firing, the enemy by name), call and response, running threads, intensity (whisper to scream), the scream cap and the wounded falling quiet, the sounds that aren't words; its own dice, never `game.rng`; `FOW_SPEECH=0` turns it off |
+| `data/lines.py`, `data/lines_*.py` | the second, larger set of lines (each with its English beside it), keyed like the first tables with a context after the dot; `VOC` is the wordless sounds, voiced by `voice.vocalise` |
 | `data/notable.py` | the famous regular divisions, brigades and battalions of each battle, with their real regiments (designations, the chain of command, the new-game Unit list) |
 | `succession.py` | autopilot, and carrying on as another soldier when you die |
-| `jobs.py` | the trade under autopilot: a medic's sweep and evacuation, an engineer's wire and charges, a fitter's vehicles, a crewman's way back to his tank, the job card in the panel, and the personal survival loop (food, water, dressings, ammunition, reporting for orders, sleep) |
+| `jobs.py` | the trade under autopilot: a superior's task carried out, a medic's sweep and evacuation, an engineer's wire and charges, a fitter's vehicles, a crewman's way back to his tank, and the job card in the panel (his own needs are `needs.py`, his section the squad AI) |
+| `needs.py` | every soldier looking after himself, both sides and the autopilot player by one loop: food and water from his own kit, a mate, a well or the dump; a dressing on his own wound; sleep and rest off duty behind a sentry; pouches topped up. Gated by `a.ai["want"]`, set once a minute in `sustain.tick` |
 | `sleep.py` | sleep and rest: depth, quality from bed/blanket/cover, sleep debt and grogginess, the things that wake a man, sentries and relief, and the N key |
 | `trade.py` | trade duties as real orders (carry him out, cut the wire, put a charge in, recover the vehicle, carry the message, steady him), the trade record, and who gets made up |
 | `bonds.py` | what a section remembers: the dead, graves, new men and how long they stay new, and the replacement draft that fills the gaps |
@@ -450,10 +522,12 @@ the English sounds his language lacks swapped for its nearest ones (`neural_voic
 | `reportcard.py` | the after-action record, its export and comparison with earlier runs |
 | `enlist.py` | the first hour: stores, zeroing, the sergeant, the patrol and its first contact |
 | `melee.py` | hand to hand: moves, parries, where blows land, clinches, silent kills |
-| `skills.py` | twelve skills per soldier: rolled at birth, floors from role and unit, practice, the helpers the systems use |
+| `skills.py` | twelve skills per soldier: rolled at birth, floors from role and unit; the competence model (`endow` aptitude and its tails, `condition`, `effective(a, ability)`), learning (`use`, `learn`, `ceiling`), the helpers the systems use |
+| `judgement.py` | decision quality: a leader's appreciation (`mind`), the section's engagement choice, fire control, smoke, siting, the men's own judgement; the commander's (`side_mind`, reserve, main effort, withdrawal); regard, relief and promotion; what a fight teaches (`account`) |
 | `fastpath.py` | Dijkstra maps: numba Dial's algorithm, or tcod |
 | `skysea.py`, `skysea_missions.py`, `skyseaui.py`, `skysea_exit.py` | the war at sea and in the air, its missions, the chart/flight view, coming back to earth |
 | `aboard.py`, `shipyard.py`, `shipboard.py` | one man aboard; ships built deck by deck; shipboard life |
+| `berths.py`, `berthui.py` | which ship, aircraft and station a navy or air career starts in; the creator's screens for them |
 | `naval.py` | the navy between battles: new orders or back to base, the refit, liberty ashore, sailing orders |
 | `base.py` | friendly bases: the staff at their posts, what they do for you, the adjutant's orders |
 | `nearby.py` | `V`: everything around you in a list |

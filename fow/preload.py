@@ -42,7 +42,7 @@ def start(settings):
 def _warm(mode):
     try:
         import numpy as np                       # noqa: F401  (the bank and painters need it)
-        from . import fonts, sprites
+        from . import fonts
         from .data.nations import NATIONS
         from .data.phrases import all_lines
         bank = cached_bank()

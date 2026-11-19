@@ -21,6 +21,9 @@ def to_land(g, sector, frac=None, airfield=False, notes=None):
     if sector is not g.sector or g.map is None or g.__dict__.get("aboard"):
         g.aboard = None
         g.enter_sector(sector, entry_edge=None)
+    if g.__dict__.get("landing") is not None:
+        from .landing import materialize
+        materialize(g)                        # the landing beach as the battle left it: shell holes, wrecks
     m = g.map
     spot = None
     if airfield:
@@ -60,6 +63,8 @@ def finish(g, over, state):
     play = state.play
     g.domain = "land"
     g.skysea = None
+    from .landing import sortie_back
+    sortie_back(g, ss, over)
     if over == "dead" or not p.alive or p.body.dead:
         if p.alive:
             p.body.dead = True

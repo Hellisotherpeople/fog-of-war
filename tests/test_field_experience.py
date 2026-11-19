@@ -82,6 +82,27 @@ def test_promotion_screen_pauses_objective_travel_immediately():
     assert not ps.objective_auto and g.turn == before and g.player.rank == 2
 
 
+def test_promotion_arrives_mid_walk_and_on_autopilot():
+    g = scene()
+    g.player.rank = 2
+    radio(g.player)
+    recognition.state(g)['credited'] = 100
+    ps = PlayState(FakeApp(), g)
+    for held in ("travel", "autopilot"):
+        assert career.consider(g)
+        if held == "travel":
+            ps.travel_path = [(g.player.x + 1, g.player.y)]
+            g.__dict__.pop("autopilot", None)
+        else:
+            ps.travel_path = None
+            g.__dict__["autopilot"] = True
+        recognition.state(g)['show_promotion'] = True
+        assert career.present(ps)
+        assert ps.popups[-1].title == 'Field promotion — orders received'
+        ps.popups.clear()
+    g.__dict__.pop("autopilot", None)
+
+
 def test_objective_travel_uses_normal_world_turns_and_stops_for_contact():
     g = scene()
     p = g.player

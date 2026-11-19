@@ -416,12 +416,6 @@ def rank_name(nation: str, rank: int, short: bool = True, service: str = "army")
     return rank_title(nation, rank, short, service)
 
 
-def officer_rank(nation: str) -> int:
-    """Grade of the first commissioned rank."""
-    from .ranks import LT2
-    return LT2
-
-
 def nco_rank(nation: str) -> int:
     """Grade a squad leader of this army normally held."""
     from .ranks import SQUAD_LEADER_GRADE, SERGEANT

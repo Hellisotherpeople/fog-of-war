@@ -157,9 +157,10 @@ def _command_appointment(game):
 def present(ps):
     g = ps.game
     s = R.state(g)
+    # arriving personnel orders stop the walk: suppressing them through a whole firefight is how a man
+    # misses the promotion he earned in it
     if not s.get('show_promotion') or not eligible(g) or not g.player.body.conscious or ps.popups or \
-            ps.inv_screen is not None or ps.mode != 'normal' or ps.travel_path or ps.auto_wait or \
-            g.__dict__.get('autopilot'):
+            ps.inv_screen is not None:
         return False
     s['show_promotion'] = False
     ps.stop_auto()

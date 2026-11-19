@@ -49,6 +49,26 @@ class Caption:
     color: tuple
     hold: float
     expires: float | None = None
+    style: str = "talk"            # how it was said: the bubble shows it (see STYLE)
+    born: float | None = None
+
+
+# How a bubble shows the way it was said.  (tint toward, how far): a whisper is dim, an order crisp and
+# pale, a shout bright, a scream red - and it shakes for a moment; a sound that isn't a word has no
+# bubble at all, only the letters.
+STYLE = {"whisper": ((120, 125, 135), .55), "mutter": ((140, 140, 140), .45), "weary": ((150, 150, 150), .3),
+         "calm": ((200, 215, 225), .2), "urgent": ((255, 255, 255), .45), "shout": ((255, 240, 150), .35),
+         "yell": ((255, 225, 110), .5), "hoarse": ((215, 190, 150), .45), "panic": ((255, 200, 120), .5),
+         "pain": ((255, 150, 130), .5), "scream": ((255, 95, 80), .7)}
+SHAKE = {"scream": .9, "panic": .5, "pain": .4, "yell": .3}          # seconds a loud bubble trembles
+
+
+def bubble_color(color, style):
+    tint = STYLE.get(style)
+    if tint is None:
+        return color
+    (r, g, b), k = tint
+    return (int(color[0] + (r - color[0]) * k), int(color[1] + (g - color[1]) * k), int(color[2] + (b - color[2]) * k))
 
 
 def remember(game, x, y, loud, info, actor=None):
@@ -76,7 +96,12 @@ def remember(game, x, y, loud, info, actor=None):
     captions = game.__dict__.setdefault("_speech_captions", [])
     # A speaker's newest line replaces their last; a long simulated wait never builds a backlog.
     captions[:] = [c for c in captions if c.key[0] != key[0] and c.key[1] >= game.turn - 30][-7:]
-    captions.append(Caption(key, anchor, text, label, color, min(12.0, max(3.5, 1.5 + len(text) / 16))))
+    style = "voc" if info.get("voc") and info["voc"] not in ("scream", "shriek", "yell") else \
+        info.get("emotion") or info.get("style") or "talk"
+    if info.get("voc") in ("scream", "shriek", "yell"):
+        style = "scream"
+    captions.append(Caption(key, anchor, text, label, bubble_color(color, style),
+                            min(12.0, max(3.5, 1.5 + len(text) / 16)), style=style))
 
 
 def playing(game, info, turn, duration, event=None):
@@ -102,8 +127,22 @@ def _overlap(a, b):
     return x < bx + bw and x + w > bx and y < by + bh and y + h > by
 
 
-def _paint(con, rect, lines, color):
+def _paint(con, rect, lines, color, style="talk", age=9.0):
     x, y, w, h = rect
+    if style == "voc":
+        # a cough, a gasp, a man panting: letters in the air, no bubble
+        for row, line in enumerate(lines):
+            con.print(x + 1, y + row, line, fg=color)
+        return
+    shake = SHAKE.get(style, 0.0)
+    if age < shake and int(age * 14) % 2 and x + w < con.width:
+        x += 1                                              # (a scream doesn't sit still)
+    if style in ("whisper", "mutter"):
+        # said under the breath: pale letters on the dark, not a lit bubble
+        con.draw_rect(x, y, w, h, ord(" "), fg=color, bg=(28, 30, 34))
+        for row, line in enumerate(lines):
+            con.print(x + 1, y + row, line, fg=color, bg=(28, 30, 34))
+        return
     con.draw_rect(x, y, w, h, ord(" "), fg=(20, 20, 20), bg=color)
     for row, line in enumerate(lines):
         con.print(x + 1, y + row, line, fg=(20, 20, 20), bg=color)
@@ -125,6 +164,8 @@ def draw(con, game, cam):
     for caption in reversed(captions):
         if caption.expires is None:
             caption.expires = now + caption.hold
+            caption.born = now
+        age = now - (caption.born if caption.born is not None else now - 9.0)
         a = caption.actor
         # Crew are heard from your own vehicle, with no claim to seeing their individual positions.
         if a is not None and a.vehicle is None and _visible(game, a) and cam.on_screen(a.x, a.y):
@@ -136,10 +177,10 @@ def draw(con, game, cam):
             for rect in choices:
                 if rect[1] < 0 or rect[1] + bh > h or any(_overlap(rect, r) for r in occupied):
                     continue
-                _paint(con, rect, lines, caption.color)
+                _paint(con, rect, lines, caption.color, caption.style, age)
                 above = rect[1] < ty
                 tail = (tx, ty - 1 if above else ty + 1, 1, 1)
-                if 0 <= tx < w and 0 <= tail[1] < h:
+                if 0 <= tx < w and 0 <= tail[1] < h and caption.style != "voc":
                     con.print(tx, tail[1], "," if above else "'", fg=caption.color)
                     occupied.append(tail)
                 occupied.append(rect)

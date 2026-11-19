@@ -684,7 +684,11 @@ def contacts(game):
 def status_line(game):
     ship = ship_of(game)
     if ship is None:
-        return None
+        plane = plane_of(game)
+        if plane is None:
+            return None
+        seat = game.player.ai.get("station") if game.player is not None else None
+        return f"{plane.name}" + (f", {seat}" if seat else "") + f": {int(plane.alt)} m, {int(plane.kmh)} km/h"
     hull = max(0, int(100 * ship.hp / ship.st["hp"]))
     anchored = (game.aboard or {}).get("condition") == "port" or \
         ((game.aboard or {}).get("base_condition") == "port")

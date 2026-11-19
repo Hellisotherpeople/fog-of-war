@@ -13,48 +13,12 @@ import tcod.event as E
 from .ammo import fill_magazine, reload as ammo_reload, unload
 from .constants import UI_BG, UI_DIM, UI_FRAME, UI_HI, UI_SEL_BG, UI_TEXT, VIEW_H, VIEW_W
 from .inventory import ACCESS, SLOT_NAME, SLOTS, Grid, Inventory, container_grids
+from .kitstrip import CH, CW, KIND_COL, SHORT, block, label_for  # noqa: F401  (the blocks are drawn there, for every screen)
 
-CW, CH = 4, 2          # text cells per grid cell
 HELP_LINES = ("Enter pick/drop   r rotate", "e use/equip   q quick move   d drop",
               "l load   u unload   c count   x inspect", "Tab sides   [ ] piles   PgUp/PgDn sections",
               "s search body   / find item   i/Esc close", "Mouse: drag items; right click for actions")
 FOOTER = 11
-
-KIND_COL = {"gun": (70, 80, 55), "mag": (115, 100, 55), "clip": (120, 105, 60), "ammo": (110, 95, 50),
-            "grenade": (65, 85, 55), "explosive": (120, 80, 40), "medical": (150, 145, 135),
-            "tool": (80, 80, 85), "melee": (90, 85, 80), "armor": (75, 85, 65), "container": (100, 90, 65),
-            "corpse": (90, 30, 30)}
-
-
-SHORT = {"bandage": "Band", "morphine": "Morph", "tourniquet": "Tqt", "sulfa": "Sulfa", "medkit": "Medic bag",
-         "plasma": "Plasma", "canteen": "Water", "ration": "Food", "cigarettes": "Cigs", "flask": "Flask",
-         "letter": "Letter", "photo": "Photo", "dogtags": "Tags", "rosary": "Rosary", "lucky_coin": "Coin",
-         "cards": "Cards", "bible": "Bible", "harmonica": "Harp", "watch": "Watch", "compass": "Comp",
-         "map": "Map", "orders": "Orders", "whistle": "Whstl", "binoculars": "Binos", "wirecutters": "Cutters",
-         "flaregun": "Flare", "shovel": "Shovel", "bayonet": "Bayo", "radio": "Radio", "radio_scr300": "Radio"}
-
-
-def label_for(it) -> str:
-    t = it.t
-    if it.tid in SHORT:
-        return SHORT[it.tid]
-    if t.kind == "clip":
-        return f"Clip {t.cal}"
-    if t.kind == "mag":
-        return {"clip": "Clip", "belt": "Belt"}.get(it.tid.split("_")[0], "Mag")
-    if t.kind == "grenade":
-        return {"smoke": "Smoke", "wp": "WP", "at": "AT gren", "molotov": "Molotov",
-                "gammon": "Gammon", "stick": "Stick"}.get(t.gtype, "Gren")
-    if t.kind == "ammo":
-        return t.cal
-    n = t.get("short") or t.name
-    for a, b in (("-round ", "rd "), ("magazine", "mag"), ("stripper clip", "clip"), (" grenade", ""),
-                 ("fragmentation", "frag"), ("field dressing", "dressing"), ("syrette", ""), ("en-bloc ", ""),
-                 ("(drum)", "drum"), ("(box)", "box")):
-        n = n.replace(a, b)
-    if "(" in n:
-        n = n.split("(")[0].strip()
-    return n
 
 
 class Pane:
@@ -387,40 +351,8 @@ class InventoryScreen:
             self._draw_item_block(con, it, x + ix * CW, y + iy * CH, w * CW, h * CH)
 
     def _draw_item_block(self, con, it, x, y, w, h):
-        from . import icons, quality
-        base = KIND_COL.get(it.t.kind, (80, 80, 80))
-        sel = self.cells and self.cells[self.cursor % len(self.cells)].get("item") is it
-        key = icons.item_key(it) if icons.on() else None
-        if key is not None:
-            base = tuple(int(c * 0.55) for c in base)       # (a pouch, a pocket: the thing itself on it)
-        bg = tuple(min(255, int(c * 1.5)) + (18 if key else 0) for c in base) if sel else base
-        for dx in range(w):
-            for dy in range(h):
-                con.print(x + dx, y + dy, " ", bg=bg)
-        lab = label_for(it)
-        lab_col = (240, 235, 215) if key is None else bg
-        if it.t.kind == "gun":
-            lab_col = quality.color(it.t)
-        lines = textwrap.wrap(lab, max(1, w)) or [lab]
-        for k, line in enumerate(lines[: max(1, h - (1 if h > 1 else 0))]):
-            con.print(x, y + k, line[:w], fg=lab_col, bg=bg)
-        if key is not None:
-            icons.pic(x, y, w, h, icons.oriented(key, w, h), "over")
-        tag = ""
-        t = it.t
-        if t.kind == "mag":
-            tag = it.rounds_text()
-        elif t.kind == "gun" and t.mag > 1:
-            tag = it.ammo_estimate()
-        elif it.count > 1:
-            tag = f"x{it.count}"
-        if it.data and it.data.get("live") is not None:
-            tag = "LIVE!"
-        if tag:
-            con.print(x + max(0, w - len(tag)), y + h - 1, tag[:w], fg=(255, 230, 140), bg=bg)
-            if key is not None:
-                icons.badge(x + max(0, w - len(tag)), y + h - 1, tag[:w], "over",
-                            "warn" if tag == "LIVE!" else "dim")
+        sel = bool(self.cells) and self.cells[self.cursor % len(self.cells)].get("item") is it
+        block(con, it, x, y, w, h, sel=sel)
 
     def _draw_ground(self, con, pane, x, y):
         g = pane.ground_grid(self.game)

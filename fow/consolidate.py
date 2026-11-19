@@ -39,14 +39,17 @@ def begin(game, sq) -> None:
     rec = dict(since=t, until=t + LENGTH, sq=sq.id)
     state(game)[sq.id] = rec
     sq.rep["consolidate"] = rec
-    dead = [a for a in game.actors if not a.alive and a.side == sq.side and
-            a.ai.get("at_aid") is None and max(abs(a.x - (sq.anchor() or (a.x, a.y))[0]),
-                                               abs(a.y - (sq.anchor() or (a.y, a.y))[1])) <= RADIUS]
+    anc = sq.anchor()
+    dead = _bodies(game, anc[0], anc[1], RADIUS, sq.side) if anc is not None else []
     # tasks for the lull, worst first
+    # (the section's own, and whoever is lying on the ground it holds: a man down half a mile away is his
+    # own section's and the bearers' business, and used to set every lull on the field to dressing him)
     wounded = [a for a in game.actors if a.alive and a.side == sq.side and a.downed and
-               a.ai.get("carried_by") is None and a.ai.get("at_aid") is None]
-    enemies = [a for a in game.actors if not a.alive and a.side != sq.side and
-               max(abs(a.x - (sq.anchor() or (a.x, a.y))[0]), abs(a.y - (sq.anchor() or (a.y, a.y))[1])) <= RADIUS]
+               a.ai.get("carried_by") is None and a.ai.get("at_aid") is None and
+               (a.squad is sq or anc is not None and max(abs(a.x - anc[0]), abs(a.y - anc[1])) <= RADIUS)]
+    enemies = _bodies(game, anc[0], anc[1], RADIUS, sq.side, own=False) if anc is not None else []
+    rec["own"] = sorted({(x, y) for x, y, _c in dead})
+    rec["foe"] = sorted({(x, y) for x, y, _c in enemies})
     men = [m for m in sq.members if m.active and not m.downed and m.vehicle is None]
     # the sentry is the steadiest man
     men.sort(key=lambda m: -m.morale)
@@ -81,6 +84,8 @@ def end(game, sq, why="done") -> None:
         p = game.player
         if p is not None and sq is p.squad:
             game.msg("That's the lull over - here they come again.", "warn")
+    elif why == "orders":
+        sq.rep["consolidated"] = game.turn       # (cut short: no second lull straight after)
     else:
         sq.rep["consolidated"] = game.turn
         sq.morale = min(100.0, sq.morale + 4)
@@ -104,6 +109,8 @@ def tick(game) -> None:
         if rec is not None:
             if game.turn - sq.last_contact < 15 and _enemy_close(game, sq, 15):
                 end(game, sq, "contact")
+            elif _ordered_on(sq, rec):
+                end(game, sq, "orders")
             elif game.turn >= rec["until"]:
                 end(game, sq)
             continue
@@ -122,10 +129,51 @@ def tick(game) -> None:
         begin(game, sq)
 
 
+def _ordered_on(sq, rec) -> bool:
+    """You've given the section something else to do since the lull began."""
+    o = sq.order
+    return getattr(o, "src", "ai") == "player" and o.issued > rec["since"] and o.kind not in ("hold", "defend", "dig")
+
+
+def _bodies(game, x, y, r, side, own=True):
+    """Where the dead lie within r: [(x, y, corpse)], our own or theirs (the dead are bodies on the ground,
+    not men on the roll: game.actors and game.near only know the living)."""
+    out = []
+    for (bx, by), items in game.map.items.items():
+        if abs(bx - x) > r or abs(by - y) > r:
+            continue
+        for it in items:
+            if it.t.kind == "corpse" and it.data and (it.data.get("side") == side) == own:
+                out.append((bx, by, it))
+    return out
+
+
+def _on_body(game, a, kind, bx, by):
+    """What he came to this body for: a tag off one of ours, rounds that fit his weapon off one of theirs."""
+    from .ammo import compatible
+    from .entities import things_at
+    w = a.weapon
+    for it, holder in things_at(game.map, bx, by):
+        if holder is None:
+            continue
+        if kind == "tags" and it.t.tool == "dogtags":
+            return it, holder
+        if kind == "search" and w is not None and compatible(it, w) and (it.t.kind != "mag" or it.loaded > 0):
+            return it, holder
+    return None
+
+
 def act(game, a, vis, sq) -> int | None:
     """A chore in the lull.  None: nothing for him, get on with the ordinary life of the section."""
     after = a.ai.get("after")
     if after is None:
+        return None
+    rec = state(game).get(sq.id)
+    if rec is None:
+        a.ai.pop("after", None)           # (he's changed sections, or the lull ended without him)
+        return None
+    if _ordered_on(sq, rec):
+        end(game, sq, "orders")
         return None
     kind = after[0]
     t = game.turn
@@ -151,34 +199,25 @@ def act(game, a, vis, sq) -> int | None:
         a.ai["after"] = ("ammo", t + 120)
         return None
     if kind in ("tags", "search"):
-        side = a.side if kind == "tags" else None
-        bodies = [o for o in game.near(a.x, a.y, 18)
-                  if not o.alive and (side is None or o.side == a.side) and max(abs(o.x - a.x), abs(o.y - a.y)) > 0]
+        bodies = [q for q in rec.get("own" if kind == "tags" else "foe", ())     # (found when the lull began)
+                  if max(abs(q[0] - a.x), abs(q[1] - a.y)) <= 18 and _on_body(game, a, kind, *q) is not None]
         if not bodies:
             a.ai["after"] = ("ammo", t + 120)
             return None
-        o = min(bodies, key=lambda o: math.hypot(o.x - a.x, o.y - a.y))
-        if max(abs(o.x - a.x), abs(o.y - a.y)) > 1:
+        bx, by = min(bodies, key=lambda q: math.hypot(q[0] - a.x, q[1] - a.y))
+        if max(abs(bx - a.x), abs(by - a.y)) > 1:
             from .ai import path_step
-            return path_step(game, a, o.x, o.y)
-        if kind == "tags":
-            from .entities import Item
-            if not any(i.t.tool == "dogtags" and (i.data or {}).get("owner") == o.name for i in a.inv):
-                it = Item("dogtags", 1)
-                it.data = dict(owner=o.name, name=o.name, nation=o.nation)
-                a.add_item(it)
-                a.ai["after"] = ("ammo", t + 120)
-                return 100
+            return path_step(game, a, bx, by)
+        from .entities import return_thing, take_thing
+        it, holder = _on_body(game, a, kind, bx, by)
+        take_thing(game.map, bx, by, it, holder)
+        if a.add_item(it) is None:
+            return_thing(game.map, bx, by, it, holder)       # (no room for it: leave it on him)
             a.ai["after"] = ("ammo", t + 120)
             return None
-        # search the enemy dead for ammunition
-        for it in list(game.map.items_at(o.x, o.y)):
-            if it.t.kind in ("ammo", "mag", "clip") and a.weapon is not None and a.ammo_for(a.weapon) is not None:
-                from . import actions as A
-                A.pickup(game, a, it, o.x, o.y)
-                return 100
-        a.ai["after"] = ("ammo", t + 120)
-        return None
+        if kind == "tags":
+            a.ai["after"] = ("ammo", t + 120)                # one tag each: the rest are for the other men
+        return 100
     if kind == "ammo":
         from .ammo import spare_rounds
         w = a.weapon
@@ -190,12 +229,14 @@ def act(game, a, vis, sq) -> int | None:
                 continue
             if o.ammo_count(o.weapon) >= o.weapon.t.mag * 2:
                 continue
+            from .ammo import hand_over, hand_over_possible
+            if not hand_over_possible(a, o.weapon):
+                continue                  # (nothing of his that fits that man's weapon)
             if max(abs(o.x - a.x), abs(o.y - a.y)) > 1:
                 from .ai import path_step
                 return path_step(game, a, o.x, o.y)
-            from .ammo import hand_over
-            hand_over(game, a, o, o.weapon, max_items=1)
-            return 120
+            if hand_over(game, a, o, o.weapon, max_items=1):
+                return 120
         a.ai["after"] = ("watch" if a is sq.members[0] else "search", t + 120)
         return None
     a.ai.pop("after", None)

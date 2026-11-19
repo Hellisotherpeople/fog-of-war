@@ -73,6 +73,9 @@ def m_tile(g, p, z=None):
     return d.key if d is not None else "air"
 
 
+VD_AIM_WORD = {None: "where it will go in", "turret": "the turret", "hull": "the hull", "tracks": "the tracks"}
+
+
 class PlayState:
     def __init__(self, app, game):
         self.app = app
@@ -82,6 +85,8 @@ class PlayState:
         self._land_origin = landscape.origin if landscape is not None else None
         game.__dict__["_prefs"] = getattr(app, "settings", None) or {}
         game.__dict__["_play"] = self
+        from . import kitstrip
+        kitstrip.attend(game.__dict__["_prefs"])      # (pictures of things, or their names: his options say)
         self._autosaved = time.time()
         try:
             if getattr(game, "run_id", None):
@@ -176,6 +181,14 @@ class PlayState:
         except Exception:
             g.__dict__["_order_hint"] = None
         try:
+            g.__dict__["_order_bearing"] = self.order_bearing()
+        except Exception:
+            g.__dict__["_order_bearing"] = None
+        try:
+            g.__dict__["_ground_read"] = self.ground_read()
+        except Exception:
+            g.__dict__["_ground_read"] = None
+        try:
             g.__dict__["_ctx_hint"] = self.context_hint() if self.app.settings.get("hints", True) else None
         except Exception:
             g.__dict__["_ctx_hint"] = None
@@ -209,6 +222,8 @@ class PlayState:
         self._mapcon = None
         if sprites:
             from .render_sprites import draw_sprite_layers
+            from . import anim as _anim
+            _anim.set_mode(getattr(self.app, "settings", None))      # Options > Animation, read once a frame
             self.layers = draw_sprite_layers(gfx.sprite_bank, g, self.cam, 4 - self.anim if self.anim else 0, self)
             top = tcod.console.Console(con.width, con.height, order="F")
             top.rgba["bg"] = (0, 0, 0, 0)
@@ -268,6 +283,12 @@ class PlayState:
         elif self.inv_screen is None:
             from .cmdui import draw_recent_orders
             draw_recent_orders(top, self)
+        if self.inv_screen is None and not self.popups and self.mode == "normal":
+            from . import kitstrip
+            note = kitstrip.current_notice((p.x, p.y))
+            if note is not None:                 # (what lies at your feet, what the section brought in: shown)
+                kitstrip.draw_notice(top, self._screen_anchor(), note)
+                self.cam_moving = True           # keep drawing until it goes
         for pop in self.popups:
             draw_popup(top, pop)
         draw_panel(con, g)
@@ -468,10 +489,12 @@ class PlayState:
             if x0 <= cx < x0 + W and y0 <= cy < y0 + H:
                 con.print(cx, cy, "▪", fg=(120, 190, 255) if v.side == p.side else (255, 90, 70),
                           bg=tuple(int(c) for c in cols[cx - x0, cy - y0]))
-        for i, o in enumerate(m.objectives if p.has_tool("map") is not None else ()):
+        from .orders import legend, HELD_COL
+        for e in (legend(g) if p.has_tool("map") is not None else ()):
+            o = e["ob"]
             cx, cy = x0 + o.x // bw, y0 + o.y // bh
             if x0 <= cx < x0 + W and y0 <= cy < y0 + H:
-                con.print(cx, cy, "ABCDEFGH"[i % 8], fg=(250, 220, 120), bg=tuple(int(c) for c in cols[cx - x0, cy - y0]))
+                con.print(cx, cy, e["letter"], fg=HELD_COL[e["held"]], bg=tuple(int(c) for c in cols[cx - x0, cy - y0]))
         from . import marks as MK
         for mx, my, mk in MK.on_map(g, p.side):
             if not m.explored[mx, my]:
@@ -597,6 +620,9 @@ class PlayState:
                 lines, title = heard_lines(e), "Heard, not seen"
             elif e is not None and e.get("names"):
                 lines, title = list(zip(e["names"], e["item_colors"])), "Items here"
+                if self._look_items(cx, cy, g.map.visible[cx, cy], math.hypot(cx - ox, cy - oy)):
+                    # (the things are drawn: only what a picture can't say stays in words)
+                    lines = list(e.get("notes", lines)) or [(f"{len(e['names'])} things lie there.", UI_DIM)]
         if self.mode == "throw" and self.popups == []:
             it = self.pending and self.pending.get("item")
             if it:
@@ -610,10 +636,13 @@ class PlayState:
             since = getattr(self, "look_t", 0.0)
             if self.mode == "look" and not self.look_words_due(since):
                 lines, title = self.essential(lines, title)
+            things = self._look_items(cx, cy, m.visible[cx, cy], math.hypot(cx - ox, cy - oy)) if looking else ()
+            if things:
+                lines = self._without_here(lines, cx, cy)
             box = draw_look_tooltip(con, self.cam.to_text(cx, cy), lines, title,
                                     pics=self._look_pics(cx, cy, m.visible[cx, cy], math.hypot(cx - ox, cy - oy))
-                                    if looking and self.tell_mode() != "words" else (),
-                                    art=self._parked_sketch(cx, cy, m.visible[cx, cy]))
+                                    if looking and not things and self.tell_mode() != "words" else (),
+                                    art=self._parked_sketch(cx, cy, m.visible[cx, cy]), items=things)
             if self.mode == "target":
                 self._sight_picture(con, cx, cy, box)
 
@@ -698,10 +727,13 @@ class PlayState:
                 ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
                 if not self.look_words_due(self.hover_t):
                     lines, title = self.essential(lines, title)
+                things = self._look_items(x, y, g.map.visible[x, y], math.hypot(x - ox, y - oy))
+                if things:
+                    lines = self._without_here(lines, x, y)
                 draw_look_tooltip(con, self.cam.to_text(x, y), lines, title,
                                   pics=self._look_pics(x, y, g.map.visible[x, y], math.hypot(x - ox, y - oy))
-                                  if self.tell_mode() != "words" else (),
-                                  art=self._parked_sketch(x, y, g.map.visible[x, y]))
+                                  if not things and self.tell_mode() != "words" else (),
+                                  art=self._parked_sketch(x, y, g.map.visible[x, y]), items=things)
             return
         if not g.map.explored[x, y]:
             return
@@ -749,6 +781,8 @@ class PlayState:
             return [("You haven't seen that ground.", UI_DIM)], None
         a = g.soldier_at.get((x, y))
         v = g.vehicle_at.get((x, y))
+        if v is None and m.t[x, y] == T.ID["wreck"]:
+            v = next((w for w in g.vehicles if w.dead and (x, y) in (w.__dict__.get("_cells") or ())), None)
         ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
         d = math.hypot(x - ox, y - oy)
         if a is not None and vis and player_can_see_actor(g, a):
@@ -827,10 +861,12 @@ class PlayState:
                 wl = MT.work_left(v)
                 if wl is not None:
                     what = MT.REPAIR_WORD[wl[0]]
-                    if wl[1] is None:
+                    if wl[2] == "parts":
                         lines.append((f"{what[0].upper() + what[1:]}: the work's done, waiting for spare parts.",
                                       (240, 170, 90)))
-                    else:
+                    elif wl[2] == "fitters":
+                        lines.append((f"{what[0].upper() + what[1:]}: waiting for the fitters.", (240, 170, 90)))
+                    elif wl[1] is not None:
                         lines.append((f"the crew are at work on {what} (about {wl[1]} min)", (220, 200, 140)))
                 needs = MT.needs_words(v)
                 if needs:
@@ -906,6 +942,42 @@ class PlayState:
         if targeting and not lines:
             lines.append((yards(d), UI_TEXT))
         return lines, title
+
+    def _look_items(self, x, y, vis, d):
+        """The things lying there, to be drawn as a strip instead of named in a row: the pile, and what shows
+        on a body (what he wears and has slung; his webbing from close to; pockets and a shut pack only once
+        they've been searched).  Nothing for a single thing - that gets its own picture - or when the player
+        has asked for words."""
+        from . import icons, kitstrip
+        g = self.game
+        m = g.map
+        if not vis or not icons.on() or kitstrip.plain(getattr(self.app, "settings", None)) or \
+                not m.in_bounds(x, y):
+            return ()
+        a = g.soldier_at.get((x, y))
+        if a is not None and a is not g.player and player_can_see_actor(g, a):
+            return ()                            # (a man standing there: the look is at him)
+        out = []
+        for it in m.items_at(x, y):
+            if it.t.kind == "corpse":
+                from .entities import visible_body_items
+                out += [kit for kit, _loc in visible_body_items(it, d)]
+            else:
+                out.append(it)
+        out.sort(key=lambda i: not (i.data and i.data.get("live") is not None))   # (a live grenade is never the "+3")
+        return tuple(out) if len(out) > 1 else ()
+
+    def _without_here(self, lines, x, y):
+        """The look's words once the things are drawn: the row of names goes; the dead keep theirs."""
+        dead = [i.name for i in self.game.map.items_at(x, y) if i.t.kind == "corpse"]
+        out = []
+        for text, col in lines:
+            if text.startswith("Here: "):
+                if dead:
+                    out.append(("Here: " + ", ".join(dead[:2]) + ("..." if len(dead) > 2 else ""), col))
+                continue
+            out.append((text, col))
+        return out
 
     def _look_pics(self, x, y, vis, d):
         """The thing itself, as pictures, when you look at it: his face and what's wrong with him; the gun a
@@ -1059,6 +1131,15 @@ class PlayState:
         self.game.msg("Real time on: everyone shares the clock. Menus pause it. F6: turn based." if st["realtime"]
                       else "Turn based time. F6: real time.", "system")
 
+    def frame_interval(self):
+        """How long the window may sleep before drawing again while nothing's pressed: the battlefield's idle
+        clock (anim.py).  A frame is not a turn - nothing in the war moves for it."""
+        g = self.game
+        if g.map is None or g.game_over or not self.sprites() or not g.player.body.conscious:
+            return 0.25
+        from . import anim
+        return anim.interval(anim.of(g).moving())
+
     def wants_tick(self):
         g = self.game
         if g.__dict__.get("identity_check") and not g.game_over and g.player.body.conscious and \
@@ -1109,6 +1190,8 @@ class PlayState:
         refresh_play(self)
         from .career import present as promotion_choices
         if promotion_choices(self):
+            # a decision only you can make: the paper is put in your hand, not his
+            self._autopilot_stop("Personnel orders have come for you, and the answer is yours to give.")
             return
         from .identity import present as papers_check
         if papers_check(self):
@@ -1116,6 +1199,10 @@ class PlayState:
         now = time.time()
         if g.map is None:
             return
+        if g.__dict__.get("autopilot") and not g.game_over and not g.__dict__.get("succession_pending"):
+            why = self._autopilot_must_stop()             # (on either clock: a prisoner has no training to follow)
+            if why:
+                self._autopilot_stop(why)
         if self.realtime_enabled() and not getattr(self.app, "focused", True):
             self.reset_realtime_clock()
             return
@@ -1171,9 +1258,8 @@ class PlayState:
             self.anim_next = now + 0.03
             return
         if g.__dict__.get("autopilot") and not g.game_over:
-            from .succession import set_autopilot
-            if p.state != "ok" or not p.alive or g.__dict__.get("domain", "land") != "land":
-                set_autopilot(g, False)
+            if self._autopilot_must_stop():
+                self._autopilot_stop(self._autopilot_must_stop())
             else:
                 # your soldier acts on his own, as every other man does - second by second; with nobody in
                 # sight, as many seconds a frame as the machine can simulate (Options: quiet time goes quickly)
@@ -1182,9 +1268,11 @@ class PlayState:
                     g.world_turn()
                     g.player_fov()
                     self.check_over()
+                    sts = getattr(self.app, "states", None)
                     if g.game_over or not g.__dict__.get("autopilot") or time.perf_counter() >= deadline or \
-                            not self._fast_quiet():
-                        break
+                            not self._fast_quiet() or self.popups or (sts and sts[-1] is not self) or \
+                            g.__dict__.get("succession_pending"):
+                        break                     # (something came up: no more seconds go by behind it this frame)
                     self._skip_replay()
                 if g.effects:
                     self._start_anim()
@@ -1714,6 +1802,10 @@ class PlayState:
             return self.cmd_realtime()
         if key.sym == E.KeySym.F9 and not self.popups and self.inv_screen is None:
             return self.cmd_follow_me()
+        if key.sym == E.KeySym.F10 and not self.popups and self.inv_screen is None:
+            return self.cmd_cover_me()
+        if key.sym == E.KeySym.F11 and not self.popups and self.inv_screen is None:
+            return self.cmd_withdraw_with_me()
         if key.sym == E.KeySym.F8 and self.inv_screen is None:
             self.command_view = not self.command_view
             if getattr(self.app, "settings", None) is not None:
@@ -1737,13 +1829,15 @@ class PlayState:
             return
         if g.__dict__.get("succession_pending") and self.popups:
             return self.popup_key(key)             # (who carries on: the dead man can still choose)
-        if self.realtime_busy() and key.sym != E.KeySym.ESCAPE:
+        if self.realtime_busy() and key.sym != E.KeySym.ESCAPE and key.char != "A":   # (A costs no time)
             inspecting = not self.popups and self.inv_screen is None and (key.char in ("/", "?", "m", "M", "x", ";", "T", "@", "P", "+", "-", "=") or \
                 key.sym in (E.KeySym.F1, E.KeySym.HOME, E.KeySym.F5) or \
                 (self.mode in ("look", "target") and key.move() is not None))
             if not inspecting:
                 return                      # the existing action must finish before another starts
         if not p.body.conscious:
+            if key.char == "A" and g.__dict__.get("autopilot") and not self.popups:
+                return self.cmd_autopilot()                     # (out cold, you can still take him back)
             if key.sym == E.KeySym.ESCAPE and not self.popups:
                 from .ui import EscMenuState
                 self.app.push(EscMenuState(self.app, self))     # (out cold, you can still save and quit)
@@ -1810,6 +1904,9 @@ class PlayState:
         c = key.char
         if key.sym == E.KeySym.BACKSPACE:
             return self.cmd_cancel_order()
+        if key.sym == E.KeySym.SPACE or c == " ":
+            from .comrades import nod
+            return nod(self)                       # a nod: yes to whoever is waiting on you (comrades.py)
         if c == "O" and (getattr(key, "lshift", False) or getattr(key, "rshift", False)):
             return self.cmd_orders(queue=True)
         if c is None:
@@ -1999,11 +2096,11 @@ class PlayState:
             return self.act(100)
         nx, ny = p.x + dx, p.y + dy
         if not m.in_bounds(nx, ny):
-            edge = "N" if ny < 0 else "S" if ny >= m.h else "W" if nx < 0 else "E"
+            edge = self.edge_of(nx, ny, dx, dy)
             if not auto:
                 self.prompt_travel(edge)
             return False
-        other = g.soldier_at.get((nx, ny))
+        other = g.actor_at(nx, ny, p.z)               # (the man on your own storey, not the one under the floor)
         if p.ai.get("grapple") is not None:
             from .melee import attack, grappling
             gr = grappling(g, p)
@@ -2057,8 +2154,16 @@ class PlayState:
         # something here?
         items = m.items_at(p.x, p.y)
         if items and not auto:
-            names = ", ".join(i.name for i in items[:3])
-            g.msg(f"Here: {names}{'...' if len(items) > 3 else ''}.", "info")
+            from . import kitstrip
+            loose = [i for i in items if i.t.kind != "corpse"]
+            if len(loose) > 1 and not kitstrip.plain(getattr(self.app, "settings", None)):
+                # shown, not recited: the pile as blocks by your feet, and one short line for the log
+                kitstrip.notice("Here", loose, at=(p.x, p.y))
+                dead = [i.name for i in items if i.t.kind == "corpse"][:2]
+                g.msg("Here: " + ", ".join(dead + [f"{len(loose)} things"]) + ".", "info")
+            else:
+                names = ", ".join(i.name for i in items[:3])
+                g.msg(f"Here: {names}{'...' if len(items) > 3 else ''}.", "info")
         return True
 
     def drive(self, dx, dy):
@@ -2117,8 +2222,7 @@ class PlayState:
         off = [(cx, cy) for cx, cy in ahead if not m.in_bounds(cx, cy)]
         if off:
             cx, cy = off[0]
-            edge = "W" if cx < 0 else "E" if cx >= m.w else "N" if cy < 0 else "S"
-            return self.prompt_travel(edge)
+            return self.prompt_travel(self.edge_of(cx, cy, dx, dy))
         cost = g.try_move_vehicle(v, dx, dy)
         if cost is None:
             # no room to go that way: swing the hull toward it, if there's room for that
@@ -2401,9 +2505,29 @@ class PlayState:
         self._set_route(pts, tx, ty, self.__dict__.get("travel_short", 0))
         return True
 
+    def edge_of(self, nx, ny, dx, dy):
+        """The edge a step off the map crosses.  On a corner the destination (then the last
+        crossing) decides, so a man standing on it does not alternate between neighbours."""
+        m = self.game.map
+        ns = "N" if ny < 0 else "S"
+        ew = "W" if nx < 0 else "E"
+        out_ns, out_ew = ny < 0 or ny >= m.h, nx < 0 or nx >= m.w
+        if out_ns != out_ew:
+            return ns if out_ns else ew
+        ptr = self.game.order_pointer()
+        if ptr is not None:
+            ax, ay = abs(ptr[0] - self.game.player.x), abs(ptr[1] - self.game.player.y)
+            if ax != ay:
+                return ew if ax > ay else ns
+        prev = self.__dict__.get("_edge_was")
+        if prev in (ns, ew):
+            return prev
+        return ew if abs(dx) >= abs(dy) else ns
+
     def prompt_travel(self, edge):
         """Walking (or driving) off the edge of the ground you're on: straight on into the next."""
         g = self.game
+        self.__dict__["_edge_was"] = edge
         if not g.can_travel(edge):
             g.msg("There's nothing that way but open water.", "info")
             return
@@ -2609,11 +2733,11 @@ class PlayState:
                 return (pt[2].lower(), lambda: self._travel_chosen(edge) if close else
                         self.start_travel(pt[0], pt[1], then=lambda: self._travel_chosen(edge), stop_short=1))
             if not close:
-                instruction = pt[2].lower()
-                if not instruction.startswith(("take ", "hold ")):
-                    instruction = "move to the " + instruction
-                return (instruction, lambda: self.start_travel(pt[0], pt[1], stop_short=1))
-            return ("hold at the mission position; T shows the remaining task", self.cmd_orders_book)
+                from .orders import instruction as _instruction
+                return (_instruction(pt[2]), lambda: self.start_travel(pt[0], pt[1], stop_short=1))
+            from .orders import instruction as _instruction
+            # (there already: say the same thing the arrow did, not a different order)
+            return (f"{_instruction(pt[2])}: you're there (T: the rest of it)", self.cmd_orders_book)
         chosen_other = (foc or "fire") != "fire"      # (you picked another order in the book: that one first)
         if g.support is not None and not chosen_other:
             f = g.support.fires
@@ -2759,9 +2883,10 @@ class PlayState:
         plan = BASE.order_plan(self) if foc == "base" else None
         if plan is not None:
             return plan
-        tp = g.order_target_for_player()
+        tp = navigation(g)
         if tp is not None and max(abs(tp[0] - p.x), abs(tp[1] - p.y)) > 3:
-            return ("move toward your objective", lambda: self.start_travel(tp[0], tp[1], stop_short=1))
+            from .orders import instruction as _instruction
+            return (_instruction(tp[2]), lambda: self.start_travel(tp[0], tp[1], stop_short=1))
         return None
 
     def _vehicle_state_lines(self, v, friend, d):
@@ -2773,24 +2898,31 @@ class PlayState:
         g = self.game
         p = g.player
         out = []
-        if v.dead:
-            return [("destroyed", (200, 120, 100))]
         close = d < 45 or g.player_binoculars
+        if v.dead:
+            # a wreck keeps what was done to it: the holes if you are near enough to count them
+            words = VD.wreck_words(v) if close else [w for w in VD.visible_damage(v) if not w.startswith("holed")]
+            return [("destroyed" + (": " + "; ".join(words) if words else ""), (200, 120, 100))]
         # ours: what the crew would shout down to you - within shouting distance, over the radio, or aboard
         told = p.vehicle is v or d <= 10 or (p.has_tool("radio") is not None and v.squad is not None and
                                              v.squad is p.squad)
         if friend and not told:
-            seen = VD.visible_damage(v) if close or v.burning else (["burning"] if v.burning else [])
+            seen = VD.visible_damage(v) if close else VD.far_damage(v)
             return [(", ".join(seen) if seen else ("no damage that shows" if close else "too far to tell"),
                      (230, 150, 110) if seen else FRIEND_COLOR)]
         if friend:
             dmg = VD.damage_list(v)
             r = v.hp / v.vt.hp
             hull = "hull badly holed" if r < 0.35 else "hull damaged" if r < 0.75 else None
-            words = (["burning"] if v.burning else []) + dmg + ([hull] if hull else [])
+            fire = {1: "on fire", 2: "burning fiercely", 3: "burnt out"}.get(VD.fire_stage(v))
+            words = ([fire] if fire else []) + dmg + ([hull] if hull else [])
             if v.abandoned:
                 words.insert(0, "abandoned")
             out.append((", ".join(words) if words else "no damage", (230, 150, 110) if words else FRIEND_COLOR))
+            if v.abandoned or VD.peek(v).get("mended"):
+                hist = VD.wreck_words(v)
+                if hist:
+                    out.append(("; ".join(hist), UI_DIM))
             if not v.abandoned and v.vt.crew:
                 men = C.manned(v)
                 empty = [C.name(v.vt, st).lower() for st in (v.ai.get("seat_out") or {})]
@@ -2808,7 +2940,7 @@ class PlayState:
         else:
             if v.vt.id == "ambulance" and close:
                 out.append(("red crosses on its sides and roof", (230, 120, 110)))
-            seen = VD.visible_damage(v) if close or v.burning else (["burning"] if v.burning else [])
+            seen = VD.visible_damage(v) if close else VD.far_damage(v)
             if seen:
                 out.append((", ".join(seen), ENEMY_COLOR))
             elif close:
@@ -2877,6 +3009,91 @@ class PlayState:
     def order_hint(self):
         plan = self._order_plan()
         return f"Enter: {plan[0]}" if plan else None
+
+    def order_bearing(self):
+        """The way the orders point: down the path first, then steady, so it doesn't flicker.
+
+        The straight line to a destination crosses a corner's eight-way boundaries tile by tile;
+        a man standing at the corner watched the arrow change with every step.  While a route is
+        being walked, the next step of it is the true way anyway - it turns before you do.
+        """
+        g = self.game
+        p = g.player
+        ptr = g.order_pointer()
+        if ptr is None:
+            return None
+        key = (ptr[0], ptr[1])
+        px, py = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
+        dx, dy = ptr[0] - px, ptr[1] - py
+        if self.travel_path:
+            key = ("path", key)
+            for x, y in self.travel_path:
+                if max(abs(x - px), abs(y - py)) > 1:
+                    dx, dy = x - px, y - py
+                    break
+        cache = self.__dict__.setdefault("_order_bearing_of", {})
+        if len(cache) > 8:
+            cache.clear()
+        from .senses import steady_octant
+        bearing = steady_octant(cache.get(key), dx, dy)
+        cache[key] = bearing
+        return bearing, dx, dy
+
+    def ground_read(self):
+        """The next few yards of the ordered way, as the soldier can see them right now.
+
+        Only what he can see is said: this is the read before he steps out, not a prediction.
+        """
+        g = self.game
+        p = g.player
+        b = g.__dict__.get("_order_bearing")
+        if b is None or p.vehicle is not None or p.state != "ok" or g.map is None:
+            return None
+        bearing = b[0]
+        from .senses import OCTANTS
+        vx, vy = OCTANTS[bearing]
+        m = g.map
+        open_yd, blocker = 0, None
+        for i in range(1, 9):
+            x, y = p.x + vx * i, p.y + vy * i
+            if not m.in_bounds(x, y) or not m.visible[x, y]:
+                break
+            if not m.walk[x, y] or m.cover[x, y] >= 35:
+                blocker = (i * 2, m.tile(x, y).name)
+                break
+            if m.cover[x, y] >= 20:
+                break
+            open_yd += 2
+        if blocker and blocker[0] <= 6:
+            return f"{blocker[1].capitalize()} {blocker[0]} yd ahead"
+        if open_yd < 4:
+            return None
+        cover = None
+        for r in range(1, 7):
+            for ox in range(-r, r + 1):
+                for oy in range(-r, r + 1):
+                    if max(abs(ox), abs(oy)) != r:
+                        continue
+                    nx, ny = p.x + ox, p.y + oy
+                    if not m.in_bounds(nx, ny) or not m.visible[nx, ny] or m.cover[nx, ny] < 35:
+                        continue
+                    d = math.hypot(ox, oy)
+                    if cover is None or d < cover[0]:
+                        cover = (d, ox, oy)
+            if cover is not None:
+                break
+        from .senses import direction_word
+        where = f" - cover {int(cover[0]) * 2} yd {direction_word(*cover[1:])}" if cover else " - no cover near"
+        if cover and math.hypot(cover[1], cover[2]) < 1.5:
+            where = " - cover under your feet"
+        line = f"Open ground {open_yd} yd ahead{where}"
+        for a in g.actors:
+            if a.side == p.side or not a.alive or not m.in_bounds(a.x, a.y) or not m.visible[a.x, a.y]:
+                continue
+            if (a.x - p.x) * vx + (a.y - p.y) * vy > 0 and max(abs(a.x - p.x), abs(a.y - p.y)) < 40:
+                line += " - an enemy in sight"
+                break
+        return line
 
     def _fire_mission_round(self):
         g = self.game
@@ -3644,7 +3861,6 @@ class PlayState:
         self.open_popup(Popup("Your injuries", opts, self._screen_anchor(), lines=lines), self._self_treat_do)
 
     def _self_treat_do(self, what):
-        from . import medical as MED
         g = self.game
         p = g.player
         b = p.body
@@ -4334,9 +4550,10 @@ class PlayState:
                 opts.insert(0, ("Build a loophole in the window", "loop", "Sandbags up to a firing slit."))
             elif not p.z:
                 opts.insert(0, ("Build up sandbags here", "sandbags", "One bag's worth into a parapet."))
-        self.open_popup(Popup("Dig", [(a, b, c, True) for a, b, c in opts], self._screen_anchor(),
-                              lines=[("Any key stops. Your work stays where you left it." if False else
-                                      "The work is real time: they may not let you finish.", UI_DIM)]),
+        # (what each one costs goes in the lines above the choices: the third field of an option is its colour)
+        self.open_popup(Popup("Dig", [(a, b, None, True) for a, b, _c in opts], self._screen_anchor(),
+                              lines=[(f"{a}: {c}", UI_DIM) for a, _b, c in opts] +
+                                    [("The work is real time: they may not let you finish.", UI_DIM)]),
                         self._dig_kind)
 
     def _dig_kind(self, kind):
@@ -4479,6 +4696,19 @@ class PlayState:
                 opts.append(("Crew: cease fire on that target", ("undesignate", None), None, True))
             if v.vt.turret and v.vt.main:
                 opts.append(("Gunner: traverse to the front", ("front", None), None, True))
+        from . import vdamage as VD
+        stage = VD.fire_stage(v)
+        if stage and seat is not None:
+            if stage == 1 and VD.peek(v).get("ext", 2) > 0:
+                opts.insert(0, (f"Fight the fire with the extinguisher ({VD.peek(v).get('ext', 2)} left)",
+                                ("fire", None), (250, 190, 90), True))
+            opts.insert(0, ("BAIL OUT! Everybody out!", ("bail", None), (255, 110, 80), True))
+        if seat is not None:
+            opts.append(("Damage report: the vehicle, the crew, what's aboard", ("status", None), (180, 200, 230), True))
+        if seat in ("commander", "gunner") and v.vt.main:
+            now = v.ai.get("aim_point")
+            opts.append((f"Gunner's point of aim at armour: {VD_AIM_WORD.get(now, 'where it will go in')} (change)",
+                         ("aim", None), None, True))
         from .vdamage import damage_list
         lines = [(f"You are the {C.name(v.vt, seat).lower()}." if seat else "You're riding as a passenger.", UI_TEXT),
                  ("Crew: " + "  ".join(f"{C.SHORT.get(s, s)}{'*' if s == seat else '' if s in man else '-'}"
@@ -4500,7 +4730,39 @@ class PlayState:
                 g.msg("You can't get out here.", "warn")
                 return
             g.msg(f"You climb out of the {v.vt.name}.", "info")
+            from . import vdamage as VD
+            if VD.fire_stage(v) >= 2 and v.crew > 0 and not v.dead:
+                from .combat import abandon_vehicle
+                abandon_vehicle(g, v)                       # (nobody stays in a burning tank once one man has gone)
             return self.act(c)
+        if what == "bail":
+            from . import vdamage as VD
+            from .combat import abandon_vehicle
+            p.say("Bail out! Everybody out!", g.turn, 3)
+            abandon_vehicle(g, v)                           # the crew by their hatches, and you by yours (game.bail_out)
+            return self.act(150 if p.vehicle is None else 50)
+        if what == "fire":
+            from . import vdamage as VD
+            out = VD.fight_fire(g, v, C.player_seat(v))
+            if not out:
+                g.msg("You empty the extinguisher into it. It is still burning." if VD.fire_stage(v) == 1 else
+                      "Too late for that: it has hold of her.", "warn")
+            return self.act(300)
+        if what == "status":
+            from . import vpanel
+            return self.open_popup(Popup(f"{v.vt.name}: damage report", [("Close", None, None, True)],
+                                         self._screen_anchor(), lines=vpanel.report(g, v, 70), width=74),
+                                   lambda ch: None)
+        if what == "aim":
+            order = (None, "turret", "hull", "tracks")
+            now = v.ai.get("aim_point")
+            nxt = order[(order.index(now) + 1) % len(order)] if now in order else None
+            if nxt is None:
+                v.ai.pop("aim_point", None)
+            else:
+                v.ai["aim_point"] = nxt
+            g.msg(f"At armour the gun is laid on {VD_AIM_WORD[nxt]}.", "info")
+            return
         if what == "seat":
             if C.player_seat(v) is None:
                 # a passenger takes an empty crew seat: the half-track's MG, the gun nobody's firing
@@ -5250,6 +5512,13 @@ class PlayState:
                 if c is None:
                     left.append(i.name)
                 total += c or 0
+            from . import kitstrip
+            still = [i for i in g.map.items_at(p.x, p.y) if i.t.kind != "corpse"]
+            if len(left) > 1 and still and not kitstrip.plain(getattr(self.app, "settings", None)):
+                g.msg("You gather up everything you can carry. The rest won't go.", "info")
+                self.act(min(600, total))
+                kitstrip.notice("No room for", still, at=(p.x, p.y))      # (what's still lying there, shown)
+                return
             g.msg("You gather up everything you can carry." + (f" No room for: {', '.join(left[:3])}"
                                                                f"{'...' if len(left) > 3 else ''}." if left else ""),
                   "info")
@@ -5649,6 +5918,83 @@ class PlayState:
         self._following_order = None
         self.act(60)
 
+    def cmd_cover_me(self):
+        """F10: the section holds and shoots at what it knows while you cross.  One key, no menu."""
+        g = self.game
+        p = g.player
+        sq = p.squad
+        if sq is None or sq.gone or not sq.player_led:
+            return g.msg("You're not leading a section. (O for orders, or F9 to take one on.)", "info")
+        sent, fails = g.command.issue(g, [sq], "hold", drill="cover_me")
+        if not sent:
+            return g.msg(fails[0][1] if fails else "Nobody hears you.", "warn")
+        p.say("Cover me - I'm crossing!", g.turn, 3, tone="scream")
+        g.msg("You shout: 'Cover me - I'm crossing!'", "shout")
+        g.emit_sound(p.x, p.y, 55, "scream", "Cover me", p.side, p)
+        for m in sq.members:
+            if m is not p and m.active and not m.downed:
+                m.ai["cover_for"] = g.turn + 90
+                m.suppression = max(0, m.suppression - 8)
+        self.act(40)
+
+    def _withdrawal_point(self):
+        """A piece of cover behind the section, away from what's shooting.  None if there isn't one."""
+        g = self.game
+        p = g.player
+        m = g.map
+        sq = p.squad
+        fo = p.ai.get("fired_on") or (sq.__dict__.get("fired_from") if sq is not None else None)
+        threat = None
+        if fo is not None and g.turn - fo[2] <= 30:
+            threat = (fo[0], fo[1])
+        else:
+            seen = [a for a in g.actors if a.side != p.side and a.alive and m.in_bounds(a.x, a.y) and m.visible[a.x, a.y]]
+            if seen:
+                a = min(seen, key=lambda a: max(abs(a.x - p.x), abs(a.y - p.y)))
+                threat = (a.x, a.y)
+        if threat is not None:
+            ux, uy = p.x - threat[0], p.y - threat[1]
+        else:
+            ux, uy = {"N": (0, 1), "S": (0, -1), "W": (1, 0), "E": (-1, 0)}.get(g.home_edge(p.side), (0, 1))
+        d = max(1.0, math.hypot(ux, uy))
+        ux, uy = ux / d, uy / d
+        best = None
+        for r in range(6, 15):
+            for side in (0, -1, 1, -2, 2):
+                x = int(round(p.x + ux * r - uy * side * r * 0.35))
+                y = int(round(p.y + uy * r + ux * side * r * 0.35))
+                if not m.in_bounds(x, y) or not m.walk[x, y] or m.water[x, y] >= 1:
+                    continue
+                if (x, y) in g.soldier_at or (x, y) in g.vehicle_at:
+                    continue
+                if not m.explored[x, y] and not m.visible[x, y]:
+                    continue
+                score = m.cover[x, y] + m.conceal[x, y] * 0.25 - r * 0.6
+                if best is None or score > best[0]:
+                    best = (score, x, y)
+        return None if best is None else (best[1], best[2])
+
+    def cmd_withdraw_with_me(self):
+        """F11: break contact by bounds, smoke between the enemy and you, rally behind cover."""
+        g = self.game
+        p = g.player
+        sq = p.squad
+        if sq is None or sq.gone or not sq.player_led:
+            return g.msg("You're not leading a section. (O for orders, or F9 to take one on.)", "info")
+        point = self._withdrawal_point()
+        if point is None:
+            return g.msg("There's no cover behind to pull the section back on.", "info")
+        from . import marks as MK
+        MK.place(g, point[0], point[1], "rally", p)
+        sent, fails = g.command.issue(g, [sq], "retreat", point, drill="break_contact")
+        if not sent:
+            return g.msg(fails[0][1] if fails else "Nobody hears you.", "warn")
+        p.say("Break contact - back there! Move!", g.turn, 3, tone="scream")
+        g.msg("You shout: 'Break contact - back to cover! With me!'", "shout")
+        g.emit_sound(p.x, p.y, 55, "scream", "Break contact", p.side, p)
+        self.start_travel(point[0], point[1])
+        self.act(40)
+
     def cmd_command(self):
         from .cmdui import open_command
         open_command(self)
@@ -5682,7 +6028,10 @@ class PlayState:
             g.msg("You're not in command of anyone. (C shows who you could order.)", "info")
             return
         roe = sq.order.roe
-        opts = [("Follow me!", "follow", None, True), ("Hold here - take cover!", "hold", None, True),
+        opts = [("Follow me!", "follow", None, True),
+                ("Cover me while I cross (F10)", "cover", (245, 225, 140), True),
+                ("Break contact - get us out (F11)", "withdraw", (150, 220, 140), True),
+                ("Hold here - take cover!", "hold", None, True),
                 ("Advance to...", "move", None, True), ("Assault...", "attack", (240, 170, 90), True),
                 ("Flank...", "flank", None, True), ("Suppress...", "suppress", None, True),
                 ("Dig in", "dig", None, True), ("Ambush - down, and hold your fire", "ambush", None, True),
@@ -5694,8 +6043,9 @@ class PlayState:
         from . import marks as MK
         fall = MK.nearest(g, p.x, p.y, "rally", 90, p.side)
         if fall is not None:
-            opts.insert(8, (f"Rally on the marker ({fall[0] * 2} m)", ("rally_at", (fall[1], fall[2])),
-                            (150, 220, 140), True))
+            i = next(i for i, o in enumerate(opts) if o[1] == "rally")
+            opts.insert(i + 1, (f"Rally on the marker ({fall[0] * 2} m)", ("rally_at", (fall[1], fall[2])),
+                                (150, 220, 140), True))
         opts.append(("Tasks... (scavenge, the wounded, prisoners, a hand for the tanks)", "tasks", (220, 200, 140),
                      True))
         from .cmdui import command_units
@@ -5729,26 +6079,30 @@ class PlayState:
         self._queue_mode = False
         if isinstance(what, tuple) and what[0] == "rally_at":
             return self._order_rally(what[1])
+        if what == "cover":
+            return self.cmd_cover_me()
+        if what == "withdraw":
+            return self.cmd_withdraw_with_me()
         if what == "follow":
-            sq.order = Order("follow", issued=g.turn)
+            sq.order = Order("follow", issued=g.turn, src="player")
             sq.arrived = False
             sq.player_led = True
             sq.leader = p
             text = "On me! Follow me!"
         elif what == "hold":
-            sq.order = Order("hold", target=(p.x, p.y), radius=6, issued=g.turn)
+            sq.order = Order("hold", target=(p.x, p.y), radius=6, issued=g.turn, src="player")
             sq.arrived = True
             sq.positions = {}
             sq.player_led = True
             text = "Hold here! Get into cover!"
         elif what == "dig":
-            sq.order = Order("dig", target=(p.x, p.y), radius=6, issued=g.turn)
+            sq.order = Order("dig", target=(p.x, p.y), radius=6, issued=g.turn, src="player")
             sq.arrived = True
             sq.positions = {}
             sq.player_led = True
             text = "Dig in, boys. We're staying."
         elif what == "retreat":
-            sq.order = Order("retreat", issued=g.turn)
+            sq.order = Order("retreat", issued=g.turn, src="player")
             text = "Fall back! Fall back!"
         elif what == "rally":
             from .cmdui import choose_target
@@ -5825,7 +6179,7 @@ class PlayState:
         g = self.game
         p = g.player
         sq = p.squad
-        sq.order = Order("move", target=pos, radius=4, issued=g.turn)
+        sq.order = Order("move", target=pos, radius=4, issued=g.turn, src="player")
         sq.arrived = False
         sq.player_led = True
         text = "Move up! Go, go!"
@@ -5840,7 +6194,7 @@ class PlayState:
         sq = p.squad
         from . import marks as MK
         MK.place(g, *pos, "rally", p)          # the point is written down as well as shouted
-        sq.order = Order("rally", target=pos, radius=4, issued=g.turn)
+        sq.order = Order("rally", target=pos, radius=4, issued=g.turn, src="player")
         sq.arrived = False
         sq.player_led = True
         sq.__dict__.pop("rally", None)
@@ -5854,7 +6208,7 @@ class PlayState:
         g = self.game
         p = g.player
         sq = p.squad
-        sq.order = Order("attack", target=pos, radius=4, issued=g.turn)
+        sq.order = Order("attack", target=pos, radius=4, issued=g.turn, src="player")
         sq.arrived = False
         sq.state = "assault"
         sq.state_turn = g.turn
@@ -5890,14 +6244,40 @@ class PlayState:
         """A: hand your soldier to his training - the same AI as every man on the field - and back."""
         from .succession import autopilot_on, set_autopilot
         g = self.game
-        if g.player.state != "ok" or g.game_over:
+        if g.game_over:
             return
-        if not autopilot_on(g) and g.__dict__.get("domain", "land") != "land":
-            g.msg("Aboard, your job is your station and your orders: Enter gets on with them, Z lets the watch go "
-                  "by. (There's no autopilot at sea or in the air.)", "info")
+        if autopilot_on(g):
+            self.stop_auto()
+            return set_autopilot(g, False)            # (taking him back is never refused)
+        why = self._autopilot_must_stop()
+        if why:
+            g.msg(why, "info")
             return
         self.stop_auto()
-        set_autopilot(g, not autopilot_on(g))
+        self.__dict__["sleeping_auto"] = False
+        set_autopilot(g, True)
+
+    def _autopilot_must_stop(self):
+        """Why his training can't have him just now (None: it can).  Said when A is refused, and when
+        autopilot is taken off him."""
+        g = self.game
+        p = g.player
+        if not p.alive:
+            return "There's nobody left to carry on."
+        if g.__dict__.get("domain", "land") != "land":
+            return ("Aboard, your job is your station and your orders: Enter gets on with them, Z lets the watch "
+                    "go by. (There's no autopilot at sea or in the air.)")
+        if p.state != "ok" or getattr(g, "pow", None) is not None:
+            return "A prisoner has no drill to follow: what happens now is yours to decide."
+        if g.__dict__.get("drill") is not None:
+            return "On the range the instructor wants to see you do it yourself. (F10 skips the drill.)"
+        return None
+
+    def _autopilot_stop(self, why=None):
+        from .succession import autopilot_on, set_autopilot
+        if autopilot_on(self.game):
+            self.stop_auto()
+            set_autopilot(self.game, False, why)
 
     def _succession_menu(self):
         """You died, and chose to choose: who carries on."""
@@ -5921,7 +6301,10 @@ class PlayState:
                         lambda a: (SU.choose(g, a), self.recenter()))
 
     def cmd_talk(self):
-        """E: talk to whoever's beside you (talk.py)."""
+        """E: talk to whoever's beside you (talk.py) - first to the man who is waiting on your answer."""
+        from .comrades import answer_key
+        if answer_key(self):
+            return
         from .talk import talk_key
         talk_key(self)
 
@@ -6001,9 +6384,17 @@ class PlayState:
             st = g.strategic.overview()
             mine = st["allies" if p.side == "allies" else "axis"]
             theirs = st["axis" if p.side == "allies" else "allies"]
+            # (this sector's ground, as headquarters has it down: its reports, not the truth of it)
+            from .orders import legend
+            from .intelligence import objective_owner
+            idx = {id(o): i for i, o in enumerate(g.map.objectives)}
+            words = []
+            for e in legend(g):
+                if e["here"]:
+                    who = objective_owner(g, p.side, idx[id(e["ob"])])
+                    words.append(f"{e['ob'].name} ({'ours' if who == p.side else 'no word' if who is None else 'theirs'})")
             g.msg(f"Radio: 'We hold {mine} sectors, the enemy {theirs}. Objectives here: "
-                  + ", ".join(f"{o.name} ({'ours' if o.owner == p.side else 'theirs' if o.owner else 'contested'})"
-                              for o in g.map.objectives) + ".'", "radio")
+                  + (", ".join(words) or "none marked") + ".'", "radio")
             self.act(200)
 
     def _fire_mission(self, pos):

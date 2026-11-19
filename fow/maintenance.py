@@ -60,6 +60,10 @@ JOBS = {
     "radio": ("radio", 3600, True, "the radio"),
     "fuel": ("fuel", 3600, True, "the fuel tanks"),
     "mg": (None, 1200, False, "a machine gun"),
+    "radiator": ("radiator", 3600, True, "the radiator"),
+    "traverse": ("traverse", 5400, True, "the turret traverse"),
+    "sight": ("sight", 1800, True, "the gun sight"),
+    "racks": ("ammo", 1800, False, "the ammunition racks"),
 }
 
 
@@ -76,11 +80,13 @@ def repairs(v) -> list[str]:
             out.append(job)
     if "tracks" in v.parts and state(v, "tracks") == 1:
         out.append("running gear")
-    if any(p.startswith("mg") and st == OUT for p, st in v.parts.items()):
+    if any(p.startswith("mg") and st < OK for p, st in v.parts.items()):
         out.append("mg")
-    for job in ("optics", "radio", "fuel"):
+    for job in ("radiator", "traverse", "sight", "optics", "radio", "fuel"):
         if job in v.parts and state(v, job) < OK:
             out.append(job)
+    if "ammo" in v.parts and state(v, "ammo") < OK:
+        out.append("racks")
     return out
 
 
@@ -88,14 +94,14 @@ REPAIR_WORD = {k: j[3] for k, j in JOBS.items()}
 
 
 def _mend(v, job):
-    from .vdamage import OK, OUT
+    from .vdamage import OK, repair
     if job == "mg":
-        for p, st in v.parts.items():
-            if p.startswith("mg") and st == OUT:
-                v.parts[p] = OK                   # a new barrel, the feed cleared
+        for p, st in sorted(v.parts.items(), key=lambda kv: kv[1]):
+            if p.startswith("mg") and st < OK:
+                repair(v, p)                      # a new barrel, the feed cleared
                 return
         return
-    v.parts[JOBS[job][0]] = OK
+    repair(v, JOBS[job][0])                       # (and the vehicle remembers what was mended: vdamage.wreck_words)
 
 
 def needs_words(v) -> list[str]:
@@ -305,14 +311,22 @@ def _repair(game, v):
         v.ai.pop("maint", None)
         return
     w = v.ai.setdefault("maint", {})
+    for job in list(w):                               # a job done by other means is no longer being worked
+        if job not in todo:
+            del w[job]
     if not quiet(game, v):
         return
     hands = max(0, v.crew) + len(helpers(game, v))
     if hands == 0:
         return
     fitters = fitters_near(game, v)
+    if not any(not skilled or fitters for _, _, skilled, _ in (JOBS[j] for j in todo)):
+        v.ai["maint_rate"] = 0.0                      # the trade on this hull needs the fitters, and they aren't here
+    else:
+        rate = hands * (1.6 if fitters else 1.0)      # man-seconds a second
+        prev = v.ai.get("maint_rate") or rate         # smoothed: passers-by come and go, the estimate shouldn't jump
+        v.ai["maint_rate"] = prev * 0.6 + rate * 0.4
     speed = hands * STEP * (1.6 if fitters else 1.0)
-    v.ai["maint_rate"] = speed / STEP                  # man-seconds a second, for the estimate in the tooltip
     for job in todo:
         part, need, skilled, word = JOBS[job]
         if skilled and not fitters:
@@ -341,6 +355,9 @@ def _repair(game, v):
             v.ai.pop("parts_warned", None)
             del w[job]
             _mend(v, job)
+            from .skills import learn
+            for h in list(helpers(game, v)) + [c for c in getattr(v, "crew_actors", ()) if c.alive]:
+                learn(game, h, "repair", 1.5 if skilled else 1.0)      # (the men who did it know more than they did)
             _tell(game, v, {"track": f"The track's back on the {v.vt.name}.",
                             "engine": f"The {v.vt.name}'s engine coughs and catches.",
                             "gun": f"The {v.vt.name}'s gun is back in action.",
@@ -356,18 +373,23 @@ def _repair(game, v):
             _tell(game, v, f"The motor pool signs the {v.vt.name} off as fit.", "good")
 
 
-def work_left(v) -> tuple[str, int] | None:
-    """(job, about how many minutes more at the rate the men on it are going) - for the look tooltip.
-    None minutes: the work's done and it's waiting for spare parts."""
+def work_left(v) -> tuple[str, int | None, str] | None:
+    """(job, about how many minutes more, why not) - for the look tooltip.
+
+    Why "fitters": the job needs mechanics and none are here, so the clock says nothing yet."""
     w = v.ai.get("maint") or {}
-    rate = max(1.0, v.ai.get("maint_rate", v.crew or 1))
-    for job, done in w.items():
-        if job in JOBS:
-            if done >= JOBS[job][1]:
-                return job, None
-            mins = max(1, int((JOBS[job][1] - done) / rate / 60))
-            return job, mins
-    return None
+    todo = repairs(v)
+    job = next((j for j in todo if j in w), None) or next((j for j in w if j in JOBS), None)
+    if job is None:
+        return None
+    done = w.get(job, 0.0)
+    if done >= JOBS[job][1]:
+        return job, None, "parts"
+    rate = v.ai.get("maint_rate", 0.0)
+    if rate < 0.1:
+        return job, None, "fitters"
+    mins = max(1, int(round((JOBS[job][1] - done) / rate / 120)) * 2)
+    return job, mins, ""
 
 
 def _rearm(game, v):
@@ -451,6 +473,23 @@ def _pool_for(game, v, limit=140):
     return None if best is None else best[1:]
 
 
+def ordered_workshop(game, v):
+    """The workshop your own orders name for this vehicle (service.py's repair order), when that is the order
+    you have chosen in the book and your training has the tank: (x, y) on this ground - the workshop itself,
+    or the way off toward it - or None."""
+    p = game.player
+    if p is None or p.vehicle is not v or not game.__dict__.get("autopilot"):
+        return None
+    t = p.ai.get("service_order")
+    if not t or t.get("kind") != "repair" or t.get("vehicle") != v.id:
+        return None
+    from .orders import active
+    o = active(game)
+    if o is None or o["key"] != "service" or o.get("point") is None:
+        return None
+    return int(o["point"][0]), int(o["point"][1])
+
+
 def _seek_repair(game, v):
     """A damaged machine goes to the fitters, or asks for them - a hull is no place to overhaul an engine.
 
@@ -458,11 +497,41 @@ def _seek_repair(game, v):
     or the fitters' truck, and a tank that can still move gets itself there instead of waiting to be shelled
     while the crew work in the open."""
     sq = v.squad
-    if v.player_crewed or v.vt.static or not v.mobile or sq is None or sq.player_led or \
+    if v.player_crewed:
+        # you drive her yourself; she can still get on the net for the fitters when the works want them
+        todo = [j for j in repairs(v) if JOBS[j][2]]
+        if todo and not fitters_near(game, v) and not at_motor_pool(game, v) and \
+                game.turn - v.ai.get("asked_fitters", -9999) > 300:
+            v.ai["asked_fitters"] = game.turn
+            call_truck(game, v.side, target=(v.x, v.y))
+        return
+    if not v.vt.static and not v.mobile and v.crew > 0:
+        # she can't take herself anywhere: the works that want fitters want them brought (a tank with its
+        # engine out used to sit and ask nobody)
+        if any(JOBS[j][2] for j in repairs(v)) and not fitters_near(game, v) and \
+                game.turn - v.ai.get("asked_fitters", -9999) > 900:
+            v.ai["asked_fitters"] = game.turn
+            call_truck(game, v.side, target=(v.x, v.y))
+    if v.vt.static or not v.mobile or sq is None or sq.player_led or \
             getattr(sq.order, "src", "ai") == "player" and v.ai.get("to_repair") is None:
         return
     todo = [j for j in repairs(v) if JOBS[j][2]]
+    ordered = ordered_workshop(game, v)
+    if ordered is not None and not todo:
+        todo = repairs(v) or ["hull"]             # (the order is to take her in, whatever it is that's wrong)
     flag = v.ai.get("to_repair")
+    if flag is not None and getattr(sq.order, "src", "ai") == "player" and \
+            sq.order.issued > v.ai.get("repair_since", -1):
+        # Ordered somewhere else since she set off for the workshop: the order stands and the trip is off
+        # (it used to be quietly overwritten, every few seconds, for as long as anything was broken).  She goes
+        # as she is, and gets on the net for the fitters' truck instead.
+        v.ai.pop("to_repair", None)
+        v.ai.pop("repair_back", None)
+        v.ai.pop("repair_since", None)
+        if todo and game.turn - v.ai.get("asked_fitters", -9999) > 300:
+            v.ai["asked_fitters"] = game.turn
+            call_truck(game, v.side, target=(v.x, v.y))
+        return
     if not todo:
         if flag is not None:
             v.ai.pop("to_repair", None)
@@ -472,12 +541,14 @@ def _seek_repair(game, v):
                 sq.order = Order("move", target=tuple(back), radius=6, issued=game.turn)
             else:
                 sq.order = Order("hold", target=(v.x, v.y), issued=game.turn)
-            _tell(game, v, f"The {v.vt.name} is fit again and rejoins.", "good")
+            _tell(game, v, f"The {v.vt.name} is fit again and rejoins." if not repairs(v) else
+                  f"The {v.vt.name} goes back to her work as she is.", "good" if not repairs(v) else "info")
         return
     if at_motor_pool(game, v):
         from .ai import Order
         if flag is None:
             v.ai["to_repair"] = (v.x, v.y)
+            v.ai["repair_since"] = game.turn
             anc = sq.anchor()
             if anc is not None:
                 v.ai["repair_back"] = anc
@@ -485,7 +556,13 @@ def _seek_repair(game, v):
         if sq.order.kind != "hold":
             sq.order = Order("hold", target=(v.x, v.y), radius=3, issued=game.turn)
         return
-    pool = _pool_for(game, v)
+    if any(JOBS[j][2] for j in repairs(v)) and fitters_near(game, v) and quiet(game, v):
+        # the fitters have come up to her: she stands for them rather than driving off from under their hands
+        from .ai import Order
+        if sq.order.kind != "hold" or sq.order.target != (v.x, v.y):
+            sq.order = Order("hold", target=(v.x, v.y), radius=3, issued=game.turn)
+        return
+    pool = _pool_for(game, v) or ordered
     if pool is None:
         # nowhere to go: ask for the fitters' truck, now and then, and work where it stands if it's quiet
         if game.turn - v.ai.get("asked_fitters", -9999) > 900:
@@ -494,15 +571,18 @@ def _seek_repair(game, v):
         return
     if flag is None:
         v.ai["to_repair"] = pool
+        v.ai["repair_since"] = game.turn
         anc = sq.anchor()
         if anc is not None:
             v.ai["repair_back"] = anc
-        _tell(game, v, f"The {v.vt.name} is hit in the works and pulls back to the motor pool.", "warn")
+        _tell(game, v, f"The {v.vt.name} is hit in the works and pulls back to the motor pool." if ordered is None
+              else f"The {v.vt.name} pulls out of the line for the workshop.", "warn")
     from .ai import Order
     if max(abs(v.x - pool[0]), abs(v.y - pool[1])) > 4:
         if sq.order.kind != "move" or v.ai.get("to_repair") != pool:
             sq.order = Order("move", target=tuple(pool), radius=3, issued=game.turn)
             sq.arrived = False
+            v.ai["to_repair"] = pool              # (the way there moves as she goes: the next leg of it)
 
 
 def _seek_supply(game, v):
@@ -520,15 +600,20 @@ def _seek_supply(game, v):
             from .ai import Order
             sq.order = Order("hold", target=(v.x, v.y), issued=game.turn)
         return
-    trucks = [t for t in game.vehicles if t.side == v.side and is_supply_truck(t)]
-    if not trucks:
-        return
-    t = min(trucks, key=lambda t: abs(t.x - v.x) + abs(t.y - v.y))
-    if abs(t.x - v.x) + abs(t.y - v.y) > 160:
-        return
-    if sq.order.kind == "resupply" and v.ai.get("to_truck") == t.id:
-        return                                    # (already on its way: don't reset it every few seconds)
     from .ai import Order
+    trucks = [t for t in game.vehicles if t.side == v.side and is_supply_truck(t)]
+    t = min(trucks, key=lambda t: abs(t.x - v.x) + abs(t.y - v.y)) if trucks else None
+    if t is None or abs(t.x - v.x) + abs(t.y - v.y) > 160:
+        if sq.order.kind == "resupply" and v.ai.get("to_truck") is not None:
+            # the truck she was going to is burning or gone and there is no other: she doesn't sit on the
+            # order waiting for it.  Back to holding where she is, short of rounds, till one comes up.
+            v.ai.pop("to_truck", None)
+            sq.order = Order("hold", target=(v.x, v.y), issued=game.turn)
+        return
+    tgt = sq.order.target
+    if sq.order.kind == "resupply" and v.ai.get("to_truck") == t.id and tgt is not None and \
+            max(abs(t.x - tgt[0]), abs(t.y - tgt[1])) <= 8:
+        return                                    # (already on its way: don't reset it every few seconds)
     sq.order = Order("resupply", target=(t.x, t.y), radius=4, issued=game.turn)
     sq.arrived = False
     v.ai["to_truck"] = t.id
@@ -564,8 +649,8 @@ def call_truck(game, side, target=None, why=None) -> str | None:
     if max(stores(game.sector, side)["ammo"], stores(game.sector, side)["parts"], stores(game.sector, side)["materials"]) < 1:
         return "The shell dump is empty. We need a delivery first." if why else None
     from .ai import Order
-    from .spawn import edge_band_point, make_vehicle_squad, pick_nation
-    x, y = edge_band_point(game, edge, game.rng, depth=(2, 6))
+    from .spawn import arrival_point, make_vehicle_squad, pick_nation
+    x, y = arrival_point(game, edge, game.rng, depth=(2, 6))    # (inside the simulated circle: it has to drive)
     sq = make_vehicle_squad(game, side, pick_nation(game, side), "truck", x, y, 1,
                             Order("move", target=tuple(target), radius=4, issued=game.turn), edge=edge)
     if sq is None:

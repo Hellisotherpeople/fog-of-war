@@ -36,6 +36,9 @@ SEA_MISSIONS = {
     "sub": "Submarine patrol: hunt the enemy's shipping. Stay alive when the escorts come.",
     "bombard": "Shore bombardment: the troops ashore need the big guns.",
 }
+# the hulls each sea mission asks for (the creator's ship list reads this too: fow/berths.py)
+SEA_WANT = {"surface": ("dd", "cl", "ca", "bb"), "carrier": ("cv", "cve"), "convoy": ("dd", "de"),
+            "sub": ("ss",), "bombard": ("bb", "ca", "cl", "dd")}
 AIR_ROLE_TYPES = {"sweep": ("fighter",), "intercept": ("fighter",), "escort": ("fighter",),
                   "resupply": ("transport",),
                   "attack": ("fighterbomber", "attacker", "fighter"), "dive": ("divebomber",),
@@ -170,6 +173,9 @@ def launch_air(game, kind, at_id=None, station="pilot", base=None):
         candidates = [s for s in game.strategic.sectors() if s.control == side and s.playable and s is not base]
         tgt_c = min(candidates, key=lambda s: (game.strategic.supply_of(side, s),
                     abs(s.x - base.x) + abs(s.y - base.y)), default=base)
+    from . import landing as _LD
+    if kind in ("attack", "dive"):
+        tgt_c = _LD.air_target(game, side) or tgt_c       # close support over a landing: that beach
     tx, ty = (tgt_c.x + 0.5) * SEC, (tgt_c.y + 0.5) * SEC
     hdg = bearing(bx, by, tx, ty)
     me = Plane(at_id, side, nat, bx, by, hdg, 600, rng=rng)
@@ -250,7 +256,9 @@ def launch_air(game, kind, at_id=None, station="pilot", base=None):
                        role="intercept")
         _ground_targets(ss, tgt_c, side, "strategic")
     if kind in ("attack", "dive", "recon"):
-        _ground_targets(ss, tgt_c, side, kind)
+        # (over the landing beach the targets are its own guns and its flak its own: landing.py)
+        if _LD.ground_targets(ss, game, tgt_c, side, kind) is None:
+            _ground_targets(ss, tgt_c, side, kind)
     if kind == "kamikaze":
         me.bombs = [[250, 5, 1]]
     if kind in ("torpedo", "kamikaze") or (kind == "dive" and rng.random() < 0.4 and has_sea(game)):
@@ -272,6 +280,7 @@ def launch_air(game, kind, at_id=None, station="pilot", base=None):
         me.throttle = .65
         load(game, base, me)
     ss.mission = mission
+    _LD.sortie_out(game, ss, me)                 # (one of a real squadron's aircraft, if it flies that type)
     game.skysea = ss
     game.domain = "air"
     return ss
@@ -321,13 +330,13 @@ def put_to_sea(game, kind, sid=None, station="bridge"):
     enemy = other_side(side)
     nat = p.nation
     yr = game.year
-    sea = has_sea(game)
+    from . import landing as _LD
+    sea = _LD.sea_for(game, side) or has_sea(game)       # (off a landing: the water its ships are on)
     if sea is None:
         return None
     ss = SkySea(game, sea.x, sea.y)
     x, y = (sea.x + 0.5) * SEC, (sea.y + 0.5) * SEC
-    want = {"surface": ("dd", "cl", "ca", "bb"), "carrier": ("cv", "cve"), "convoy": ("dd", "de"),
-            "sub": ("ss",), "bombard": ("bb", "ca", "cl", "dd")}[kind]
+    want = SEA_WANT[kind]
     if sid is None:
         opts = available(nat, yr, want) or available(nat, yr)
         if not opts:
@@ -338,10 +347,21 @@ def put_to_sea(game, kind, sid=None, station="bridge"):
         small = [o for o in opts if o["cls"] in ("dd", "de", "ss", "pt", "cl")]
         pool = big if rank >= 13 and big else small if rank < 11 and small else opts
         sid = rng.choices([o["id"] for o in pool], [o["freq"] for o in pool])[0]
-    me = Ship(sid, side, nat, x, y, rng.uniform(0, 360), rng=rng)
-    me.player = True
-    me.ai = dict(role="line", auto_fire=True)
-    me.name = _ship_name(game, nat, me, ss)
+    own = _LD.berth_ship(game, side, kind, p.rank)
+    if own is not None:
+        # a bombardment off a landing: you serve in one of the ships that are really there (landing.py)
+        me = own
+        me.player = True
+        me.ai.update(role="line", auto_fire=True)
+        x, y = me.x, me.y
+    else:
+        me = Ship(sid, side, nat, x, y, rng.uniform(0, 360), rng=rng)
+        me.player = True
+        me.ai = dict(role="line", auto_fire=True)
+        asked = (game.setup or {}).get("ship_name")
+        # (a name asked for in the creator, if it is one her class carries; otherwise the old draw, untouched)
+        me.name = asked if asked and asked in SHIP_NAMES.get(nat, {}).get(me.cls, ()) else \
+            _ship_name(game, nat, me, ss)
     ss.ships.append(me)
     ss.player_ship = me
     ss.station = station
@@ -374,11 +394,17 @@ def put_to_sea(game, kind, sid=None, station="bridge"):
         ex, ey = x + 150, y
     ekind = {"surface": "task", "carrier": "carrier", "convoy": "subs", "sub": "convoy", "bombard": "task"}[kind]
     if kind != "bombard" or rng.random() < 0.5:
-        _enemy_fleet(ss, game, enemy, ex, ey, ekind)
+        # (off a landing the bombardment force's enemies are the coast guns and the aircraft, which the
+        # landing brings on itself: landing.py - no cruiser squadron waits over the horizon for the transports)
+        if not (kind == "bombard" and _LD.shore_target(ss, game, side) is not None):
+            _enemy_fleet(ss, game, enemy, ex, ey, ekind)
     mission = dict(kind=kind, stage="search", start=ss.t, text=SEA_MISSIONS[kind], home=(x, y),
                    enemies=[s.id for s in ss.ships if s.side == enemy])
+    _LD.join_sea(ss, game)                       # the landing's own ships are on this water: the same ones
     if kind == "bombard":
-        land = _coast_target(ss, game, side)
+        land = _LD.shore_target(ss, game, side) or _coast_target(ss, game, side)
+        if land is not None and _LD.shore_target(ss, game, side) is not None:
+            _LD.enlist_ship(game, me)            # her guns are on the beach's fire plan now
         if land is not None:
             mission["shore"] = land
             mission["text"] += f" Target: {land[2]}."
@@ -423,6 +449,8 @@ def new_orders(ss, game, kind, sorties=0, home=None) -> bool:
     ss.ships = [sh for sh in ss.ships if sh.alive and sh.side == side]
     ss.planes = [pl for pl in ss.planes if pl.alive and pl.side == side]
     ss.torps = []
+    from . import landing as _LD
+    beach = _LD.shore_target(ss, game, side) if kind == "bombard" else None
     x, y = me.x, me.y
     m = dict(kind=kind, stage="search", start=ss.t, home=home or (x, y), enemies=[], sorties=sorties,
              text=EXTRA_SEA.get(kind) or SEA_MISSIONS.get(kind, "New orders."))
@@ -432,7 +460,7 @@ def new_orders(ss, game, kind, sorties=0, home=None) -> bool:
             return False
         ekind = {"surface": "task", "carrier": "carrier", "sub": "convoy", "convoy": "subs", "asw": "subs",
                  "bombard": "task"}[kind]
-        if kind != "bombard" or rng.random() < 0.4:
+        if (kind != "bombard" or rng.random() < 0.4) and beach is None:
             made = _enemy_fleet(ss, game, enemy, spot[0], spot[1], ekind)
             if kind == "asw":
                 for sh in made[1:]:
@@ -443,9 +471,9 @@ def new_orders(ss, game, kind, sorties=0, home=None) -> bool:
         return False
     if kind == "bombard":
         cx, cy = int(x // SEC), int(y // SEC)
-        land = None
+        land = beach                              # (off a landing: its beach, as long as the enemy is on it)
         st = game.strategic
-        for r in range(0, 8):
+        for r in range(0, 8 if land is None else 0):
             for dx in range(-r, r + 1):
                 for dy in range(-r, r + 1):
                     c = st.at(cx + dx, cy + dy, create=True)

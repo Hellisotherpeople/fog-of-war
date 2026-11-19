@@ -1272,9 +1272,10 @@ CAMO = {
 }
 
 
-def paint_vehicle(vclass: str, camo: str, facing: int, part: str = "hull", burning=False, open_top=False) -> np.ndarray:
+def paint_vehicle(vclass: str, camo: str, facing: int, part: str = "hull", burning=False, open_top=False,
+                  tread=0) -> np.ndarray:
     """vclass: tank, heavy, ltank, tankette, td, spg, halftrack, truck, car, armcar, lc, amtrac,
-    atgun, aagun, fieldgun.  part: hull or turret."""
+    atgun, aagun, fieldgun.  part: hull or turret.  tread: 1 for the track links half a link on (it's moving)."""
     col = CAMO.get(camo, (90, 95, 70))
     c = Canvas(seed=hash((vclass, camo)) & 0xFFFF)
     ang = -facing * math.pi / 4     # octant 0 = east; screen y down
@@ -1323,7 +1324,7 @@ def paint_vehicle(vclass: str, camo: str, facing: int, part: str = "hull", burni
         c.poly(P([(32 - hl, 32 - hw), (32 + hl, 32 - hw), (32 + hl, 32 - hw + 6 * size), (32 - hl, 32 - hw + 6 * size)]), fill=track + (255,))
         c.poly(P([(32 - hl, 32 + hw - 6 * size), (32 + hl, 32 + hw - 6 * size), (32 + hl, 32 + hw), (32 - hl, 32 + hw)]), fill=track + (255,))
         for k in range(-4, 5):
-            x = 32 + k * hl / 4.5
+            x = 32 + (k + 0.5 * tread) * hl / 4.5
             c.line(P([(x, 32 - hw), (x, 32 - hw + 6 * size)]), fill=(80, 80, 75, 255), width=1)
             c.line(P([(x, 32 + hw - 6 * size), (x, 32 + hw)]), fill=(80, 80, 75, 255), width=1)
         # hull
@@ -1355,6 +1356,9 @@ def paint_vehicle(vclass: str, camo: str, facing: int, part: str = "hull", burni
         for fx in (-0.6, 0.0, 0.6) if vclass != "car" else (-0.6, 0.6):
             for s in (-1, 1):
                 c.ellipse(rot_box(32 + fx * hl, 32 + s * hw, 5, 3, ang), fill=(25, 25, 25, 255))
+                for lug in (-3.0, 0.0, 3.0):                       # the tread on the tyre: it comes round when she rolls
+                    x = 32 + fx * hl + lug + 1.5 * tread
+                    c.line(P([(x, 32 + s * hw + s * 1.2), (x, 32 + s * hw + s * 3.0)]), fill=(78, 78, 74, 255), width=1)
         c.poly(P([(32 - hl, 32 - hw + 2), (32 + hl, 32 - hw + 2), (32 + hl, 32 + hw - 2), (32 - hl, 32 + hw - 2)]), fill=col + (255,), outline=dark + (255,))
         if vclass == "truck":
             c.poly(P([(32 - hl + 1, 32 - hw + 3), (32 + hl * 0.35, 32 - hw + 3), (32 + hl * 0.35, 32 + hw - 3), (32 - hl + 1, 32 + hw - 3)]),
@@ -1370,6 +1374,9 @@ def paint_vehicle(vclass: str, camo: str, facing: int, part: str = "hull", burni
         for fx in (-0.6, 0.6):
             for s in (-1, 1):
                 c.ellipse(rot_box(32 + fx * hl, 32 + s * hw, 5, 3, ang), fill=(25, 25, 25, 255))
+                for lug in (-3.0, 0.0, 3.0):
+                    x = 32 + fx * hl + lug + 1.5 * tread
+                    c.line(P([(x, 32 + s * hw + s * 1.2), (x, 32 + s * hw + s * 3.0)]), fill=(78, 78, 74, 255), width=1)
         c.poly(P([(32 - hl, 32 - hw + 2), (32 + hl, 32 - hw + 2), (32 + hl, 32 + hw - 2), (32 - hl, 32 + hw - 2)]),
                fill=col + (255,), outline=dark + (255,))
         c.poly(P([(32 - hl + 3, 32 - 7), (32 + 6, 32 - 7), (32 + 6, 32 + 7), (32 - hl + 3, 32 + 7)]), fill=(235, 235, 230, 255))
@@ -1390,6 +1397,8 @@ def paint_vehicle(vclass: str, camo: str, facing: int, part: str = "hull", burni
         for fx in (-17, 1):
             for s in (-1, 1):
                 c.ellipse(rot_box(32 + fx, 32 + s * 10, 4, 1.8, ang), fill=(60, 45, 30, 255))
+                x = 32 + fx - 1.5 + 3.0 * tread                    # a spoke, coming round
+                c.line(P([(x, 32 + s * 9), (x, 32 + s * 11.5)]), fill=(150, 125, 85, 255), width=1)
     elif vclass == "motorcycle":
         c.shadow((18, 28, 48, 40), 80, 2)
         c.line(P([(32 - 12, 32), (32 + 12, 32)]), fill=(40, 40, 38, 255), width=4)
@@ -1428,12 +1437,13 @@ def _alpha_box(img, thresh=140):
     return (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
 
 
-def paint_vehicle_pieces(vclass, camo, L, W, hull_facing, facing, part="hull", burning=False, open_top=False) -> dict:
+def paint_vehicle_pieces(vclass, camo, L, W, hull_facing, facing, part="hull", burning=False, open_top=False,
+                         tread=0) -> dict:
     """A vehicle drawn at the size of its footprint, rotated, and cut into tile-sized pieces.
 
     Returns {(dx, dy): 64x64 RGBA array}, offsets from the pivot tile."""
     from .footprint import rect_center
-    base = Image.fromarray(paint_vehicle(vclass, camo, 0, "hull", burning, open_top), "RGBA")
+    base = Image.fromarray(paint_vehicle(vclass, camo, 0, "hull", burning, open_top, tread), "RGBA")
     static = vclass in ("atgun", "fieldgun", "aagun")
     tur = Image.fromarray(paint_vehicle(vclass, camo, 0, "turret", open_top=open_top), "RGBA")
     bx0, by0, bx1, by1 = _alpha_box(Image.alpha_composite(base, tur) if static else base)
@@ -1779,6 +1789,104 @@ def paint_effect(kind: str, frame: int = 0) -> np.ndarray:
     elif kind == "scorch":
         c.ellipse((6, 6, 58, 58), fill=(20, 18, 15, 120))
         c.img = c.img.filter(ImageFilter.GaussianBlur(5))
+    elif kind == "puff":
+        # one soft white ball, coloured and faded where it's drawn: exhaust, dust, a smoking shell hole
+        rr = 15 + frame * 5
+        c.ellipse((32 - rr, 32 - rr, 32 + rr, 32 + rr), fill=(255, 255, 255, 170))
+        c.ellipse((32 - rr * 0.6, 30 - rr * 0.7, 32 + rr * 0.5, 30 + rr * 0.3), fill=(255, 255, 255, 215))
+        c.img = c.img.filter(ImageFilter.GaussianBlur(4))
+    elif kind == "glow":
+        # a soft ball of light: a shell's flash, a fireball (coloured and scaled where it's drawn)
+        for rr, al in ((30, 60), (24, 110), (17, 180), (10, 255)):
+            c.ellipse((32 - rr, 32 - rr, 32 + rr, 32 + rr), fill=(255, 255, 255, al))
+        c.img = c.img.filter(ImageFilter.GaussianBlur(3))
+    elif kind == "shock":
+        c.ellipse((3, 3, 61, 61), outline=(255, 255, 255, 230), width=3)
+        c.img = c.img.filter(ImageFilter.GaussianBlur(1))
+    elif kind == "clod":
+        c.poly([(18, 30), (27, 16), (42, 19), (48, 33), (39, 47), (23, 45)], fill=(255, 255, 255, 255))
+        c.poly([(27, 22), (38, 23), (36, 31), (28, 30)], fill=(200, 200, 200, 255))
+    elif kind == "chip":
+        c.poly([(24, 20), (42, 26), (38, 44), (22, 38)], fill=(255, 255, 255, 255))
+    elif kind == "spark":
+        c.line([(14, 32), (50, 32)], fill=(255, 255, 255, 255), width=5)
+        c.ellipse((38, 24, 54, 40), fill=(255, 255, 255, 255))
+    elif kind == "drop":
+        c.ellipse((22, 16, 42, 48), fill=(255, 255, 255, 235))
+    elif kind == "leaf":
+        c.poly([(14, 34), (30, 22), (50, 30), (32, 42)], fill=(255, 255, 255, 255))
+    elif kind == "bird":
+        # seen from above, wings up and wings down
+        y = 22 if frame == 0 else 38
+        c.line([(8, y), (32, 32), (56, y)], fill=(255, 255, 255, 255), width=6)
+        c.ellipse((27, 26, 37, 40), fill=(255, 255, 255, 255))
+    elif kind == "print":
+        for x, y in ((22, 18), (40, 34), (24, 48)):
+            c.ellipse((x - 5, y - 7, x + 5, y + 7), fill=(255, 255, 255, 255))
+    elif kind == "rut":
+        for y in (14, 50):
+            c.line([(0, y), (64, y)], fill=(255, 255, 255, 255), width=7)
+            for x in range(4, 64, 10):
+                c.line([(x, y - 4), (x, y + 4)], fill=(170, 170, 170, 255), width=2)
+    elif kind == "bolt":
+        # a tracer in flight, nose to the right: a hot head and a tail that thins
+        c.poly([(2, 32), (44, 28), (58, 32), (44, 36)], fill=(255, 255, 255, 150))
+        c.poly([(26, 32), (50, 30), (60, 32), (50, 34)], fill=(255, 255, 255, 255))
+        c.img = c.img.filter(ImageFilter.GaussianBlur(1))
+    elif kind == "shell":
+        c.poly([(10, 32), (40, 26), (54, 32), (40, 38)], fill=(255, 255, 255, 255))
+    elif kind == "disc":
+        # a propeller turning: a faint disc with the blades smeared round it
+        c.ellipse((6, 6, 58, 58), fill=(255, 255, 255, 60))
+        a0 = frame * 0.9
+        for k in range(3):
+            a = a0 + k * math.tau / 3
+            c.line([(32, 32), (32 + math.cos(a) * 25, 32 + math.sin(a) * 25)], fill=(255, 255, 255, 120), width=5)
+    elif kind == "head":
+        # a head and shoulders out of a hatch, seen from above
+        c.ellipse((14, 26, 50, 52), fill=(255, 255, 255, 255), outline=(40, 40, 40, 255), width=3)
+        c.ellipse((20, 10, 44, 34), fill=(235, 235, 235, 255), outline=(30, 30, 30, 255), width=3)
+    elif kind == "lid":
+        c.ellipse((16, 16, 48, 48), fill=(255, 255, 255, 255), outline=(30, 30, 30, 255), width=4)
+        c.line([(20, 32), (44, 32)], fill=(120, 120, 120, 255), width=3)
+    elif kind == "mark":
+        if frame == 0:                           # he wants you: a hand up
+            c.poly([(32, 8), (50, 34), (40, 34), (40, 54), (24, 54), (24, 34), (14, 34)], fill=(255, 255, 255, 255),
+                   outline=(30, 30, 30, 255))
+        else:                                    # he's with you: two men's worth of dot
+            c.ellipse((10, 22, 34, 46), fill=(255, 255, 255, 255), outline=(30, 30, 30, 255), width=3)
+            c.ellipse((30, 22, 54, 46), fill=(255, 255, 255, 255), outline=(30, 30, 30, 255), width=3)
+    elif kind == "canopy":
+        c.ellipse((4, 4, 60, 60), fill=(255, 255, 255, 235), outline=(150, 150, 140, 255), width=2)
+        for k in range(8):
+            a = k / 8 * math.tau
+            c.line([(32, 32), (32 + math.cos(a) * 27, 32 + math.sin(a) * 27)], fill=(170, 170, 160, 255), width=1)
+        c.ellipse((27, 27, 37, 37), fill=(90, 90, 84, 255))
+    elif kind == "ship":
+        # a warship hull-down on the horizon: grey, flat, a funnel and two turrets
+        c.poly([(2, 44), (10, 38), (54, 38), (62, 44)], fill=(255, 255, 255, 235))
+        c.poly([(22, 38), (24, 26), (34, 26), (36, 38)], fill=(255, 255, 255, 235))
+        c.poly([(27, 26), (28, 16), (32, 16), (33, 26)], fill=(255, 255, 255, 235))
+        c.poly([(12, 38), (13, 33), (20, 33), (20, 38)], fill=(255, 255, 255, 235))
+        c.poly([(40, 38), (40, 33), (48, 33), (49, 38)], fill=(255, 255, 255, 235))
+        c.img = c.img.filter(ImageFilter.GaussianBlur(1))
+    elif kind == "flare":
+        for rr, al in ((28, 40), (20, 90), (12, 170), (6, 255)):
+            c.ellipse((32 - rr, 32 - rr, 32 + rr, 32 + rr), fill=(255, 255, 255, al))
+        for k in range(4):
+            a = k / 4 * math.tau + 0.4 * frame
+            c.line([(32, 32), (32 + math.cos(a) * 30, 32 + math.sin(a) * 30)], fill=(255, 255, 255, 150), width=2)
+        c.img = c.img.filter(ImageFilter.GaussianBlur(1))
+    elif kind == "ramp":
+        c.poly([(8, 12), (56, 12), (60, 52), (4, 52)], fill=(255, 255, 255, 255), outline=(60, 60, 60, 255))
+        for y in (22, 32, 42):
+            c.line([(8, y), (56, y)], fill=(150, 150, 150, 255), width=2)
+    elif kind == "streak":
+        c.line([(32 - 9, 6), (32 + 9, 58)] if frame == 0 else [(32 + 9, 6), (32 - 9, 58)] if frame == 1 else
+               [(32, 6), (32, 58)], fill=(190, 216, 235, 215), width=3)
+    elif kind == "flake":
+        rr = 4 + frame
+        c.ellipse((32 - rr, 32 - rr, 32 + rr, 32 + rr), fill=(246, 249, 255, 225))
     elif kind == "flame":
         for i in range(12):
             x, y = r.uniform(4, 60), r.uniform(20, 44)
@@ -1786,6 +1894,20 @@ def paint_effect(kind: str, frame: int = 0) -> np.ndarray:
             col = [(255, 90, 20), (255, 170, 40), (255, 235, 120)][i % 3]
             c.ellipse((x - rr, y - rr, x + rr, y + rr), fill=col + (200,))
     return c.array()
+
+
+def sway_tile(arr: np.ndarray, k: int, rooted: bool) -> np.ndarray:
+    """Lean a terrain sprite k steps downwind.  A rooted thing (a tree) bends from its foot, its top going
+    furthest; a field (grass, wheat) ripples, each row sliding a little against the next."""
+    out = np.empty_like(arr)
+    n = arr.shape[0]
+    for row in range(n):
+        if rooted:
+            sh = int(round(k * 2.6 * (1.0 - row / (n - 1)) ** 1.4))
+        else:
+            sh = int(round(k * 1.5 * math.sin(row / n * math.tau * 1.5 + k)))
+        out[row] = np.roll(arr[row], sh, axis=0) if sh else arr[row]
+    return out
 
 
 # ====================================================================== the bank
@@ -1836,6 +1958,9 @@ class SpriteBank:
         self.tileset = None
         self.tilesets: dict[int, object] = {}      # every size built (the preloader builds them on another thread)
         self.lock = threading.RLock()
+        self.fig_lru: dict = {}                    # figure key -> codepoint, least lately used first
+        self.fig_limit = 2600                      # figures kept (poses in motion are many: the stalest make room)
+        self.recycled = 0                          # how many times a codepoint has been given a new picture
         for tid in range(T.NUM):
             for v in range(VARIANTS):
                 self.master[TERRAIN_BASE + tid * VARIANTS + v] = paint_terrain(tid, v)
@@ -1878,10 +2003,43 @@ class SpriteBank:
     def terrain(self, tid, var):
         return TERRAIN_BASE + int(tid) * VARIANTS + int(var) % VARIANTS
 
+    def has(self, key) -> bool:
+        """Is this sprite painted already?  (The animator asks before spending a frame's time on a new one.)"""
+        return key in self.keys
+
+    def sway(self, tid, var, k):
+        """A tree, a hedge or a stand of wheat leaning with the wind: the terrain sprite, sheared (k: -2..2)."""
+        tid, var, k = int(tid), int(var) % VARIANTS, int(k)
+        if k == 0:
+            return TERRAIN_BASE + tid * VARIANTS + var
+        return self._get(("sway", tid, var, k), lambda: sway_tile(self.master[TERRAIN_BASE + tid * VARIANTS + var], k,
+                                                                 not T.WALK[tid]))
+
     def figure(self, key):
         """A soldier drawn from his kit (see figures.py)."""
         from .figures import paint_figure
-        return self._get(("fig",) + key, lambda: paint_figure(key))
+        lru = self.fig_lru
+        cp = lru.pop(key, None)
+        if cp is not None:
+            lru[key] = cp                          # (used just now: to the back of the queue)
+            return cp
+        with self.lock:
+            if len(lru) >= self.fig_limit:
+                # a long war paints a great many men in a great many poses: the one unseen longest gives up its
+                # place (the same codepoint, repainted in every atlas; nothing drawn this frame is that stale)
+                old = next(iter(lru))
+                cp = lru.pop(old)
+                del self.keys[("fig",) + old]
+                arr = paint_figure(key)
+                self.keys[("fig",) + key] = cp
+                self.master[cp] = arr
+                for size, ts in self.tilesets.items():
+                    ts[cp] = self._scale(arr, size)
+                self.recycled += 1
+            else:
+                cp = self._get(("fig",) + key, lambda: paint_figure(key))
+            lru[key] = cp
+            return cp
 
     def soldier(self, nation, role, stance, state="ok", winter=False):
         role = ROLE_STYLE.get(role, "rifleman")
@@ -1891,12 +2049,15 @@ class SpriteBank:
     def ring(self, kind="ring"):
         return self._get(("ring", kind), lambda: paint_ring(kind))
 
-    def vehicle_pieces(self, vclass, camo, L, W, hull_facing, facing, part="hull", burning=False, open_top=False):
+    def vehicle_pieces(self, vclass, camo, L, W, hull_facing, facing, part="hull", burning=False, open_top=False,
+                       tread=0):
         """[(dx, dy, codepoint)] for a multi-tile vehicle (hull or turret)."""
         key = ("vbig", vclass, camo, L, W, hull_facing % 8, facing % 8 if part != "hull" else 0, part, burning, open_top)
+        if tread:
+            key += ("tread",)
         got = self.keys.get(key)
         if got is None:
-            pieces = paint_vehicle_pieces(vclass, camo, L, W, hull_facing, facing, part, burning, open_top)
+            pieces = paint_vehicle_pieces(vclass, camo, L, W, hull_facing, facing, part, burning, open_top, tread)
             got = []
             for (dx, dy), arr in sorted(pieces.items()):
                 cp = self._get(key + (dx, dy), lambda a=arr: a)

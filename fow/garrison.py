@@ -14,7 +14,6 @@ numbers range the ground, the medic restocks his satchel, everyone else improves
 """
 from __future__ import annotations
 
-import math
 
 QUIET = 45                  # seconds since contact before the section settles to work
 CHORE_SECONDS = {"watch": 0, "dig": 0, "cam": 12, "clean": 10, "ammo": 6, "rest": 0, "brew": 18,
@@ -28,13 +27,17 @@ def _spare(game, a, mate):
     """Can a hand ammunition to this mate: same weapon, and he's low and you're not."""
     from .ammo import hand_over_possible, spare_rounds
     w = mate.weapon
-    return w is not None and hand_over_possible(a, w) and spare_rounds(a, w) > 0
+    if w is None or w.t.kind != "gun" or not hand_over_possible(a, w):
+        return False
+    load = max(1, w.t.mag)
+    return spare_rounds(mate, w) < load * 2 and spare_rounds(a, w) >= load * 3
 
 
 def assign(game, sq):
     """The leader's routine for the next spell: sentries out, work where it's useful, the rest resting."""
     t = game.turn
-    men = [m for m in sq.members if m.active and not m.downed and not m.is_player and m.vehicle is None
+    auto = game.__dict__.get("autopilot")          # (on his training, you are one of the section: succession.py)
+    men = [m for m in sq.members if m.active and not m.downed and (not m.is_player or auto) and m.vehicle is None
            and m.ai.get("to_aid") is None and m.ai.get("at_aid") is None]
     if not men:
         return
@@ -43,15 +46,16 @@ def assign(game, sq):
     # two sentries on the enemy side of the position, awake; the rest get work or rest
     men.sort(key=lambda m: m.id)
     sentries = men[:2] if len(men) > 3 else men[:1]
+    from . import sleep as SL
     for m in sentries:
         m.ai["chore"] = ("watch", t + 120)
+        SL.shake(game, m, "order")                # (a sentry is awake)
     others = [m for m in men if m not in sentries]
     engineer = [m for m in others if m.role in ("engineer", "seabee", "pioneer")]
     guns = [m for m in others if m.role in ("lmg_gunner", "hmg_gunner", "at_soldier", "mortarman")
             or (m.weapon is not None and m.weapon.t.cat in ("lmg", "hmg", "at_rifle", "mortar"))]
     close = game.seen_enemies(40)
     night = game.is_night() and not close
-    from . import sleep as SL
     for i, m in enumerate(others):
         was_asleep = m.ai.get("sleeping") is not None
         m.ai.pop("chore", None)
@@ -98,8 +102,8 @@ def act(game, a, sq, vis) -> int | None:
     t = game.turn
     if not a.ai.get("chore") or _clear(game, a):
         return None
-    if vis and a.ai["chore"][0] not in ("watch", "rest", "range"):
-        return None                       # somebody in sight: eyes up
+    if vis:
+        return None                       # somebody in sight: eyes up (the sentry most of all)
     kind = a.ai["chore"][0]
     m = game.map
     if kind == "watch":
@@ -179,14 +183,19 @@ def tick(game):
     """Give quiet sections a routine again, and let go of men who are needed elsewhere."""
     if game.turn % 30:
         return
+    from .sleep import shake
     for sq in game.squads:
-        if sq.gone or sq.player_led or sq.state not in ("hold", "idle"):
+        if sq.gone or sq.player_led:
             continue
-        if sq.order.kind not in ("defend", "hold", "dig", "ambush") or sq.rep.get("construction"):
+        if sq.state not in ("hold", "idle") or sq.order.kind not in ("defend", "hold", "dig", "ambush") or \
+                game.turn - sq.last_contact < QUIET:
+            for m in sq.members:
+                if not m.is_player or game.__dict__.get("autopilot"):
+                    shake(game, m, "order")       # in contact, or given somewhere to be: nobody sleeps through it
+            continue
+        if sq.rep.get("construction"):
             continue
         if sq.leader is None or not sq.leader.active:
-            continue
-        if game.turn - sq.last_contact < QUIET or game.turn - sq.last_contact < 0:
             continue
         anc = sq.anchor()
         if anc is None:

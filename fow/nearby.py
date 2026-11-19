@@ -134,8 +134,10 @@ def gather(game):
             continue                             # a rifle in the grass at 130 yards is just grass
         names = []
         item_colors = []
+        notes = []                               # (what the look still says once the pile is drawn as blocks)
         matches = set()
         first_match = None
+        thing = None                             # (the one the row is named for: its picture goes on the row)
         for it in pile:
             if it.t.kind == "corpse" and it.data:
                 ours = it.data.get("side") == p.side
@@ -147,9 +149,11 @@ def gather(game):
                     label = (f"[{tag}] " if tag else "") + kit.name
                     source = f"{n}: {loc}"
                     items.append(dict(x=x, y=y, label=label, right=f"{_yd(d)} {_dir(game, x - ox, y - oy)}",
-                                      color=color, d=d, group="On bodies", body=it,
+                                      color=color, d=d, group="On bodies", body=it, thing=kit,
                                       names=[label, source, "Enter: approach and open this body's kit."],
-                                      item_colors=[color, UI_DIM, UI_DIM]))
+                                      item_colors=[color, UI_DIM, UI_DIM],
+                                      notes=([(label, color)] if tag else []) +
+                                      [(source, UI_DIM), ("Enter: approach and open this body's kit.", UI_DIM)]))
                 if d <= 8 and not it.data.get("searched"):
                     n += " (pockets / closed pack unsearched)"
             else:
@@ -160,17 +164,21 @@ def gather(game):
                 n = f"[{tag}] {n}"
                 if first_match is None:
                     first_match = n
+                    thing = it
             if it.data and it.data.get("live") is not None:
                 n = "LIVE " + n
                 col = (255, 90, 70)
             names.append(n)
             item_colors.append(col)
+            if tag or it.t.kind == "corpse" or n.startswith("LIVE "):
+                notes.append((n, col))
         label = (first_match or names[0]) + (f" +{len(names) - 1}" if len(names) > 1 else "")
         danger = any(it.data and it.data.get("live") is not None for it in pile)
         col = AMMO_BOTH if len(matches) == 2 else AMMO_PRIMARY if "P" in matches else \
             AMMO_SECONDARY if matches else NEUTRAL
         items.append(dict(x=x, y=y, label=label, right=f"{_yd(d)} {_dir(game, x - ox, y - oy)}",
-                          color=(255, 90, 70) if danger else col, d=d,
+                          color=(255, 90, 70) if danger else col, d=d, notes=notes,
+                          thing=thing or next((i for i in pile if i.t.kind != "corpse"), None),
                           group="Here" if d < 1 else "On the ground", names=names, item_colors=item_colors))
     for entry in items:
         if entry["d"] < 1:
@@ -208,6 +216,8 @@ def draw(con, ps):
         con.print(x0 + 1, 3, "Nothing." if tab == "Items" else "Nobody in sight.", fg=UI_DIM, bg=UI_BG)
     rows = SCREEN_H - 8
     sel = st["sel"]
+    from . import kitstrip
+    show = tab == "Items" and icons.on() and not kitstrip.plain(getattr(ps.app, "settings", None))
     top = max(0, min(sel - rows // 2, len(entries) - rows))
     y = 3
     last_group = None
@@ -222,11 +232,14 @@ def draw(con, ps):
             if y >= SCREEN_H - 4:
                 break
         right = e["right"]
-        room = w - 3 - len(right)
+        ind = 3 if show else 0                   # (the thing itself before its name)
+        room = w - 3 - len(right) - ind
         label = e["label"] if len(e["label"]) <= room else e["label"][:room - 1] + "…"
         bg = (70, 60, 30) if i == sel else UI_BG
         con.print(x0 + 1, y, " " * (w - 2), bg=bg)
-        con.print(x0 + 1, y, label, fg=e["color"], bg=bg)
+        if ind:
+            kitstrip.row_pic(x0 + 1, y, e.get("thing"), "ui", w=2)
+        con.print(x0 + 1 + ind, y, label, fg=e["color"], bg=bg)
         con.print(x0 + w - 1 - len(right), y, right, fg=UI_TEXT if i == sel else UI_DIM, bg=bg)
         y += 1
     if entries and len(entries) > rows:

@@ -547,6 +547,32 @@ class SideBrain:
         self.__dict__.setdefault('veh_used', {})[key] = self.game.turn
         return mp
 
+    def vehicle_detour(self, tx, ty, crush, wheeled, wide, blocked):
+        """The way to (tx,ty) for a vehicle that has found these tiles won't take its hull: the map only
+        knows where a vehicle's middle can go, and a long hull doesn't always follow it round a corner.
+        (One field per set of refused tiles, dropped like any other route once nobody is using it.)"""
+        m = self.game.map
+        cells = frozenset((x, y) for x, y in blocked if m.in_bounds(x, y))
+        if not cells:
+            return self.vehicle_map(tx, ty, crush, wheeled, wide=wide)
+        key = ("vd", tx // 3, ty // 3, crush, wheeled, wide, cells)
+        mp = self.veh_maps.get(key)
+        if mp is None:
+            cost = self.vehicle_cost(crush, wheeled, wide).copy()
+            for x, y in cells:
+                cost[x, y] = 0
+            gx = min(m.w - 1, (tx // 3) * 3 + 1)
+            gy = min(m.h - 1, (ty // 3) * 3 + 1)
+            goals = np.zeros(m.t.shape, bool)
+            goals[max(0, gx - 2):gx + 3, max(0, gy - 2):gy + 3] = True
+            goals &= cost > 0
+            if not goals.any():
+                return None
+            mp = navigation_field(goals, cost)
+            self.veh_maps[key] = mp
+        self.__dict__.setdefault('veh_used', {})[key] = self.game.turn
+        return mp
+
     # ------------------------------------------------------------ queries
     def exposure_at(self, x, y) -> float:
         if self.exposure is None:

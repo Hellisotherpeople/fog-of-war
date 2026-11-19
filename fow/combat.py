@@ -57,8 +57,8 @@ def recoil_per_round(a, t) -> float:
         r *= 0.3                                  # tripod
     elif t.cat == "lmg" and st == 2:
         r *= 0.7                                  # on its bipod
-    from .skills import level
-    r *= max(0.6, 1.25 - level(a, "marksmanship") * 0.05)
+    from .skills import recoil_mult
+    r *= recoil_mult(a)                           # a trained shoulder holds it down; a tired one doesn't
     if "strong" in a.traits:
         r *= 0.85
     if "shaky" in a.traits:
@@ -95,8 +95,8 @@ def aim_time(a, t) -> int:
         c *= 1.3                                   # chest heaving, the sights won't settle
     if a.suppression > 30:
         c *= 1 + (a.suppression - 30) / 70
-    from .skills import level
-    c *= max(0.7, 1.2 - level(a, "gunnery" if t.cat == "hmg" else "marksmanship") * 0.045)   # a trained eye
+    from .skills import aim_time_mult
+    c *= aim_time_mult(a, t.cat == "hmg")          # a trained eye (and hands that aren't numb)
     from .familiar import slow
     c *= slow(a, t)                                # whose sights are these?
     return int(c)
@@ -128,7 +128,7 @@ def dispersion(game, shooter, weapon, tx: int, ty: int, burst_index: int = 0) ->
     """Total angular error (degrees, 1 sigma) for a shot."""
     t = weapon.t
     d = t.disp + (1 - weapon.condition) * 2.5
-    from .skills import level
+    from .skills import level, aim_mult, suppress_mult
     skill = level(shooter, "gunnery" if t.cat == "hmg" else "marksmanship")
     d += max(0.0, (8 - skill)) * 0.14
     st = shooter.stance
@@ -137,7 +137,7 @@ def dispersion(game, shooter, weapon, tx: int, ty: int, burst_index: int = 0) ->
     d += {0: 0.9, 1: 0.45, 2: 0.0}[st] * (1.4 if t.cat in ("lmg", "hmg") else 1.0)
     if shooter.moved_turn >= game.turn - 1:
         d += 1.2
-    d += shooter.suppression / 28.0
+    d += shooter.suppression / 28.0 * suppress_mult(shooter)      # (rounds going past shake a steady man less)
     d += shooter.body.aim_penalty()
     from .weather import aim_penalty as weather_aim
     d += weather_aim(game, shooter, math.hypot(tx - shooter.x, ty - shooter.y))
@@ -152,6 +152,14 @@ def dispersion(game, shooter, weapon, tx: int, ty: int, burst_index: int = 0) ->
     if getattr(shooter, "ai", None) is not None:
         from .pace import aim_penalty as pace_penalty
         d += pace_penalty(game, shooter)           # firing on the run, or too tired to hold it steady
+    # the man behind it: all of the above is an average soldier's shot (skills.aim_mult: who he is, and
+    # whatever is wrong with him today that isn't already counted here)
+    d *= aim_mult(shooter, t.cat == "hmg")
+    sq = getattr(shooter, "squad", None)
+    if sq is not None:
+        fo = sq.rep.get("fire_order")
+        if fo is not None and game.turn - fo[2] <= 8 and abs(fo[0] - tx) <= 2 and abs(fo[1] - ty) <= 2:
+            d *= fo[3]                             # the section leader's fire control order: the range, the mark
     # careful aim
     lvl = min(aim_level(shooter, tx, ty), len(AIM_MULT) - 1)
     d *= AIM_MULT[lvl]
@@ -245,7 +253,7 @@ def _fire_weapon(game, shooter, weapon, tx, ty, target=None, *, mode=None, area=
     mode = mode or weapon.mode_name
     if target is not None or area:
         from .skills import use
-        use(game, shooter, "gunnery" if t.cat == "hmg" else "marksmanship", 0.4)   # practice at a real target
+        use(game, shooter, "gunnery" if t.cat == "hmg" else "marksmanship", 0.04)  # a round at a real target: a little
     rounds = 1
     cost = t.shot_cost
     if mode == "auto" or (t.modes == ("auto",)):
@@ -264,6 +272,8 @@ def _fire_weapon(game, shooter, weapon, tx, ty, target=None, *, mode=None, area=
         weapon.loaded -= 1
         if i >= 1 and t.mag > 10 and shooter.is_player:
             weapon.known_rounds = False           # (a burst from a big magazine: you've lost count)
+        if weapon.heat <= 0:
+            game.__dict__.setdefault("hot_guns", []).append(weapon)       # (it cools in anybody's hands, or nobody's)
         weapon.heat += t.heat
         shooter.stats["shots"] += 1
         # jam check
@@ -302,6 +312,9 @@ def _fire_weapon(game, shooter, weapon, tx, ty, target=None, *, mode=None, area=
             if res == "hit":
                 hits += 1
     shooter.stats["hits"] += hits
+    if hits and target is not None and getattr(target, "side", shooter.side) != shooter.side:
+        from .skills import learn
+        learn(game, shooter, "hit", 0.5 + min(2.0, math.hypot(tx - ox, ty - oy) / 25.0))   # (a hit teaches: more, at range)
     shooter.fired_turn = game.turn
     shooter.deployed = shooter.deployed or (t.deploy and shooter.stance == 2)
     loud = t.loud
@@ -346,6 +359,7 @@ def trace_projectile(game, ox: int, oy: int, ang: float, max_range: float, dmg: 
     n = len(path)
     energy = dmg
     through = 1.0          # energy left after punching through cover
+    above = _men_above(game, intended)
     for i in range(1 if skip_first else 0, n):
         x, y = int(path[i][0]), int(path[i][1])
         if not (0 <= x < m.w and 0 <= y < m.h):
@@ -361,6 +375,8 @@ def trace_projectile(game, ox: int, oy: int, ang: float, max_range: float, dmg: 
         a = game.soldier_at.get((x, y))
         if a is not None and a.z < 0:
             a = None                                  # (under the floor: nothing flying reaches the cellar)
+        if above and (a is None or a is shooter):
+            a = above.get((x, y), a)                  # the man at the upper window, with nobody below him
         if a is not None and (a is not shooter or from_explosion or ricochets) and a.alive:
             cx, cy = x + 0.5 - sx, y + 0.5 - sy
             perp = abs(cx * sin_a - cy * cos_a)
@@ -373,6 +389,9 @@ def trace_projectile(game, ox: int, oy: int, ang: float, max_range: float, dmg: 
             if perp < hw + 0.02:
                 vert = VERTICAL[st]
                 pc = m.pos_cover[x, y] / 100.0
+                if a.z > 0:
+                    from .floors import cover_from
+                    pc = (cover_from(game, a, shooter) if shooter is not None else 0) / 100.0   # his sill, not the street's
                 if not air:
                     vert *= (1 - pc * {0: 0.4, 1: 0.75, 2: 0.95}[st])
                 else:
@@ -470,6 +489,41 @@ def trace_projectile(game, ox: int, oy: int, ang: float, max_range: float, dmg: 
     return result
 
 
+def _men_above(game, intended=None) -> dict:
+    """The men on upper floors by the tile they stand over (they keep their own store: game.soldier_at_z).
+    One to a tile: the man aimed at, else the lowest."""
+    out = {}
+    for (x, y, z), a in (getattr(game, "soldier_at_z", None) or {}).items():
+        if z <= 0:
+            continue
+        o = out.get((x, y))
+        if o is None or a is intended or (o is not intended and z < o.z):
+            out[(x, y)] = a
+    return out
+
+
+def _man_in_path(game, x, y, above, shooter=None):
+    """Who a rocket or a shell meets over this tile: the man on the ground, else the man at the window above
+    it (the same reading as trace_projectile; nothing flying reaches the cellar)."""
+    a = game.soldier_at.get((x, y))
+    if a is not None and a.z < 0:
+        a = None
+    if above and (a is None or a is shooter):
+        a = above.get((x, y), a)
+    return a
+
+
+def _men_in_flame(game, x, y, above):
+    """Flame fills what it is put into: the man on the ground and the man on the floor over him both burn
+    (a jet through the door goes up the stairwell and out of the upper windows)."""
+    a = game.soldier_at.get((x, y))
+    out = [a] if a is not None and a.z >= 0 else []
+    b = above.get((x, y)) if above else None
+    if b is not None and b is not a:
+        out.append(b)
+    return out
+
+
 def projectile_hits_tile(game, x, y, energy, pen, kind, outcome=None) -> bool:
     """Damage a tile from a bullet/fragment.  Returns True if it passes through."""
     m = game.map
@@ -486,6 +540,12 @@ def projectile_hits_tile(game, x, y, energy, pen, kind, outcome=None) -> bool:
         from .ballistics import impact
         outcome = impact(d, energy, pen, kind=kind)[0]
     return outcome == "penetrate"
+
+
+def _nerve(a) -> float:
+    """What fire coming in does to this man (skills.suppress_mult: a boy flinches, an old hand doesn't)."""
+    from .skills import suppress_mult
+    return suppress_mult(a)
 
 
 def suppress_line(game, x0, y0, x1, y1, amount, shooter_side, exclude=None):
@@ -508,7 +568,8 @@ def suppress_line(game, x0, y0, x1, y1, amount, shooter_side, exclude=None):
             continue
         f = (1 - d[k] / 2.2)
         mult = 0.35 if (shooter_side is not None and a.side == shooter_side) else 1.0
-        a.suppression = min(100.0, a.suppression + amount * f * mult * (0.6 if a.stance == 2 else 1.0))
+        a.suppression = min(100.0, a.suppression + amount * f * mult * (0.6 if a.stance == 2 else 1.0) *
+                            _nerve(a))
         if shooter_side is not None and a.side != shooter_side:
             a.ai["fired_on"] = (int(x0), int(y0), game.turn)      # the crack and the thump: where it came from
         if a.is_player and d[k] < 1.3 and game.turn != game.ai_last_whizz:
@@ -579,7 +640,7 @@ def hit_actor(game, a, dmg, kind, attacker, source, from_pos=None, part=None, si
         a.body.killer = attacker
     pname = PART_NAME[part]
     if not silent:
-        game.report_hit(a, attacker, pname, res, kind, source)
+        game.report_hit(a, attacker, pname, res, kind, source, from_pos=from_pos)
     if res.get("dead"):
         cause = {"gunshot": f"a {source} round", "fragment": f"{source} fragments",
                  "blast": source, "burn": "burns", "cut": source, "blunt": source}.get(kind, source)
@@ -624,14 +685,14 @@ def _riders_hit(game, v, source, attacker=None):
             hit_actor(game, a, game.rng.uniform(10, 45), "fragment", attacker, f"a hit on the {v.vt.name} ({source})")
 
 
-def hit_vehicle(game, v, pen, dmg, ox, oy, attacker, source, kind="ap", he_power=0, face=None):
+def hit_vehicle(game, v, pen, dmg, ox, oy, attacker, source, kind="ap", he_power=0, face=None, aim=None, cal=0):
     was_alive, hp, crew = not v.dead, v.hp, v.crew
     v.ai["hit_turn"] = game.turn
     if attacker is not None and (ox, oy) != (v.x, v.y):
         v.ai["hit_dir"] = octant(ox - v.x, oy - v.y)          # (the crew look round to where it came from)
     if v.passengers:
         _riders_hit(game, v, source, attacker)
-    result = _hit_vehicle(game, v, pen, dmg, ox, oy, attacker, source, kind, he_power, face)
+    result = _hit_vehicle(game, v, pen, dmg, ox, oy, attacker, source, kind, he_power, face, aim, cal)
     p = game.player
     if was_alive and p is not None and attacker is not None and (attacker is p or attacker is p.vehicle) \
             and v is not p.vehicle and v.side == p.side and (v.hp < hp or v.crew < crew or v.dead):
@@ -639,125 +700,32 @@ def hit_vehicle(game, v, pen, dmg, ox, oy, attacker, source, kind="ap", he_power
     return result
 
 
-def _hit_vehicle(game, v, pen, dmg, ox, oy, attacker, source, kind="ap", he_power=0, face=None):
-    """A hit on a vehicle: what it came through, and what it broke (vdamage.py)."""
+def _hit_vehicle(game, v, pen, dmg, ox, oy, attacker, source, kind="ap", he_power=0, face=None, aim=None, cal=0):
+    """A hit on a vehicle: which plate, at what angle, whether it got in, and what lay in its path
+    (vdamage.resolve).  Returns the hit's story, or None if it was a wreck already."""
     from . import vdamage as VD
     if v.dead:
-        return
-    rng = game.rng
-    vt = v.vt
-    if face is None:
-        face = vehicle_face(v, ox, oy)
-    armor = vt.armor[face] * rng.uniform(0.85, 1.15)
-    seen = game.can_see(v.x, v.y)
-    name = game.name_of_vehicle(v)
-    if source == "a mine" and not vt.static:
-        VD.break_part(game, v, "tracks", VD.OUT, attacker, source, seen)     # the blast takes the track off
-    # open-topped vehicles and gun crews: small arms can hit the crew
-    exposed_crew = (vt.open_top or v.static) and kind in ("bullet", "frag")
-    if exposed_crew and face != 0 or (exposed_crew and v.static and rng.random() < 0.25):
-        if rng.random() < (0.35 if kind == "bullet" else 0.25) and (v.crew > 0 or v.passengers):
-            _vehicle_crew_casualty(game, v, attacker, source, seen)
-            return
-    if kind in ("bullet", "frag"):
-        if VD.exposed_hit(game, v, kind, attacker, source, seen):
-            return                                # the commander, head out of the hatch
-        if pen >= armor and armor < 25:
-            v.hp -= dmg * 0.3
-            if rng.random() < 0.08:
-                _vehicle_crew_casualty(game, v, attacker, source, seen)
-            if rng.random() < 0.04:
-                VD.break_part(game, v, rng.choice([p for p in ("engine", "fuel", "radio") if p in v.parts] or
-                                                  ["engine"]), VD.DAMAGED, attacker, source, seen)
-            if seen and rng.random() < 0.3:
-                game.msg(f"Rounds punch through {name}!", "combat", v.pos)
-        else:
-            VD.glanced(game, v, face, kind, pen, armor, attacker=attacker, source=source, seen=seen)
-            if seen and attacker is game.player:
-                game.msg(f"Your rounds spark harmlessly off {name}.", "combat", v.pos)
-        _check_vehicle_dead(game, v, attacker, source)
-        return
-    penetrated = pen >= armor
-    if kind == "he":
-        # HE: blast damage, may break tracks and periscopes, penetrates thin armour
-        eff = he_power / 8.0
-        if face == 3:
-            eff *= 1.5
-        penetrated = eff >= max(armor, 6) and rng.random() < min(1.0, eff / (max(armor, 6) * 2.5))
-        if not penetrated:
-            v.hp -= he_power * 0.05
-            VD.exposed_hit(game, v, "he", attacker, source, seen)
-            VD.glanced(game, v, face, "he", pen, armor, he_power, attacker, source, seen)
-            if vt.open_top:
-                for _ in range(rng.randint(0, 2)):
-                    _vehicle_crew_casualty(game, v, attacker, source, seen)
-            _check_vehicle_dead(game, v, attacker, source)
-            return
-        dmg = max(dmg, he_power * 0.6)
-    if not penetrated:
-        v.hp -= dmg * 0.05
-        if seen or attacker is game.player:
-            game.msg(f"The round glances off {name}'s {FACE_NAMES[face]} armour!", "combat", v.pos)
-        game.emit_sound(v.x, v.y, 70, "ricochet", "the clang of a ricochet", None, None)
-        if rng.random() < 0.15:
-            v.ai["shaken"] = game.turn + 10
-        VD.glanced(game, v, face, "ap", pen, armor, attacker=attacker, source=source, seen=seen)
-        _check_vehicle_dead(game, v, attacker, source)
-        return
-    # ---- penetration: the round and its spall go through whatever's inside.  The hull itself takes
-    # a share (three or four big holes and it's scrap); what it breaks inside decides the rest.
-    v.hp -= dmg * 0.35
-    game.emit_sound(v.x, v.y, 75, "penetration", "the crack of a penetrating hit", None, None)
-    if seen or attacker is game.player:
-        if kind == "he":
-            game.msg(f"The blast tears into {name}!", "hit", v.pos)
-        else:
-            game.msg(f"A round penetrates {name}'s {FACE_NAMES[face]} armour!", "hit", v.pos)
-    hit = VD.penetrated(game, v, face, dmg, kind, attacker, source, seen)
-    if "boom" in hit or v.dead:
-        return
-    fire = 0.08 + (0.25 if VD.state(v, "fuel") < VD.OK else 0)       # hot spall among oil, fuel and cordite
-    if not v.burning and rng.random() < fire:
-        v.burning = rng.randint(15, 60)
-        if seen:
-            game.msg(f"Smoke pours from {name} - it's on fire!", "combat", v.pos)
-    if v.crew > 0 and not v.player_crewed and rng.random() < VD.bail_chance(v, hit):
-        abandon_vehicle(game, v)
-    _check_vehicle_dead(game, v, attacker, source)
+        return None
+    return VD.resolve(game, v, pen, dmg, ox, oy, attacker, source, kind, he_power, face, aim, cal)
 
 
 def _vehicle_crew_casualty(game, v, attacker, source, seen, quiet=False):
     """A crewman (or a man riding) hit: one of the manned seats, at random."""
     from . import vdamage as VD
-    from .crew import manned
-    rng = game.rng
-    if v.passengers and rng.random() < 0.5:
-        p = rng.choice(v.passengers)
-        hit_actor(game, p, rng.uniform(25, 60), "fragment", attacker, source)
-        if not p.alive and p in v.passengers:
-            v.passengers.remove(p)
-        return
-    seats = sorted(manned(v))
-    if v.player_crewed and v.player_station and v.player_station not in seats:
-        seats.append(v.player_station)
-    if not seats:
-        return
-    VD.crew_hit(game, v, rng.choice(seats), attacker, source, seen, quiet=quiet)
-
-
-def _check_vehicle_dead(game, v, attacker, source):
-    if v.hp <= 0 and not v.dead:
-        destroy_vehicle(game, v, attacker, source)
+    VD.random_crew_hit(game, v, attacker, source, seen, quiet=quiet)
 
 
 def destroy_vehicle(game, v, attacker, source, catastrophic=False):
     if v.dead:
         return
+    from . import vdamage as VD
+    VD.credit(game, v, attacker, source, "blown up" if catastrophic else "destroyed")
+    escaped = VD.escapers(game, v, catastrophic)     # (worked out while she still stands: who reaches a hatch)
     v.dead = True
     v.hp = 0
     # Witnesses see the knockout before its solid wreck tiles obscure the point
     # of impact. Recording afterward would lose almost every tank kill report.
-    if attacker is not None and hasattr(attacker, "kills"):
+    if attacker is not None and hasattr(attacker, "kills") and not VD.peek(v).get("counted"):
         attacker.kills += 1
         pv = game.player.vehicle if game.player is not None else None
         if attacker is game.player or (pv is not None and attacker is pv):
@@ -790,18 +758,24 @@ def destroy_vehicle(game, v, attacker, source, catastrophic=False):
         explode(game, v.x, v.y, 180, 3, frags=20, frag_dmg=22, attacker=attacker,
                 source=f"an exploding {v.vt.name}", crater=False, fire=2, self_vehicle=v)
     # survivors bail out
-    survivors = 0 if catastrophic else sum(rng.random() < 0.55 for _ in range(v.crew))
-    game.bail_out(v, survivors, catastrophic)
+    game.bail_out(v, escaped, catastrophic)
+    if escaped:
+        VD.bailed(game, v, escaped)
 
 
 def abandon_vehicle(game, v):
     if v.abandoned or v.dead:
         return
+    from . import vdamage as VD
+    out = VD.escapers(game, v)                     # the hatches each man can reach; the wounded; the fire
+    VD.credit(game, v, *(VD.peek(v).get("last_by") or (None, None)), "abandoned")
     v.abandoned = True
-    game.bail_out(v, v.crew, False)
+    game.bail_out(v, out, False)
     v.crew = 0
+    VD.bailed(game, v, out)
     if game.can_see(v.x, v.y):
-        game.msg(f"The crew of {game.name_of_vehicle(v)} bail out!", "combat", v.pos)
+        game.msg(f"Hatches fly open on {game.name_of_vehicle(v)}: the crew are bailing out!" if out else
+                 f"A hatch opens on {game.name_of_vehicle(v)}. Nobody comes out.", "combat", v.pos)
 
 
 # ====================================================================== terrain
@@ -945,6 +919,10 @@ def _explode(game, x, y, power, radius, *, frags=0, frag_dmg=20, pen=0, attacker
             face = 3 if dist < 1 else None
             hit_vehicle(game, v, pen, power * 0.4 * f, x, y, attacker, source, kind="he",
                         he_power=power * f + pen * 8 * (dist < 1), face=face)
+            if fire and dist < 1.5 and not v.dead:
+                # a bottle on the engine deck: burning petrol, not blast, is what it does to a tank
+                from . import vdamage as _VD
+                _VD.flame_hit(game, v, "deck", 0.75, seen=game.can_see(v.x, v.y))
     # ---- terrain
     rt = int(max(0, min(radius, power / 110)))
     for dx in range(-rt, rt + 1):
@@ -1038,6 +1016,7 @@ def fire_flamer(game, shooter, weapon, tx, ty) -> int:
         if not T.WALK[m.t[x, y]] and not T.SEE[m.t[x, y]]:
             # splashes against walls and through embrasures
             break
+    above = _men_above(game)
     for i, (x, y) in enumerate(pts):
         spread = [(x, y)] + ([(x + game.rng.randint(-1, 1), y + game.rng.randint(-1, 1))]
                              if i > dist // 2 else [])
@@ -1045,18 +1024,19 @@ def fire_flamer(game, shooter, weapon, tx, ty) -> int:
             if not m.in_bounds(sx, sy):
                 continue
             ignite(game, sx, sy, 3)
-            a = game.soldier_at.get((sx, sy))
-            if a and a is not shooter and a.alive:
-                a.body.burning = max(a.body.burning, game.rng.randint(3, 8))
-                hit_actor(game, a, t.dmg * game.rng.uniform(0.7, 1.3), "burn", shooter, "a flamethrower")
-                a.suppression = 100
+            for a in _men_in_flame(game, sx, sy, above):
+                if a is not shooter and a.alive:
+                    a.body.burning = max(a.body.burning, game.rng.randint(3, 8))
+                    hit_actor(game, a, t.dmg * game.rng.uniform(0.7, 1.3), "burn", shooter, "a flamethrower")
+                    a.suppression = 100
             v = game.vehicle_at.get((sx, sy))
             if v and not v.dead:
                 if v.vt.open_top or v.static:
                     for _ in range(2):
                         _vehicle_crew_casualty(game, v, shooter, "a flamethrower", True)
-                elif game.rng.random() < 0.25:
-                    v.burning = max(v.burning, 20)
+                else:
+                    from . import vdamage as _VD
+                    _VD.flame_hit(game, v, "deck", 0.35, seen=game.can_see(v.x, v.y))   # (down through the louvres)
     # flames through embrasures roast bunker occupants
     if pts:
         ex, ey = pts[-1]
@@ -1090,7 +1070,7 @@ def fire_launcher(game, shooter, weapon, tx, ty, target=None) -> int:
     # backblast
     if t.backblast:
         bx, by = int(round(ox - math.cos(ang) * 2)), int(round(oy - math.sin(ang) * 2))
-        a = game.soldier_at.get((bx, by))
+        a = game.actor_at(bx, by, shooter.z)          # (the man behind him on his own storey)
         if a and a.alive:
             hit_actor(game, a, game.rng.uniform(10, 30), "burn", shooter, "backblast")
         game.map.smoke[max(0, bx - 1):bx + 2, max(0, by - 1):by + 2] += 1.0
@@ -1101,22 +1081,34 @@ def fire_launcher(game, shooter, weapon, tx, ty, target=None) -> int:
     max_r = int(t.rng * 1.6)
     path = tcod.los.bresenham((ox, oy), (int(ox + math.cos(ang) * max_r), int(oy + math.sin(ang) * max_r)))
     impact = None
+    iz = 0                                            # the storey it bursts on
+    above = _men_above(game, target)
+    own = getattr(shooter, "vehicle", None)
+    from .floors import inside
+    own_house = m.building_at(ox, oy) if shooter.z > 0 else None
+    aimed_house = m.building_at(target.x, target.y) if target is not None and getattr(target, "z", 0) > 0 else None
     for i in range(1, len(path)):
         x, y = int(path[i][0]), int(path[i][1])
         if not m.in_bounds(x, y):
             break
         v = game.vehicle_at.get((x, y))
-        if v and not v.dead:
-            hit_vehicle(game, v, t.pen * game.rng.uniform(0.9, 1.05), 220, ox, oy, shooter, t.name, kind="ap")
+        if v and not v.dead and v is not own:         # (fired from the back of his own carrier it goes over the side)
+            from . import vdamage as VD
+            hit_vehicle(game, v, t.pen * game.rng.uniform(0.9, 1.05), 220, ox, oy, shooter, t.name, kind="heat",
+                        aim=VD.aim_point(v, ox, oy, t.pen, dist, "heat"))
             impact = (x, y)
             break
-        a = game.soldier_at.get((x, y))
+        a = _man_in_path(game, x, y, above, shooter)
         if a and a is not shooter and a.alive and (a is target or game.rng.random() < 0.35):
-            impact = (x, y)
+            impact, iz = (x, y), max(0, a.z)
             break
+        if own_house is not None and inside(own_house[0], x, y):
+            continue                                  # out of his own upper window: the walls below aren't in the way
         tid = m.t[x, y]
         if (not T.WALK[tid] and T.COVER[tid] > 40) or (T.COVER[tid] > 60 and game.rng.random() < 0.5):
             impact = (x, y)
+            if aimed_house is not None and inside(aimed_house[0], x, y):
+                iz = target.z                         # (aimed at the upper window: it is that storey's wall it hits)
             damage_tile(game, x, y, t.pen * 3)
             break
         if target is None and i >= max(abs(tx - ox), abs(ty - oy)) + game.rng.randint(-1, 1):
@@ -1128,7 +1120,7 @@ def fire_launcher(game, shooter, weapon, tx, ty, target=None) -> int:
             impact = (max(0, min(m.w - 1, impact[0])), max(0, min(m.h - 1, impact[1])))
     game.effect_tracer(ox, oy, impact[0], impact[1], False, rocket=True)
     explode(game, impact[0], impact[1], t.blast, t.blast_r, frags=t.frags, frag_dmg=t.frag_dmg,
-            attacker=shooter, source=f"a {t.name} warhead", crater=False)
+            attacker=shooter, source=f"a {t.name} warhead", crater=False, z=iz)
     shooter.fired_turn = game.turn
     if t.cat == "at_disposable" and shooter.weapon is weapon:
         shooter.remove_item(weapon)
@@ -1150,8 +1142,8 @@ def fire_mortar(game, shooter, weapon, tx, ty) -> int:
         shooter.remove_item(ammo)
     game.emit_sound(shooter.x, shooter.y, t.loud, "mortar", t.sound, shooter.side, shooter)
     # scatter grows with range and skill
-    from .skills import level, use
-    sig = dist * 0.06 + (8 - level(shooter, "gunnery")) * 0.3 + shooter.suppression / 40
+    from .skills import now, use
+    sig = dist * 0.06 + (8 - now(shooter, "gunnery")) * 0.45 + shooter.suppression / 40
     use(game, shooter, "gunnery", 0.5)
     ix = int(round(tx + game.rng.gauss(0, sig)))
     iy = int(round(ty + game.rng.gauss(0, sig)))
@@ -1202,12 +1194,13 @@ def _vehicle_fire_main(game, v, tx, ty, target=None, ammo=None):
             pts.append((x, y))
             if not T.WALK[game.map.t[x, y]] and not T.SEE[game.map.t[x, y]]:
                 break
+        above = _men_above(game)
         for x, y in pts:
             ignite(game, x, y, 3)
-            a = game.soldier_at.get((x, y))
-            if a and a.alive:
-                hit_actor(game, a, 45, "burn", v, f"{v.vt.name}'s flame gun")
-                a.suppression = 100
+            for a in _men_in_flame(game, x, y, above):
+                if a.alive:
+                    hit_actor(game, a, 45, "burn", v, f"{v.vt.name}'s flame gun")
+                    a.suppression = 100
         game.effect_flame(pts)
         game.emit_sound(v.x, v.y, 70, "flamer", "the roar of a flame tank", v.side, v)
         v.reload = mt.reload_cost
@@ -1236,10 +1229,11 @@ def _vehicle_fire_main(game, v, tx, ty, target=None, ammo=None):
         gl = v.ai["gunnery"] = round(game.rng.gauss(5.5, 1.3), 1)      # the crew's skill at their gun
     p = game.player
     if p is not None and p.vehicle is v and v.player_station == "gunner":
-        from .skills import level, use
-        gl = level(p, "gunnery")
+        from .skills import now, use
+        gl = now(p, "gunnery")
         use(game, p, "gunnery", 1.0)
     disp += max(0.0, 6 - gl) * 0.15
+    disp *= max(0.6, 1.45 - gl * 0.085)            # a crew that knows its gun; one that is still reading the plate
     from .familiar import vehicle_learn, vehicle_level
     disp += (1 - vehicle_level(v)) * 0.8               # a captured gun's strange sight
     vehicle_learn(v, 0.03)
@@ -1250,6 +1244,8 @@ def _vehicle_fire_main(game, v, tx, ty, target=None, ammo=None):
     max_r = int(mt.rng * 1.5)
     path = tcod.los.bresenham((v.x, v.y), (int(v.x + math.cos(ang) * max_r), int(v.y + math.sin(ang) * max_r)))
     impact = None
+    iz = 0
+    above = _men_above(game, target if hasattr(target, "body") else None)
     for i in range(1, len(path)):
         x, y = int(path[i][0]), int(path[i][1])
         if not m.in_bounds(x, y):
@@ -1258,20 +1254,27 @@ def _vehicle_fire_main(game, v, tx, ty, target=None, ammo=None):
         if ov and ov is not v and not ov.dead:
             if ammo == "ap":
                 pen = mt.ap_pen * max(0.6, 1 - dist / (mt.rng * 3))
-                hit_vehicle(game, ov, pen * rng.uniform(0.9, 1.05), mt.ap_dmg, v.x, v.y, v, mt.name, kind="ap")
+                # where the gunner lays: yours to say (the vehicle menu); otherwise where the round will go in
+                aim = v.ai.get("aim_point") if v.player_crewed else None
+                aim = aim or VD.aim_point(ov, v.x, v.y, pen, dist)
+                story = hit_vehicle(game, ov, pen * rng.uniform(0.9, 1.05), mt.ap_dmg, v.x, v.y, v, mt.name,
+                                    kind="ap", aim=aim, cal=mt.cal_mm)
+                if story and story.get("outcome") in ("pen", "boom") and p is not None and p.vehicle is v:
+                    VD._learn(game, p, "gunnery", 2.0)
                 impact = (x, y)
                 game.effect_tracer(v.x, v.y, x, y, False, rocket=True)
                 v.reload = int(mt.reload_cost * VD.reload_mult(v))
                 v.fired_turn = game.turn
+                VD.fire_strain(game, v)
                 return True
             impact = (x, y)
             break
-        a = game.soldier_at.get((x, y))
+        a = _man_in_path(game, x, y, above)           # (the sniper in the church tower is what a tank gun is for)
         if a and a.alive and (a is target or rng.random() < 0.25):
             if ammo == "ap":
                 hit_actor(game, a, 150, "gunshot", v, f"{mt.name} shell")
                 continue
-            impact = (x, y)
+            impact, iz = (x, y), max(0, a.z)
             break
         tid = m.t[x, y]
         if (not T.WALK[tid] and T.COVER[tid] >= 40 and i > 1) or (T.COVER[tid] > 55 and rng.random() < 0.3 and i > 1):
@@ -1288,11 +1291,12 @@ def _vehicle_fire_main(game, v, tx, ty, target=None, ammo=None):
     game.effect_tracer(v.x, v.y, impact[0], impact[1], False, rocket=True)
     if ammo == "he":
         explode(game, impact[0], impact[1], mt.he_power, mt.he_radius, frags=mt.he_frags,
-                frag_dmg=22, attacker=v, source=f"a {mt.name} HE shell")
+                frag_dmg=22, attacker=v, source=f"a {mt.name} HE shell", z=iz)
     else:
         game.effect_explosion(impact[0], impact[1], 0)
     v.reload = int(mt.reload_cost * VD.reload_mult(v))
     v.fired_turn = game.turn
+    VD.fire_strain(game, v)
     return True
 
 

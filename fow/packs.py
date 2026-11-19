@@ -91,7 +91,8 @@ def apply(data: dict, where: str) -> None:
         from .scenarios import SCENARIOS
         if sid in SCENARIOS:
             continue
-        SCENARIOS[sid] = dict(rec, pack=True)
+        # (a partial record: the fields every battle type is read for are filled in, kept out of the random pool)
+        SCENARIOS[sid] = dict(dict(role=None, w=0, desc=""), **rec, pack=True)
     for tid, th in (data.get("theatres") or {}).items():
         if not isinstance(th, dict) or any(k not in th for k in REQUIRED_THEATRE):
             ERRORS.append(f"{where}: theatre {tid} missing one of {', '.join(REQUIRED_THEATRE)}")
@@ -149,6 +150,3 @@ def load_all(force=False) -> list[str]:
         apply(data, path.name)
     return ERRORS
 
-
-def theatre_ids() -> list[str]:
-    return [p.stem for p in _files()]

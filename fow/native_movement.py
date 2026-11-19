@@ -36,8 +36,11 @@ def choose(game, a, maps, exp, exposure_w, cohesion, spread, stay_bias,
     sa_get, mines_get = sa.get, known.get
     ax, ay, side = a.x, a.y, a.side
     index = game.__dict__.get("_native_near")
-    if index is not None and hasattr(index, "context"):
-        occupancy, mates = index.context(ax, ay, 0 if side == "allies" else 1, list(va), game.__dict__.get("_arr_index", {}).get(a.id, -1))
+    slot = game.__dict__.get("_arr_index", {}).get(a.id, -1)
+    # (a man the roster snapshot doesn't hold yet - out of a vehicle this second - asks the plain way: the
+    # native index takes an unsigned slot, and -1 was an OverflowError that froze him where he stood)
+    if index is not None and hasattr(index, "context") and slot >= 0:
+        occupancy, mates = index.context(ax, ay, 0 if side == "allies" else 1, list(va), slot)
         if not crowd:
             mates = []
     else:

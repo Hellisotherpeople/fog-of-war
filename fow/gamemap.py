@@ -264,18 +264,54 @@ class GameMap:
         return out
 
     # ------------------------------------------------------------ buildings and their floors
-    def building_at(self, x: int, y: int):
-        """The building a tile is inside (its rect and how many storeys), or None."""
+    def building_at(self, x: int, y: int, z: int = 0):
+        """The building a tile is inside (its rect and how many storeys), or None.  Where two houses' floors
+        share a tile (a party wall, one roof over another's cellar) `z` says which storey is meant."""
         idx = self.__dict__.get("_bidx")
-        if idx is None or idx[0] != len(self.buildings):
+        plans = self.__dict__.get("storey_plan") or {}
+        stamp = (len(self.buildings), len(plans))
+        if idx is None or idx[0] != stamp:
             arr = np.full((self.w, self.h), -1, np.int32)
             for k, b in enumerate(self.buildings):
                 x0, y0, bw, bh = b[:4]
-                arr[max(0, x0):x0 + bw, max(0, y0):y0 + bh] = k
-            idx = self.__dict__["_bidx"] = (len(self.buildings), arr)
+                arr[max(0, x0):max(0, x0 + bw), max(0, y0):max(0, y0 + bh)] = k
+            shared = {}
+            # In a town the boxes round neighbouring houses overlap (a wing, a shared wall), and the box that
+            # was drawn last used to own the lot: the upstairs of the house underneath read as air, and in the
+            # moving world which one was last changed as the frame moved.  A tile belongs to the house whose
+            # floors are actually there.
+            for k, b in enumerate(self.buildings):
+                levels = plans.get(tuple(b[:4]))
+                if not levels:
+                    continue
+                x0, y0, bw, bh = (int(v) for v in b[:4])
+                cx0, cy0, cx1, cy1 = max(0, x0), max(0, y0), min(self.w, x0 + bw), min(self.h, y0 + bh)
+                if cx0 >= cx1 or cy0 >= cy1:
+                    continue
+                own = None
+                for lv in levels.values():
+                    part = lv[cx0 - x0:cx1 - x0, cy0 - y0:cy1 - y0] != 0
+                    own = part if own is None else own | part
+                view = arr[cx0:cx1, cy0:cy1]
+                held = own & (view >= 0) & (view != k)
+                if held.any():
+                    for lx, ly in np.argwhere(held):
+                        cell = (int(lx) + cx0, int(ly) + cy0)
+                        prev = int(view[lx, ly])
+                        if plans.get(tuple(self.buildings[prev][:4])):
+                            shared.setdefault(cell, [prev]).append(k)
+                view[own] = k
+            idx = self.__dict__["_bidx"] = (stamp, arr, shared)
         k = int(idx[1][x, y]) if self.in_bounds(x, y) else -1
         if k < 0:
             return None
+        if z and idx[2]:
+            for j in reversed(idx[2].get((x, y), ())):
+                bj = self.buildings[j]
+                lv = (plans.get(tuple(bj[:4])) or {}).get(z)
+                if lv is not None and lv[x - int(bj[0]), y - int(bj[1])]:
+                    k = j
+                    break
         b = self.buildings[k]
         rect = tuple(b[:4])
         return rect, (self.__dict__.get("storeys") or {}).get(rect, 1)

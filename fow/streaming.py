@@ -18,7 +18,7 @@ LAYERS = ('t', 'hp', 'var', 'fire', 'smoke', 'blood', 'scorch', 'explored', 'ele
 POINTS = frozenset(('target', 'last_pos', 'last_seen_pos', 'origin', 'point', 'pos', 'destination',
                    'path_goal', 'post', 'rally', 'flank_target', 'staff_rendezvous', 'home',
                    'fired_on', 'throw_smoke', 'df_pos', 'anchor', 'src', 'aim_point', 'aim_target'))
-POINTS = POINTS | {'last_shot', 'dig_at', 'run_pos', 'source', 'dz', 'task_pile', 'drop_stash'}
+POINTS = POINTS | {'last_shot', 'dig_at', 'run_pos', 'source', 'dz', 'task_pile', 'drop_stash', 'camp_post'}
 POINT_LISTS = frozenset(('path', 'targets', 'tiles', 'route', 'pts', 'rail_tiles'))
 
 
@@ -100,6 +100,29 @@ def remember_objective(sq, m):
         sq.order.world_objective = m.objectives[sq.order.obj]
     # Legacy saves kept this on the squad, where it could outlive the order.
     sq.__dict__.pop('_world_objective', None)
+
+
+def _open_water(m):
+    """A sea sector is sea: open water to the horizon (it had been made as the fields of the default country,
+    so a landing's boats came in over wheat).  Nothing is on it but what sails there."""
+    from . import tiles as T
+    m.t[:, :] = T.ID["deep"]
+    m.hp[:, :] = 0
+    m.fire[:, :] = 0
+    m.items.clear()
+    m.mines.clear()
+    m.objectives = []
+    m.labels = []
+    m.lights = []
+    m.buildings = []
+    m.gen_positions = []
+    for name in ("parked", "works", "signs"):
+        if isinstance(getattr(m, name, None), list):
+            setattr(m, name, [])
+    if getattr(m, "elev", None) is not None:
+        m.elev[:, :] = 0
+    m.__dict__.pop("storey_plan", None)
+    m.refresh()
 
 
 class Landscape:
@@ -333,6 +356,8 @@ class Landscape:
         game.strategic.touch(*key, r=1)
         spec, att, edge = game.sector_spec(sec)
         m = game._load_map(sec) if sec.saved is not None else generate(spec)
+        if sec.biome == "sea" and sec.saved is None:
+            _open_water(m)
         m._stream_exact = True
         self.maps[key] = m
         if not sec.playable:
@@ -341,8 +366,10 @@ class Landscape:
         populate(ctx, sec, att, edge)
         from .homefront import populate as civilians
         civilians(ctx)
-        ctx.support.fires.populate(ctx)
-        ctx.support.fires.link_mortars(ctx)
+        # (No mortar platoon is conjured here.  The mortars on this ground are the ones its order of battle
+        # holds - `populate` has just put those squads down - and the war's fire plan links its platoons to
+        # them.  Asked of a sector as it was made, `link_mortars` read every one as "your own ground" and
+        # stood up a spare platoon a side on each: forty and more mortar squads in a long walk.)
         if sec.saved is None:
             from .loot import scatter
             scatter(ctx)
@@ -424,6 +451,14 @@ class Landscape:
                         del table[pos]
                 table.update({(px - x, py - y): v for (px, py), v in m.__dict__[name].items()
                               if x0 <= px < x1 and y0 <= py < y1})
+            # The floors of this cell's houses, holes and all: a storey shot away stays shot away when the
+            # frame moves on (the frame's copy was thrown out and the cell's untouched one brought back).
+            mine = cm.__dict__.get('storey_plan') or {}
+            if mine:
+                for rect, levels in (m.__dict__.get('storey_plan') or {}).items():
+                    home = point(rect, -x, -y)
+                    if home in mine:
+                        mine[home] = {z: arr.copy() for z, arr in levels.items()}
             # Records carry world ownership, so partially visible buildings remain whole.
             recs = [r for r in m.__dict__.get('gen_positions', []) if r.get('_world_sector') == key]
             old = [r for r in cm.__dict__.get('gen_positions', [])
@@ -594,9 +629,18 @@ class Landscape:
                 (getattr(e, 'suppression', 0) > 5 or getattr(e, 'carrying', None) is not None or
                  (hasattr(e, 'body') and e.body.bleed_rate() > 0) or
                  any(e.ai.get(k) for k in ('patient', 'support_job', 'litter', 'runner', 'personnel_dispatch'))))
+        # (a man killed while his ground was off the frame was never struck off this roll, and came back on
+        # the next frame dead and standing where he fell - upstairs, out of every position store)
+        for aid in [aid for aid, a in self.actors.items() if not a.alive and a is not p]:
+            del self.actors[aid]
+            self.active_actors.discard(aid)
         actors = [a for a in self.actors.values() if a is p or within(a)]
         vehicles = [v for v in self.vehicles.values() if v is p.vehicle or within(v)]
         for v in vehicles:
+            # (the dead don't ride: a man killed while his ground was off the frame was left on the hull's
+            # list, and came back onto the roll with the vehicle)
+            v.passengers[:] = [a for a in v.passengers if a.alive or a is p]
+            v.crew_actors[:] = [a for a in v.crew_actors if a.alive or a is p]
             for a in list(v.crew_actors) + list(v.passengers):
                 if a not in actors:
                     actors.append(a)
@@ -656,8 +700,13 @@ class Landscape:
         m.name, m.biome, m.climate = game.sector.name, game.sector.biome, game.theatre['climate']
         m.refresh()
         game.soldier_at, game.soldier_at_z, game.vehicle_at, game.peek_at = {}, {}, {}, {}
+        from . import floors as _floors
         for a in actors:
             if a.alive and a.vehicle is None and a.ai.get('carried_by') is None:
+                if a.z and (not m.in_bounds(a.x, a.y) or _floors.tile_at(m, a.x, a.y, a.z) is None):
+                    # (the storey he was posted on isn't in this frame's picture of the house - it was never
+                    # built that high, or has gone since: he is on the ground, not hanging in the air)
+                    a.z = 0
                 game.place_on_map(a)
                 if getattr(a,"peek",None) is not None:
                     game.peek_at[(a.x+a.peek[0],a.y+a.peek[1])] = a
@@ -723,7 +772,7 @@ class Landscape:
     def _shift_game(self, g, dx, dy):
         for key in ('shells', 'explosives', 'effects', 'medevac',
                     'field_order', 'base_order', 'mission', 'intel_pending', 'identity_check',
-                    '_counter_battery', '_cb_warn', 'agent'):
+                    '_counter_battery', '_cb_warn', 'agent', 'camp'):
             records(g.__dict__.get(key), dx, dy)
         g.impacts = [point(v, dx, dy) for v in g.__dict__.get('impacts', ())]
         g.pending_explosions = [point(v, dx, dy) for v in g.pending_explosions]
@@ -828,6 +877,9 @@ class Landscape:
                             [], landing=w.get('landing', False), wave=True)
                 if later:
                     keep.append(dict(w, units=later, turn=game.turn+300))
+            # A landing puts its armour off to a later wave. That wave was scheduled
+            # on the isolated context, so it is carried back here, never dropped.
+            keep.extend(ctx.waves)
             dx, dy = key[0]*self.w, key[1]*self.h
             seen = set()
             for a in ctx.actors:
@@ -975,8 +1027,37 @@ class Landscape:
                     losses[kind] -= 1
                 added = sec.units[side] - current[side]
                 if added:
+                    # Each army's replacements come up from its own rear, never through the enemy's.
+                    from .strategic import OPP
+                    rear = game.theatre['attacker_from']
+                    if side != game.theatre['attacker']:
+                        rear = OPP[rear]
                     self.reserves.setdefault(key,[]).append(dict(side=side,units=Counter(added),
-                        edge=game.theatre['attacker_from'],turn=game.turn+30,landing=False))
+                        edge=rear,turn=game.turn+30,landing=False))
+
+    def strike_dormant(self, game, key, side, losses):
+        """Losses on ground that is men, not counters, but outside the simulated circle: the sections that stand
+        there are the ones broken up (as `reconcile` does it; never anyone in the fight round the player).
+        Returns what was really lost, by kind."""
+        from collections import Counter
+        done = Counter()
+        for sq in self.squads.values():
+            kind = self.squad_kind(sq)
+            if sq.side != side or getattr(sq, 'no_count', False) or losses.get(kind, 0) <= done[kind] or \
+                    self.squad_key(sq) != key:
+                continue
+            if any(a.id in self.active_actors for a in sq.members) or \
+                    any(v.id in self.active_vehicles for v in sq.vehicles):
+                continue
+            for a in sq.members:
+                if a.alive:
+                    a.body.dead = True
+                    a._killed = True
+            for v in sq.vehicles:
+                v.hp = 0
+                v.dead = True
+            done[kind] += 1
+        return done
 
     def battle_check(self, game):
         from .strategic import power
@@ -1008,6 +1089,9 @@ def ensure(game):
     if game.map.w != game.map_w or game.map.h != game.map_h or not game.setup.get('seamless', True):
         return None
     game.landscape = Landscape(game)
+    if game.__dict__.get("landing") is not None:
+        from .landing import on_frame
+        on_frame(game)                    # (the force afloat is counted on the water that is now on the frame)
     return game.landscape
 
 

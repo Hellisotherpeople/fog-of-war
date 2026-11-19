@@ -50,6 +50,33 @@ def _filter(x, lo=None, hi=None, circular=False):
     return np.fft.irfft(X * mask, m)[:n].astype(np.float32)
 
 
+def voice_weight(info) -> float:
+    """How much a spoken line matters to the ear: your own voice and orders first, idle talk last."""
+    if info.get("own"):
+        return 3.0
+    style = info.get("emotion") or info.get("style") or "talk"
+    if info.get("voc"):
+        return 1.3 if info["voc"] in ("scream", "shriek", "yell") else 0.7
+    if info.get("style") == "radio":
+        return 1.6
+    return {"urgent": 2.0, "scream": 1.6, "panic": 1.5, "pain": 1.4, "shout": 1.5, "yell": 1.5, "hoarse": 1.4,
+            "talk": 1.0, "calm": 1.0, "weary": 0.9, "mutter": 0.8, "whisper": 0.9}.get(style, 1.0)
+
+
+def voice_duck(playing: int, screaming: int, scream: bool) -> float:
+    """The gain of one more voice on top of those already sounding (0: not played).
+
+    Voices used to stack at full level: three shouts together peaked near three times full scale, the
+    limiter pulled the whole mix down to a third, and the battle pumped with every word.  Each voice on
+    top of another comes in lower, so the voices together stay about where one was."""
+    if scream and screaming >= 2:
+        return 0.0
+    g = 1.0 / (1.0 + 0.55 * playing)
+    if scream and screaming:
+        g *= 0.55
+    return g
+
+
 def _env(n, attack=0.001, decay=0.1):
     t = np.arange(n, dtype=np.float32) / SR
     a = np.clip(t / max(attack, 1e-4), 0, 1)
@@ -401,12 +428,18 @@ class Bank:
         x = _filter(_noise(len(t), rng), lo=150, hi=900, circular=True) * (0.6 + 0.4 * np.sin(2 * np.pi * t / dur * 2))
         return _norm(x, 0.4)
 
-    def _chirp(self, rng, x, hz, dur=0.05, gain=0.2):
+    def _chirp(self, rng, x, hz, dur=0.05, gain=0.2, dry=0.0):
+        """A note that falls away, part noise when it's dry: a bird's whistle, or a grasshopper's tick.
+
+        A bare sine decays like a struck bell; grass and hedges want the edge off it."""
         n = int(SR * dur)
         t = _t(dur)
         x = x.copy()
         p = rng.integers(0, max(1, len(x) - n))
-        x[p:p + n] += np.sin(2 * np.pi * hz * t) * np.exp(-t * 30) * gain
+        tone = np.sin(2 * np.pi * hz * (1.0 - 0.18 * dry) * t)
+        if dry:
+            tone = (1.0 - dry) * tone + dry * _norm(_filter(_noise(n, rng), lo=hz * 0.7, hi=hz * 1.7))
+        x[p:p + n] += tone * np.exp(-t * (30 + 50 * dry)) * gain
         return x
 
     def _hedge_loop(self, rng):
@@ -414,16 +447,16 @@ class Bank:
         n = int(SR * dur)
         x = _filter(_noise(n, rng), lo=400, hi=2400, circular=True) * 0.06
         for _ in range(14):
-            x = self._chirp(rng, x, rng.uniform(2400, 5200), gain=rng.uniform(0.03, 0.09))
+            x = self._chirp(rng, x, rng.uniform(2200, 4400), gain=rng.uniform(0.02, 0.06), dry=0.35)
         return _norm(x, 0.3)
 
     def _field_loop(self, rng):
         dur = 6.0
-        x = _filter(_noise(int(SR * dur), rng), lo=1800, hi=5200, circular=True) * 0.045
+        x = _filter(_noise(int(SR * dur), rng), lo=900, hi=3400, circular=True) * 0.035
         for _ in range(10):                       # grasshoppers: low, dry, and in double ticks
-            f = rng.uniform(2600, 4100)
-            x = self._chirp(rng, x, f, dur=0.035, gain=0.022)
-            x = self._chirp(rng, x, f * 0.97, dur=0.03, gain=0.018)
+            f = rng.uniform(2200, 3300)
+            x = self._chirp(rng, x, f, dur=0.035, gain=0.02, dry=0.85)
+            x = self._chirp(rng, x, f * 0.94, dur=0.03, gain=0.016, dry=0.85)
         return _norm(x, 0.22)
 
     def _town_loop(self, rng):
@@ -670,10 +703,13 @@ class Audio:
             others = [e for e in events if e[0] != "voice"]
             if others:
                 self._events(game, p, others)
-            if voices and self.voices_on():
+            if voices and not self.voices_on():
+                voices = [e for e in voices if e[7].get("voc")]      # (no spoken lines: a cough is still a cough)
+            if voices and self.enabled:
                 self._voice_events(game, p, voices)
         if p is not None and self.voices_on():
             self._warm(game)
+        if p is not None and self.enabled:
             self._retry_voices(game, p)
         self._loops(game, self._intensity())
 
@@ -729,7 +765,7 @@ class Audio:
             return                               # (no speech engine: nothing to warm - and no babble to render)
         from .data import ranks as R
         from .data.nations import NATIONS
-        from .data.phrases import all_lines, lang as R_lang
+        from .data.phrases import all_lines
         nations = {game.player_nation} | {a.nation for a in game.actors[:200]}
         order = ("contact", "attack", "grenade", "medic", "pain", "reload", "mg", "tank", "sniper", "retreat",
                  "surrender")
@@ -743,6 +779,8 @@ class Audio:
             sh = NATIONS[nat]["shouts"]
             lines = [x for k in order for x in sh.get(k, [])]
             lines += [x.replace("{rank}", "") for x in R.ACK.get(nat, [])] + all_lines(nat)
+            from .speechdir import warm_lines
+            lines += [x for x in warm_lines(nat) if x not in lines]      # (the director's calls: heard first, in a fight)
             pain = set(sh.get("pain", []))
             if ours:              # (your side speaks English: warm the English, in their voices)
                 pain = {translate.english(nat, x) or x for x in pain}
@@ -754,12 +792,18 @@ class Audio:
     def _voice_events(self, game, p, events):
         from .speech import voice_level, event_position
         # Choose audible lines before limiting concurrency: far-away actors cannot crowd out nearby speech.
+        # What matters is heard first: your own voice, an order, a shout close by - before idle talk far off.
         candidates = [(voice_level(p, *event_position(game, ev), ev[4], ev[7])[1], i, ev)
                       for i, ev in enumerate(events)]
-        candidates = sorted((c for c in candidates if c[0] >= .015), key=lambda c: (-c[0], -c[1]))
+        candidates = sorted((c for c in candidates if c[0] >= .015),
+                            key=lambda c: (-c[0] * voice_weight(c[2][7]), -c[1]))
+        now = time.time()
         for _gain, _i, ev in candidates[:6]:
-            self.voice_wait.append((time.time() + (2.5 if ev[7].get("style") == "radio" else 1.2), ev))
-        self.voice_wait = self.voice_wait[-18:]
+            self.voice_wait.append((now + (2.5 if ev[7].get("style") == "radio" else 1.2), ev))
+        if len(self.voice_wait) > 18:
+            # (too much waiting: the least important goes, not simply the oldest)
+            ranked = sorted(self.voice_wait, key=lambda w: -voice_weight(w[1][7]))[:18]
+            self.voice_wait = [w for w in self.voice_wait if w in ranked]
         self._retry_voices(game, p)
 
     def _retry_voices(self, game, p):
@@ -772,7 +816,8 @@ class Audio:
         lx, ly = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
         deaf = p.body.deaf > 0 or not p.body.conscious
         self.voice_until = [t for t in self.voice_until if t > now]
-        for give_up, ev in self.voice_wait:
+        self.scream_until = [t for t in self.__dict__.get("scream_until", ()) if t > now]
+        for give_up, ev in sorted(self.voice_wait, key=lambda w: -voice_weight(w[1][7])):
             kind, weapon, x, y, loud, power, turn, info = ev
             x, y = event_position(game, ev)
             own = info.get("own")
@@ -781,13 +826,23 @@ class Audio:
             if amp < 0.015:
                 continue                  # too far to hear a word
             spk = bank.speaker(info["nation"], info["sid"], info.get("female", False), info.get("role", ""))
-            clip = bank.request(spk, info["text"], style, emotion=info.get("emotion"), english=info.get("english", False))
+            voc = info.get("voc")
+            if voc:
+                clip = bank.vocal(spk, voc, info.get("voc_n", 0))        # (a cough, a scream: no words to render)
+            else:
+                clip = bank.request(spk, info["text"], style, emotion=info.get("emotion"),
+                                    english=info.get("english", False), idle=voice_weight(info) < 1.2)
             if clip is None:
                 if now < give_up:
                     keep.append((give_up, ev))
-                continue
+                continue              # (a line that is still not ready by then is stale: dropped, not played late)
             if len(self.voice_until) >= 3 and not own:
                 continue                  # everyone shouting at once: you catch the nearest
+            scream = voc in ("scream", "shriek", "yell") or info.get("emotion") in ("scream", "pain") or \
+                style == "scream"
+            duck = voice_duck(len(self.voice_until), len(self.scream_until), scream)
+            if duck <= 0 and not own:
+                continue                  # one scream at a time is striking; the third on top of it is noise
             if d > 22 or deaf or p.vehicle is not None:
                 clip = _filter(clip, hi=1100 if not deaf else 500)
             if own or style == "radio":
@@ -796,10 +851,12 @@ class Audio:
                 pan = max(-1.0, min(1.0, (x - lx) / max(6.0, d)))
                 gl = math.cos((pan + 1) * math.pi / 4)
                 gr = math.sin((pan + 1) * math.pi / 4)
-            amp = min(0.9, amp * 1.6)
+            amp = min(0.9, amp * 1.6) * (duck if not own else max(duck, 0.6))
             self.play(clip, gl * amp, gr * amp, min(0.25, d / 340.0 * 2), cat="voices")
             playing(game, info, turn, len(clip) / SR + min(0.25, d / 340.0 * 2), ev)
             self.voice_until.append(now + len(clip) / SR)
+            if scream:
+                self.scream_until.append(now + len(clip) / SR)
         self.voice_wait = keep
 
     def _pick(self, kind, weapon, power, far, extra):

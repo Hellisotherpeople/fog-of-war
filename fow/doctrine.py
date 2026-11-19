@@ -15,7 +15,7 @@ The drills also carry the side's language.  What is said is in the phrases table
 """
 from __future__ import annotations
 
-from .data.ranks import CORPORAL, SERGEANT, STAFF_SGT, COALITION
+from .data.ranks import COALITION
 
 # grade, leadership skill, and the ground the drill needs.  These are teaching standards, not the
 # rank table: a good corporal with a section that knows him has more to offer than a fresh one.
@@ -224,11 +224,6 @@ def phrase_key(key):
     return DRILLS[key].get("phrase", "o_move")
 
 
-def target_label(key):
-    d = DRILLS[key]
-    return d["verb"] if d.get("contrast") is False else d["verb"]
-
-
 def make(game, key, target, sq, roe=None):
     """The order a drill actually issues.  The base kind does the work; the modifiers are the drill."""
     from .ai import Order
@@ -293,7 +288,7 @@ def tick(game):
 
 
 # ============================================================================ what the other side is taught
-def ai_choice(game, sq, kind):
+def ai_choice(game, sq, kind, roll=None):
     """An NPC leader's own training: the drill he reaches for, or None for a plain order.
 
     Skill gates it, the army decides the menu, and the roll keeps it from being a script.  It only
@@ -302,10 +297,11 @@ def ai_choice(game, sq, kind):
     ld = sq.leader
     if ld is None or not ld.active or ld.downed:
         return None
-    from .skills import level
-    skill = level(ld, "leadership")
+    from .skills import now
+    skill = now(ld, "leadership")        # (what he knows, as far as he can think of it today: skills.condition)
     n = _nation(sq.nation)
-    r = game.rng.random()
+    r = game.rng.random() if roll is None else roll      # (the plan brings its own: see plan._order)
+    r *= max(0.7, 1.6 - 0.1 * skill)     # a real leader reaches for his army's drill more often than a passable one
     if kind == "attack":
         if n == "germany" and skill >= 5.5:
             return "schwerpunkt" if r < 0.18 else "stoss" if r < 0.30 else None
@@ -314,9 +310,10 @@ def ai_choice(game, sq, kind):
         if n == "japan" and skill >= 4.5:
             return "infiltration" if game.is_night() and r < 0.35 else "banzai" if r < 0.22 else None
         if n in ("usa", "cw") and skill >= 4.0:
-            return "fire_and_movement" if r < 0.30 else None
-        if n == "cw" and skill >= 4.5 and r < 0.20:
-            return "bite_and_hold"
+            if r < 0.30:
+                return "fire_and_movement"
+            # (the Commonwealth's other habit - it used to sit behind a return and was never chosen)
+            return "bite_and_hold" if n == "cw" and skill >= 4.5 and r < 0.50 else None
     elif kind == "defend":
         if n == "ussr" and skill >= 4.5 and r < 0.12:
             return "maskirovka"
@@ -325,16 +322,20 @@ def ai_choice(game, sq, kind):
     return None
 
 
-def ai_order(game, sq, kind, obj, radius):
+def ai_order(game, sq, kind, obj, radius, roll=None):
     """A commander's order, with a national drill when this leader would really reach for one."""
     from .ai import Order
-    key = ai_choice(game, sq, kind)
+    from .judgement import astray
+    if obj is not None and kind == "attack":
+        astray(game, sq, obj)            # (does he find it?  A leader who can't read a map goes to the wrong hedge)
+    key = ai_choice(game, sq, kind, roll)
     if key is None:
         o = Order(kind, obj=obj, radius=radius, issued=game.turn)
         return o
     o = make(game, key, None, sq)
-    o.kind = kind
-    o.obj = obj
+    if o.kind != "ambush":
+        o.kind = kind                    # (a fire ambush stays one: it turns into the defence when it's sprung -
+    o.obj = obj                          #  as a plain "defend" it held its fire until they were three yards off)
     o.radius = radius
     o.src = "ai"
     return o

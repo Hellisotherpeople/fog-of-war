@@ -149,6 +149,15 @@ def _part(lg, word):
     return word
 
 
+def _dir(lg, word):
+    """Where ('im Norden') as the English say it ('to the north')."""
+    from .data.lines import DIRS
+    try:
+        return DIRS["en"][DIRS.get(lg, []).index(word)]
+    except ValueError:
+        return word
+
+
 def _noun(lg, word):
     """A thing in a trade ('Zigaretten') as the English say it ('smokes')."""
     from .data.chatter import NOUN
@@ -171,7 +180,8 @@ def english(nation, text):
         for pat, dst in _templates(lg):
             m = pat.match(text)
             if m:
-                vals = {k: (_part(lg, v) if k == "part" else _noun(lg, v) if k in ("give", "want") else v)
+                vals = {k: (_part(lg, v) if k == "part" else _noun(lg, v) if k in ("give", "want") else
+                            _dir(lg, v) if k == "dir" else v)
                         for k, v in m.groupdict().items()}
                 try:
                     out = dst.format(**{k: vals.get(k, "") for k in _FIELD.findall(dst)})

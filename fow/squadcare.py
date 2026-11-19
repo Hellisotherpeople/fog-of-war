@@ -118,7 +118,7 @@ def aid_claimed(game, patient, helper):
 
 def available(a, sq):
     return a is not sq.leader and not a.is_player and a.active and not a.downed and \
-        a.vehicle is None and a.carrying is None and a.role in HANDS and \
+        a.vehicle is None and a.carrying is None and a.role in HANDS and a.ai.get("sleeping") is None and \
         a.body.bleed_rate() < .5 and a.body.arms_ok() > 0 and a.suppression < 55 and a.morale >= 25 and \
         not a.ai.get("support_job") and not a.ai.get("help_buddy") and not a.ai.get("patient") and \
         not any(a.ai.get(k) is not None for k in BUSY)

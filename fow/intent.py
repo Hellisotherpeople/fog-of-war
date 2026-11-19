@@ -118,6 +118,8 @@ def _order(game, sq, kind, target):
     src = sq.rep.get("intent", {}).get("source", "player")
     game.command.apply(game, sq, Order(kind, target=tuple(target), radius=5,
                                       issued=game.turn, src=src, roe=sq.order.roe))
+    if sq.rep.get("intent"):
+        sq.rep["intent"]["own_order"] = (kind, tuple(target))     # (the leader's manoeuvre, not a new task)
 
 
 def update(game, sq):
@@ -125,6 +127,11 @@ def update(game, sq):
     if not sq.gone:
         consolidate_objective(game, sq)
     intent = sq.rep.get("intent")
+    if intent and sq.player_led and intent.get("source") != "player":
+        # The side's standing task for a section the player now leads (he took over, or the scenario
+        # made him its leader) is not his order: it used to go on re-ordering his men behind his back.
+        sq.rep.pop("intent", None)
+        return
     if not intent or sq.gone or game.turn < intent.get("next", 0):
         return
     intent["next"] = game.turn + 15
@@ -212,11 +219,20 @@ def defaults(game, sq):
     if sq.order.kind not in ("attack", "defend") or sq.rep.get("construction"):
         return
     from .ai import order_target
-    target = order_target(game, sq)
+    o = sq.order
+    # (the ground he was actually sent to: a section that has lost its way still has the same task, and
+    # taking where it thinks the objective is for a new one had the plan re-issuing its orders every round)
+    objs = game.map.objectives
+    target = objs[o.obj].pos if o.obj is not None and 0 <= o.obj < len(objs) else order_target(game, sq)
     if target is None:
         return
     old = sq.rep.get("intent")
     if old and old.get("source") == "ai" and tuple(old["target"]) == tuple(target):
+        return
+    if old and old.get("own_order") == (sq.order.kind, tuple(target)):
+        # The order he's on is his own leader's step within the task he already has (halted to
+        # reorganise, waiting for the echelon to close up). Taking it for a new task wiped the halt, the
+        # plan sent him in again, he halted again: attack, halt, attack, every half minute.
         return
     sq.rep["intent"] = dict(mission="seize" if sq.order.kind == "attack" else "defend", target=tuple(target),
                              freedom=profile(sq.nation)[2], risk="normal", source="ai", issued=game.turn,
