@@ -144,7 +144,10 @@ def sheet(game, x0, y0, tiles, nx, ny, knows, has_map, selected=None, orders=())
             ok = knows(ax, ay)
             v = views[(ax, ay)] = (wd.cell(ax, ay), map_sector(game, st.at(ax, ay, create=ok)) if ok else None, ok)
         return v[1].control if v[1] is not None else None
-    fr = Front(wd, reported)
+    # (the places taken and lost, where the sheet covers them: the line is drawn round them)
+    held = {pt: who for pt, who in (game.__dict__.get("places_taken") or {}).items()
+            if knows(int(pt[0] // wd.cw), int(pt[1] // wd.ch))}
+    fr = Front(wd, reported, held)
     depth = fr.depth(xs, ys)
     told = np.zeros((nx, ny), bool)
     for key, (c, view, ok) in list(views.items()):
@@ -177,6 +180,19 @@ def sheet(game, x0, y0, tiles, nx, ny, knows, has_map, selected=None, orders=())
     sh.views, sh.keys, sh.known = views, keys, known
     sh.side = side
     sh.items = _items(game, wd, sh, views, has_map, orders)
+    if tiles / (nx / 5.0) >= 60:
+        sh.items = _regiments(game, sh.items)          # (a wide sheet shows regiments, not every battalion)
+    # the boundaries between our own units in the line, pencilled thin (a unit's ground is its to hold)
+    uniq, inv = np.unique(keys, return_inverse=True)
+    formed = {key[0] * 100003 + key[1] for key, (c, view, ok) in views.items()
+              if view is not None and view.control == side and not c.sea and _power(view.units[side]) >= 2.5}
+    own = np.array([k in formed for k in uniq])[inv].reshape(keys.shape)
+    edge = np.zeros((nx, ny), bool)
+    edge[:-1, :] |= (keys[:-1, :] != keys[1:, :]) & own[:-1, :] & own[1:, :]
+    edge[:, :-1] |= (keys[:, :-1] != keys[:, 1:]) & own[:, :-1] & own[:, 1:]
+    ii, jj = np.meshgrid(np.arange(nx), np.arange(ny), indexing="ij")
+    edge &= (np.abs(depth) < 1.3 * max(wd.cw, wd.ch)) & (((ii + jj) // 3) % 2 == 0)
+    sh.img[edge] = (sh.img[edge] * 0.45 + np.array(INK) * 0.55).astype(np.uint8)
     sh.outline = None
     if selected is not None:
         s = keys == selected[0] * 100003 + selected[1]
@@ -255,6 +271,31 @@ def _items(game, wd, sh, views, has_map, orders):
     return out
 
 
+def _power(units) -> float:
+    from .strategic import power
+    return power(units)
+
+
+def _regiments(game, items):
+    """Three battalions side by side along the line drawn as their regiment: one counter where they stand
+    between them, a third stroke over the box, their strength together."""
+    st = game.strategic
+    groups, out = {}, []
+    for it in items:
+        if it[0] != "unit":
+            out.append(it)
+            continue
+        lat, dep = st._axes(*it[8])
+        groups.setdefault((it[3], lat // 3, dep // 2), []).append(it)
+    for (own, _lat, _dep), its in groups.items():
+        x = sum(i[1] for i in its) / len(its)
+        y = sum(i[2] for i in its) / len(its)
+        kind = "armour" if sum(i[4] == "armour" for i in its) * 2 > len(its) else "infantry"
+        out.append(("unit", x, y, own, kind, min(4, max(1, round(sum(i[5] for i in its) / 2))),
+                    all(i[6] for i in its), any(i[7] for i in its), its[0][8], 3))
+    return out
+
+
 def arrow_path(a, b, n=24):
     """The curve an order's arrow is drawn along (and its chevrons march along), in world tiles."""
     ax, ay, bx, by = float(a[0]), float(a[1]), float(b[0]), float(b[1])
@@ -295,6 +336,11 @@ def paint(c, arg):
             for j in range(min(5, 1 + it[3] // 3)):
                 ox, oy = ((j * 37) % 7 - 3) * u * 0.9, ((j * 53) % 5 - 2) * u * 0.9
                 d.rectangle([x + ox - r * 0.5, y + oy - r * 0.4, x + ox + r * 0.5, y + oy + r * 0.4], fill=INK + (235,))
+    if not sh.known.all():
+        # (a road is not drawn off the edge of the sheet: the table shows through)
+        off = Image.fromarray((np.transpose(~sh.known) * 255).astype(np.uint8), "L").resize((W, H), Image.NEAREST)
+        c.img.paste(Image.new("RGBA", (W, H), TABLE + (255,)), mask=off)
+        d = ImageDraw.Draw(c.img, "RGBA")
     if sh.outline is not None and sh.outline.any():
         o = Image.fromarray((np.transpose(sh.outline) * 255).astype(np.uint8), "L").resize((W, H), Image.BILINEAR)
         ink = Image.new("RGBA", (W, H), (250, 226, 120, 255))
@@ -314,7 +360,8 @@ def paint(c, arg):
                        (x1 + math.cos(a - 2.4) * h, y1 + math.sin(a - 2.4) * h)], fill=col)
     for it in sh.items:
         if it[0] == "unit":
-            _counter(d, px(it[1], it[2]), cu, it[3], it[4], it[5], it[6], it[7])
+            _counter(d, px(it[1], it[2]), cu * (1.25 if len(it) > 9 else 1.0), it[3], it[4], it[5], it[6], it[7],
+                     it[9] if len(it) > 9 else 2)
         elif it[0] == "inst":
             _installation(d, px(it[1], it[2]), cu, it[3])
         elif it[0] == "order":
@@ -343,7 +390,7 @@ def paint(c, arg):
     del ours, theirs
 
 
-def _counter(d, at, u, own, kind, strength, stale, fort):
+def _counter(d, at, u, own, kind, strength, stale, fort, echelon=2):
     """A unit as the staff draw it: a box in its side's colour with its arm inside, its size above, and a
     stroke beneath for each part of its strength.  A stale report is drawn broken."""
     x, y = at
@@ -356,8 +403,9 @@ def _counter(d, at, u, own, kind, strength, stale, fort):
     else:
         d.line([x - w, y - h, x + w, y + h], fill=col, width=int(u * 1.2))
         d.line([x - w, y + h, x + w, y - h], fill=col, width=int(u * 1.2))
-    for j in (-1, 1):                      # a battalion: two strokes over the box
-        d.line([x + j * u * 1.6, y - h - u * 4.2, x + j * u * 1.6, y - h - u * 1.2], fill=col, width=int(u * 1.3))
+    for j in range(echelon):               # a battalion: two strokes over the box; a regiment: three
+        sx = x + (j - (echelon - 1) / 2.0) * u * 3.0
+        d.line([sx, y - h - u * 4.2, sx, y - h - u * 1.2], fill=col, width=int(u * 1.3))
     for j in range(strength):
         d.rectangle([x - w + j * u * 4.6, y + h + u * 1.4, x - w + j * u * 4.6 + u * 3.2, y + h + u * 3], fill=col)
     if fort:

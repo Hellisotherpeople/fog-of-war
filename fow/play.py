@@ -2728,7 +2728,8 @@ class PlayState:
         if hit is None or hit[0] != key:
             from . import maneuver
             try:
-                hit = (key, maneuver.plan(self.game, pend["squads"], pend["kind"], cursor, pend.get("side")))
+                hit = (key, maneuver.shown(self.game, maneuver.plan(self.game, pend["squads"], pend["kind"], cursor,
+                                                                    pend.get("side"))))
             except Exception:
                 import os
                 if os.environ.get("FOW_DEBUG"):

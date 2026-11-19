@@ -133,3 +133,25 @@ def test_a_campaign_from_the_old_map_is_refused_plainly_and_left_as_it_was(tmp_p
         Game.load(old)
     assert "new campaign" in str(e.value)
     assert os.path.getsize(old) == size                            # refused, not rewritten or removed
+
+
+def test_a_place_taken_beyond_the_line_pulls_the_line_out_to_it_and_nowhere_else():
+    from fow.spawn import map_origin
+    g = Game("bocage44", "usa", seed=3, setup={"battlefield": "standard"})
+    ox, oy = map_origin(g)
+    side = g.player.side
+    sign = 1 if side == "allies" else -1
+
+    def own_depth(fr, x, y):
+        return sign * float(fr.depth(np.array([float(x + ox)]), np.array([float(y + oy)]))[0])
+    fr = g.front()
+    beyond = [o for o in g.map.objectives if -100 < own_depth(fr, o.x, o.y) < 0]
+    if not beyond:
+        pytest.skip("no objective lies just beyond the line on this ground")
+    o = beyond[0]
+    o.owner = side
+    g.on_objective_taken(g.map.objectives.index(o), side, "axis" if side == "allies" else "allies")
+    after = g.front()
+    assert own_depth(after, o.x, o.y) > 0                          # the place is behind our line now
+    far = (o.x + 400, o.y + 400)
+    assert own_depth(after, *far) == pytest.approx(own_depth(fr, *far))   # and the line far off has not moved

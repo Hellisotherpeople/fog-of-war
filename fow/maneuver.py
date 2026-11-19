@@ -77,7 +77,7 @@ def _danger(brain, route):
 def _summary(route, danger):
     open_tiles = sum(1 for d in danger if d >= WATCHED)
     seen_tiles = sum(1 for d in danger if SAFE <= d < WATCHED)
-    return dict(yards=int(len(route) * 2.2), seconds=int(len(route) * 1.6), open_yards=int(open_tiles * 2.2),
+    return dict(yards=int(len(route) * 2.2), seconds=int(len(route) * 2.6) + 20, open_yards=int(open_tiles * 2.2),
                 seen_yards=int(seen_tiles * 2.2))
 
 
@@ -171,6 +171,45 @@ def plan(game, squads, kind, target, side=None):
     return None
 
 
+def shown(game, p):
+    """The plan as it can honestly be drawn for the player: over ground he has seen, the way itself; over
+    ground he has not, only the fact of it - a straight pencil stroke to where the known way picks up again,
+    with no colour, so the drawing gives away no hedge gap or stream he has never laid eyes on.  (The men
+    still go by the ground as they find it.)"""
+    if p is None or not p.get("route"):
+        return p
+    import tcod
+    seen = game.map.explored
+    route, danger = p["route"], p["danger"]
+    out_r, out_d, i, blind = [], [], 0, 0
+    while i < len(route):
+        x, y = route[i]
+        if seen[x, y]:
+            out_r.append((x, y))
+            out_d.append(danger[i])
+            i += 1
+            continue
+        j = i
+        while j < len(route) and not seen[route[j][0], route[j][1]]:
+            j += 1
+        a = route[i - 1] if i else route[i]
+        b = route[j] if j < len(route) else route[-1]
+        for sx, sy in tcod.los.bresenham(a, b)[1:(None if j >= len(route) else -1)]:
+            out_r.append((int(sx), int(sy)))
+            out_d.append(None)
+        blind += j - i
+        i = j
+    q = dict(p, route=out_r, danger=out_d, blind_yards=int(blind * 2.2))
+    known = [d for d in out_d if d is not None]
+    q["open_yards"] = int(sum(1 for d in known if d >= WATCHED) * 2.2)
+    q["seen_yards"] = int(sum(1 for d in known if SAFE <= d < WATCHED) * 2.2)
+    if q.get("end") is not None and out_r:
+        q["end"] = out_r[-1]
+    if q.get("other"):
+        q["other"] = dict(q["other"], route=[pt for pt in q["other"]["route"] if seen[pt[0], pt[1]]])
+    return q
+
+
 def words(game, p, sq=None) -> str:
     """The plan in a line, for the strip under the map."""
     if p is None:
@@ -180,6 +219,10 @@ def words(game, p, sq=None) -> str:
         return f"{n} can put fire on it from where they are" + (f"; {k} cannot see it" if k else "") + f" ({p['yards']} yd)."
     risk = "out of his sight all the way" if not p["open_yards"] and not p["seen_yards"] else \
         f"{p['open_yards']} yd under his guns" if p["open_yards"] else f"{p['seen_yards']} yd where he may see them"
+    if p.get("blind_yards"):
+        # (nothing is promised about ground nobody has looked at)
+        risk = (f"{p['blind_yards']} yd of it over ground not yet seen" if risk.startswith("out of") else
+                risk + f", {p['blind_yards']} yd over ground not yet seen")
     if p["kind"] == "flank":
         way = "left" if p["side"] < 0 else "right"
         s = f"Round by the {way}: {len(p['go'])} go ({p['yards']} yd, about {max(1, p['seconds'] // 60)} min, {risk}); " \

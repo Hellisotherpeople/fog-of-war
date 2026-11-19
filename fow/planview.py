@@ -35,7 +35,12 @@ def marks(plan, clk=0.0):
     route = plan.get("route") or []
     lit = int(clk * 9) % 8 if clk else -1
     for i, (x, y) in enumerate(route):
-        col = colour(plan["danger"][i])
+        d = plan["danger"][i]
+        if d is None:                                  # (ground not yet seen: a stroke of the pencil, no promise)
+            if i % 2 == 0:
+                out.append((x, y, "dot", FAINT, 170))
+            continue
+        col = colour(d)
         if i % 8 == lit:
             col = (255, 255, 255)                      # (the light that runs the way the men will go)
         out.append((x, y, "dot", col, 235))

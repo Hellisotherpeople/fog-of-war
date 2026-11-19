@@ -22,11 +22,13 @@ REACH = 5                 # how many cells off the line a place can tell how far
 
 
 class Front:
-    def __init__(self, world, control):
+    def __init__(self, world, control, held=None):
         self.world = world
         self.control = control            # (cx, cy) -> side or None
+        self.held = dict(held or {})      # world point of a place taken -> who holds it now
         self._side: dict = {}
         self._depth: dict = {}
+        self._bulges = None
 
     def side(self, cx, cy):
         key = (cx, cy)
@@ -74,7 +76,32 @@ class Front:
         return d
 
     def depth(self, xs, ys) -> np.ndarray:
-        """For each world point: tiles behind the line (positive: the Allies' ground; negative: the Axis')."""
+        """For each world point: tiles behind the line (positive: the Allies' ground; negative: the Axis').
+
+        The holdings give the line's general run; a place taken beyond it (an objective the other side held
+        until this morning) pushes a bulge out to itself, joined to the line it was taken from."""
+        xs, ys = np.asarray(xs, np.float64), np.asarray(ys, np.float64)
+        out = self._base(xs, ys)
+        for hx, hy, amp, reach in self._salients():
+            d = np.hypot(xs - hx, ys - hy)
+            out = out + amp * np.clip(1.0 - d / reach, 0.0, 1.0)
+        return out
+
+    def _salients(self):
+        """(x, y, how far the surface is lifted there, how far round) for each place held beyond the line."""
+        if self._bulges is None:
+            self._bulges = []
+            near = 0.9 * min(self.world.cw, self.world.ch)
+            for (hx, hy), side in self.held.items():
+                d0 = float(self._base(np.array([float(hx)]), np.array([float(hy)]))[0])
+                ours = d0 >= 0
+                if (side == ALLIES) == ours or abs(d0) > near:
+                    continue              # (on its own side of the line already; or too far in to move the line)
+                lift = abs(d0) + 30.0
+                self._bulges.append((hx, hy, lift if side == ALLIES else -lift, abs(d0) + 70.0))
+        return self._bulges
+
+    def _base(self, xs, ys) -> np.ndarray:
         wd = self.world
         wx, wy = wd._warp(np.asarray(xs, np.float64), np.asarray(ys, np.float64))
         u, v = wx / wd.cw - 0.5, wy / wd.ch - 0.5
