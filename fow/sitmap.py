@@ -203,6 +203,42 @@ def sheet(game, x0, y0, tiles, nx, ny, knows, has_map, selected=None, orders=())
     return sh
 
 
+def _stands(game, wd):
+    """Where the units on the ground about the player really stand, by the piece of ground they are kept on:
+    ({cell: (x, y)} for our own, from where their sections are; the same for the enemy, from where he has
+    been reported).  A counter is drawn there, not at the middle of a square."""
+    ls = game.__dict__.get("landscape")
+    ours, theirs = {}, {}
+    if ls is None or ls.frame is not game.map or game.domain != "land":
+        return ours, theirs
+    side = game.player.side
+    acc = {}
+    for sq in ls.squads.values():
+        if sq.side != side or getattr(sq, "no_count", False) or sq.kind in ("staff", "rear", "aid", "supply"):
+            continue
+        a = next((m for m in sq.members if m.alive and m.state == "ok"), None)
+        if a is None:
+            continue
+        wx, wy = ls.world_pos(*a.pos) if a.id in ls.active_actors else a.pos
+        k = (int(wx // wd.cw), int(wy // wd.ch))
+        s = acc.setdefault(k, [0.0, 0.0, 0])
+        s[0] += wx
+        s[1] += wy
+        s[2] += 1
+    ours = {k: (s[0] / s[2], s[1] / s[2]) for k, s in acc.items() if s[2] >= 2}
+    acc = {}
+    ox, oy = ls.origin
+    for c in game.brains[side].contacts.values():
+        wx, wy = c.x + ox, c.y + oy
+        k = (int(wx // wd.cw), int(wy // wd.ch))
+        s = acc.setdefault(k, [0.0, 0.0, 0])
+        s[0] += wx
+        s[1] += wy
+        s[2] += 1
+    theirs = {k: (s[0] / s[2], s[1] / s[2]) for k, s in acc.items() if s[2] >= 2}
+    return ours, theirs
+
+
 def _items(game, wd, sh, views, has_map, orders):
     """What is pencilled on the sheet: roads, villages, the units as reported, orders, the player."""
     from .intelligence import map_report
@@ -211,6 +247,7 @@ def _items(game, wd, sh, views, has_map, orders):
     out = []
     y1 = sh.y0 + sh.step * sh.ny
     known = {k for k, (c, v, ok) in views.items() if ok}
+    ours_at, theirs_at = _stands(game, wd)
     for rd in wd.roads_near(int(sh.x0), int(sh.y0), int(sh.tiles), int(y1 - sh.y0), pad=40):
         pts = rd["pts"]
         mid = pts[len(pts) // 2]
@@ -238,13 +275,15 @@ def _items(game, wd, sh, views, has_map, orders):
         if own >= 2.5:                     # (a formed unit: a few men guarding a dump get no counter)
             u = view.units[side]
             kind = "armour" if u.get("tank", 0) + u.get("td", 0) > u.get("inf", 0) else "infantry"
-            out.append(("unit", hx - 30, hy, True, kind, min(4, int(own / 5 + 0.99)), stale,
+            ux, uy = ours_at.get((cx, cy), (hx - 30, hy))
+            out.append(("unit", ux, uy, True, kind, min(4, int(own / 5 + 0.99)), stale,
                         view.fort and view.control == side, (cx, cy)))
         if rep and rep.get("enemy_known"):
             foe = view.units[other_side(side)]
             if power(foe) >= 0.5:
                 kind = "armour" if foe.get("tank", 0) + foe.get("td", 0) > foe.get("inf", 0) else "infantry"
-                out.append(("unit", hx + 30, hy, False, kind, min(4, int(power(foe) / 5 + 0.99)), stale,
+                ux, uy = theirs_at.get((cx, cy), (hx + 30, hy))
+                out.append(("unit", ux, uy, False, kind, min(4, int(power(foe) / 5 + 0.99)), stale,
                             view.fort and view.control != side, (cx, cy)))
         inst = [k for k, s, okk in view.installations if okk and s == side]
         for n, k in enumerate(inst[:3]):
