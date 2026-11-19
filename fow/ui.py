@@ -335,7 +335,8 @@ class MainMenuState(MenuState):
                 break
             sel = i == self.sel
             con.print(mx, y, " " * 52, bg=UI_SEL_BG if sel else None)
-            con.print(mx + 2, y, f"{'abcdefghijklmnopqrstuvwxyz'[i]})  {label}", fg=col or (UI_HI if sel else UI_TEXT),
+            con.print(mx + 2, y, f"{'abcdefghijklmnopqrstuvwxyz'[i] if i < 26 else ' '})  {label}",
+                      fg=col or (UI_HI if sel else UI_TEXT),
                       bg=UI_SEL_BG if sel else None)
             self.item_rows[y] = i
             y += 1
@@ -371,7 +372,7 @@ class MainMenuState(MenuState):
         if v == "quit":
             app.quit()
         elif v == "help":
-            app.push(HelpState(app, play=self.play))
+            app.push(HelpState(app, play=getattr(self, "play", None)))     # (from the title there is no battle yet)
         elif v == "memorial":
             app.push(MemorialState(app))
         elif v == "options":
