@@ -9,6 +9,7 @@ from .data.items import ITEMS
 from .data.nations import NATIONS, rank_name
 from .data.roles import ROLES
 from .data.vehicles import MOUNTS, VEHICLES
+from . import speechdir as _SD
 from . import translate
 
 _ids = itertools.count(1)
@@ -277,6 +278,8 @@ class Actor:
             if k != "__dict__" and k in st:
                 setattr(self, k, st.pop(k))
         self.__dict__.update(st)
+        if not hasattr(self, "z"):
+            self.z = 0                      # (a save from before the storeys: everyone was on the ground)
 
     def __init__(self, nation: str, role: str, rank: int, name: str, x: int = 0, y: int = 0):
         self.id = next(_ids)
@@ -591,7 +594,11 @@ class Actor:
         injury -= max(0.0, b.pain - b.morphine - 40) / 300
         if b.blood < 4000:
             injury -= (4000 - b.blood) / 4000
-        injury = max(0.25, injury)
+        for w in b.wounds:                            # (the rest of body.speed_mult: the panel shows that figure)
+            if w.fracture and not b.splinted_at(w.part):
+                injury -= 0.2 if w.part in ("l_leg", "r_leg") else 0.08
+        injury -= max(0.0, b.__dict__.get("shock", 0.0) - 60) / 300
+        injury = max(0.2, injury)
         if self.ai.get("splinted") and injury < 1:
             injury = min(1., injury * 1.12)
         out = int(BASE_SPEED * injury * self.encumbrance(turn) * breath * cold * tired)
@@ -621,16 +628,22 @@ class Actor:
     def say(self, text: str, turn: int, duration: int = 3, voice: str | None = None, tone: str | None = None):
         """A speech bubble - and, for the sound system, the line as it's actually spoken."""
         english = False
-        if text and translate.active_for(self):
+        voc = write = None
+        game = _SD.CURRENT
+        if game is not None and text:
+            # (the speech director: who else is talking, how loud he says it - or that he keeps it to himself)
+            staged = _SD.stage(game, self, text, turn, duration, voice, tone)
+            if staged is None:
+                return
+            text, duration, voice, tone, voc, write = staged
+        if text and voc is None and translate.active_for(self):
             text, voice, english = translate.line(self, text, voice)      # (Options: your side speaks English)
-        self.shout = (text, turn + duration)
+        # (how it is written - a stammer, a drawn-out shout - is the bubble's; the voice has the plain line)
+        self.shout = (write(text) if write is not None and text else text, turn + duration)
         if text:
             self.spoken = (voice if voice is not None else text, turn,
-                           tone or ("shout" if text.rstrip().endswith("!") else "talk"), english)
+                           tone or ("shout" if text.rstrip().endswith("!") else "talk"), english, voc)
 
-    def weapon_ready(self) -> bool:
-        w = self.weapon
-        return w is not None and w.functional and w.t.kind == "gun" and not w.jammed and w.loaded > 0
 
 
 def riding(a) -> bool:
@@ -656,9 +669,9 @@ class Vehicle:
         self.facing = facing
         self.base_facing = facing       # an emplaced gun's carriage doesn't turn with the barrel
         self.turret = facing
-        self.hp = vt.hp
         from .vdamage import parts_for
         self.parts = parts_for(vt)      # tracks, engine, gun, turret ring, sights... (vdamage.py)
+        self.struct = 0.0               # how much of the hull itself is shot away, 0 to 1
         self.crew = vt.crew
         self.passengers: list[Actor] = []
         self.ap = vt.ap
@@ -692,6 +705,19 @@ class Vehicle:
         return (self.x, self.y)
 
     # ------------------------------------------------------------ its parts (see vdamage.py)
+    dmg = None                          # the fire, the wounded, the holes in it: made when something happens
+
+    @property
+    def hp(self) -> float:
+        """One figure for how fit it is, worked out from the hull and the parts (vdamage.health)."""
+        from .vdamage import health
+        return self.vt.hp * health(self)
+
+    @hp.setter
+    def hp(self, val):
+        from .vdamage import set_health
+        set_health(self, val / self.vt.hp)
+
     @property
     def engine(self) -> bool:
         return self.parts.get("engine", 2) > 0
@@ -722,6 +748,7 @@ class Vehicle:
     def __setstate__(self, st):
         # saves from before vehicles had parts: engine / tracks / gun_ok were plain flags
         eng, trk, gun = st.pop("engine", True), st.pop("tracks", True), st.pop("gun_ok", True)
+        old_hp = st.pop("hp", None)     # (saves from when hp was a number of its own)
         for k, d in (("buttoned", True), ("kills", 0), ("state", "ok"), ("ammo_choice", "ap"), ("stuck", 0),
                      ("known", {}), ("visible", []), ("vis_turn", -99), ("crew_actors", [])):
             if k not in st:
@@ -731,6 +758,12 @@ class Vehicle:
             from .vdamage import parts_for
             self.parts = parts_for(self.vt)
             self.engine, self.tracks, self.gun_ok = eng, trk, gun
+        if "struct" not in st:
+            from .vdamage import upgrade_parts
+            upgrade_parts(self)
+            self.struct = 0.0
+            if old_hp is not None:
+                self.hp = max(0.0, min(self.vt.hp, old_hp))
 
     # ------------------------------------------------------------ the ground it covers
     @property

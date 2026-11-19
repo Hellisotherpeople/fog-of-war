@@ -121,7 +121,8 @@ Then:
   point, a firing position, a cache or a casualty; `0` rubs one out. Your section falls back on a
   marked rally without being told and stretcher-bearers go to marked casualties first.
 - `f` to aim and fire (`a` aims longer), `r` reload, `t` throw, `B` bandage, `Y` shout for a medic.
-  `F9` is Follow me: one key, no menu, they come on your heels. `F8` lays the order trace over the
+  `F9` is Follow me: one key, no menu, they come on your heels. `F10` is Cover me while you cross;
+  `F11` breaks contact and pulls the section back on cover. `F8` lays the order trace over the
   ground. Every key can be rebound in Options > Rebind keys.
 - `i` your kit, `g` pick up, `x` look (or just hover the mouse), `V` everything around you in a list,
   `m` the map, `@` your health.

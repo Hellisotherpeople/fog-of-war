@@ -124,6 +124,44 @@ def _front_pair(game, side):
     return None, None
 
 
+# the scenarios whose order is to take ground from the enemy
+ATTACKS = ("assault", "crossing", "village_fight", "mine_sweep", "patrol", "counterattack", "armour")
+
+
+def _lodgement(game, side):
+    """(the sector behind, their lodgement) where no enemy ground touches ours at all.
+
+    The invasion fleet is still off the beach, or the front has not formed: an attack ordered then is the
+    counter-attack on their foothold (Gela on 10 July 1943, the Livorno Division coming down on the
+    beachhead).  So the forward sector they can reach is theirs when the day begins - the troops in it and a
+    third of those in the boats behind are ashore and holding it - and we come at it from the sector behind.
+    (Without this the attacker started on his own ground with every objective already his, and the order was
+    carried out before he had taken a step.)"""
+    st = game.strategic
+    rng = game.rng
+    enemy = other_side(side)
+    cands = []
+    for s in st.sectors():
+        if not s.playable or s.control != side:
+            continue
+        near = [n for n in st.neighbors(s) if n.control == enemy]        # (the sea counts: that is where they are)
+        back = [n for n in st.neighbors(s) if n.playable and n.control == side]
+        if back and (near or sum(s.units[enemy].values())):
+            cands.append((s, near, back))
+    if not cands:
+        return None, None
+    s, near, back = max(cands, key=lambda c: (sum(c[0].units[enemy].values()),
+                                              sum(sum(n.units[enemy].values()) for n in c[1]), -c[0].x, -c[0].y))
+    for n in near:
+        s.units[enemy].update(st._detach(n.units[enemy], 0.35))
+    if sum(s.units[enemy].values()) < 5:
+        s.units[enemy].update({"inf": rng.randint(3, 5), "mg": 1, "hq": 1})
+    s.control = enemy
+    s.contested = True
+    st._fd = None                                    # (the front has moved: distances to it are stale)
+    return max(back, key=lambda n: (sum(n.units[side].values()), -n.x, -n.y)), s
+
+
 def _deep(game, side, depth):
     """An enemy sector `depth` steps behind their front, straight back from one of ours."""
     from .strategic import DIRS, OPP
@@ -175,6 +213,8 @@ def choose_start(game, sid, side):
     if sid == "gunline":
         return _gun_line(game, side)
     ours, theirs = _front_pair(game, side)
+    if ours is None and sid in ATTACKS:
+        ours, theirs = _lodgement(game, side)
     if ours is None:
         return None
     if sid == "assault":
@@ -335,9 +375,10 @@ def setup_player(game, sid, notes):
                 game.lift_vehicle(v)
                 v.dead = True
                 v.x = -99
-            sq.members = []
+            # (his own squad keeps him: a lone evader or agent is still a squad of one, not a gone one)
+            sq.members = [p] if sq is p.squad else []
             sq.vehicles = []
-            sq.gone = True
+            sq.gone = not sq.members
         game.vehicles = [v for v in game.vehicles if not (v.dead and v.x == -99)]
         game.waves = [w for w in game.waves if w["side"] != side]
         game.sector.units[side] = Counter()
@@ -595,9 +636,12 @@ def setup_player(game, sid, notes):
         notes.append("The bridge is the quick way and the mined way. The engineers have the gear for both.")
     elif sid == "counterattack":
         for i in range(2):
+            late = 900 + i * rng.randint(500, 900)
             game.schedule_wave(enemy, Counter({"inf": rng.randint(2, 5), "mg": 1}), game.home_edge(enemy),
-                               delay=900 + i * rng.randint(500, 900))
-        game.mission = dict(kind="take", stage="take",
+                               delay=late)
+        # (holding it is the second half of the order: until their last wave has come on and had its try.
+        # Where the ground was ours already there was nothing to take, and the job was done in three seconds.)
+        game.mission = dict(kind="take", stage="take", arc="hold_then", hold_for=late + 300,
                             text="Take the ground, then hold it when they come back. They will come back.")
         notes.append("The ground is the point. A counter-attack is coming; dig while you can.")
     elif sid == "ambush":
@@ -666,6 +710,8 @@ def setup_player(game, sid, notes):
         game.mission.setdefault("authority", min(18, max(authority, p.rank + 1)))
         from .mission_evidence import prepare
         prepare(game, game.mission)
+        if sid == "tank_hunt" and not game.mission["armour_targets"]:
+            game.mission.update(stage="failed", text="No enemy armour has been found on this ground; the hunt is off.")
 
 
 def _encircled_pocket(game, home):
@@ -710,10 +756,19 @@ def _encircled_pocket(game, home):
             blocking.order = Order("defend", target=(x, y), radius=8, issued=game.turn)
 
 
+def _start_later(game, seconds):
+    """The battle opens that much later in the day.  The hour moves; the clock (time on the ground, in the
+    record and the run list) still starts at nought."""
+    import datetime as dt
+    game.start_dt += dt.timedelta(seconds=seconds)
+    game.__dict__.pop("_daylight_cache", None)        # (both keyed on the clock, which hasn't moved)
+    game.__dict__.pop("_moon_cache", None)
+
+
 def _set_night(game):
     h = game.hour_float()
     if 5.0 <= h <= 21.0:
-        game.advance_clock(int(((23.5 - h) % 24) * 3600))
+        _start_later(game, int(((23.5 - h) % 24) * 3600))
         game.update_view_range()
 
 
@@ -800,6 +855,7 @@ def update(game):
     def done(text, merit=6):
         evidence.complete(game, ms, text, merit)
 
+    ms.setdefault("briefed", ms.get("text"))            # (the order as it was first given: reportcard.py)
     if "_start_sector" not in ms:
         ms["_start_sector"] = game.sector
     here = game.sector is ms["_start_sector"]          # objectives and targets are on the mission's own map
@@ -908,7 +964,7 @@ def update(game):
                               f"{ms['until'] - game.turn}s.")
                 game.msg("Movement on their side: they're forming up to retake this. Hold on.", "warn")
                 game.update_orders(force=True)
-            else:
+            elif ms["stage"] != "counter" or game.turn >= ms["until"]:     # (the second act runs its time too)
                 done("Your ordered holding interval is complete. The assigned objectives remain in friendly hands.", 6)
     elif k == "take":
         objs = mission_objectives(game)
@@ -916,7 +972,9 @@ def update(game):
         defeated = all(v is not None and (v.dead or v.abandoned or v.side == side) for v in armour)
         mine = [a for a in game.actors if a.side == side and a.active]
         worn = len(mine) <= max(2, (game.initial_strength.get(side, len(mine)) or len(mine)) * 0.45)
-        if ms.get("arc") == "withdraw_branch" and ms["stage"] == "take" and worn and here and not defeated:
+        won = defeated and bool(objs) and all(o.owner == side for o in objs)
+        # (not yet won: with no armour briefed 'defeated' is true from the start, and the branch never came)
+        if ms.get("arc") == "withdraw_branch" and ms["stage"] == "take" and worn and here and not won:
             ms["stage"] = "withdraw"
             ms["arc_home"] = game.home_edge(side)
             ms["text"] = "Too few of you left to hold it. Break contact and get back to our line."
@@ -925,17 +983,23 @@ def update(game):
         elif ms["stage"] == "withdraw":
             if friendly_ground:
                 done("The objectives could not be held. What is left of the force is back on friendly ground.", 3)
-        elif here and objs and all(o.owner == side for o in objs) and defeated:
-            if ms.get("arc") == "hold_then":
+        elif here and won:
+            if ms.get("arc") == "hold_then" and ms["stage"] != "hold":
                 ms["stage"] = "hold"
-                ms["until"] = game.turn + game.rng.randint(180, 360)
+                ms["until"] = game.turn + (ms.get("hold_for") or game.rng.randint(180, 360))
                 ms["text"] = "The ground is yours. Now hold it - they will come back for it."
                 game.msg("Take a breather and get your head down. This is where they'll counter-attack.", "warn")
                 game.update_orders(force=True)
-            else:
+            elif ms["stage"] != "hold" or game.turn >= ms["until"]:
+                # (holding is entered once and runs out: it used to start again at every look, and never end)
                 done("The briefed objectives are held by friendly forces." +
                      (" The identified enemy armour has been put out of action." if armour else ""),
                      6 if ms["capture_required"] or armour else 0)
+        elif ms["stage"] == "hold" and here:
+            ms["stage"] = "take"
+            ms["text"] = "They have it back. Take the ground again."
+            game.msg(ms["text"], "warn")
+            game.update_orders(force=True)
 
 
 def _spawn_convoy(game, ms):
@@ -948,18 +1012,19 @@ def _spawn_convoy(game, ms):
     nat = pick_nation(game, enemy)
     roads = getattr(m, "roads", None) or []
     e0, e1 = rng.choice([("W", "E"), ("E", "W"), ("N", "S"), ("S", "N")])
-    from .spawn import edge_band_point
+    from .spawn import arrival_point
     ids = []
     for cls in ("truck", "truck", "ht" if game.theatre["armor"].get(enemy, 0) > 0.2 else "truck"):
-        x, y = edge_band_point(game, e0, rng, depth=(1, 2))
+        x, y = arrival_point(game, e0, rng, depth=(1, 2))
         sq = make_vehicle_squad(game, enemy, nat, cls, x, y, 1, edge=e0)
         if sq is None:
             continue
-        tx, ty = edge_band_point(game, e1, rng, depth=(0, 1))
+        tx, ty = arrival_point(game, e1, rng, depth=(0, 1))
         sq.order = Order("move", target=(tx, ty), issued=game.turn)
         sq.no_count = True
         info = dict(kind="ammunition" if cls == "truck" else "armour", side=enemy, to=e1, n=len(sq.vehicles),
                     lost=0, cargo="supplies", dest="the front", start=game.turn, sq=sq.id)
+        sq.__dict__["convoy"] = info              # (a column on the road keeps to it: the commander leaves it be)
         for v in sq.vehicles:
             v.ai["convoy"] = info                 # (burn it, and their front goes short: rear.py)
         ids += [v.id for v in sq.vehicles]
@@ -1015,7 +1080,8 @@ def mission_point(game):
         from .demolition import point
         target = point(game, ms)
         if target is not None:
-            return target
+            # (the briefing's words are the order; the arrow names the place)
+            return target[0], target[1], "The nearest briefed target"
     start = ms.get("_start_sector", game.sector)
     if game.sector is not start:
         from .base import _next_edge
@@ -1030,6 +1096,14 @@ def mission_point(game):
             return None
         # A leader may choose which of the briefed objectives to tackle; he cannot change the mission.
         sq = p.squad
+        if sq is not None and not sq.player_led and sq.leader is not None and sq.leader is not p:
+            # A man in the ranks goes where his section goes: its objective, its flank, its reserve
+            # position. (The arrow used to send him alone at the nearest enemy ground while the section
+            # held, and his sergeant then called him back.)
+            from .orders import squad_words
+            w = squad_words(game, sq)
+            if w["point"] is not None and sq.order.kind not in ("retreat", "resupply"):
+                return w["point"]
         i = sq.order.obj if sq is not None else None
         chosen = m.objectives[i] if i is not None and 0 <= i < len(m.objectives) else None
         ob = chosen if chosen in objs else min(objs, key=lambda o: abs(o.x - p.x) + abs(o.y - p.y))
@@ -1068,10 +1142,16 @@ SEA_FOR_ROLE = {"sub_commander": ["sub"], "admiral": ["carrier", "surface"], "sh
 def pick_service_mission(game, service, role):
     from .skysea_missions import eligible_air, eligible_sea
     rng = game.rng
+    from .berths import missions_for_choice
+    fits = missions_for_choice(game, service)       # the ship or aircraft he asked for decides what he's sent on
     if service == "air":
         kinds = [k for k in AIR_FOR_ROLE.get(role, ["sweep", "intercept", "escort", "strategic"]) if eligible_air(game, k)]
+        if fits is not None:
+            kinds = [k for k in kinds if k in fits] or [k for k in fits if eligible_air(game, k)]
         return ("air:" + rng.choice(kinds)) if kinds else None
     kinds = [k for k in SEA_FOR_ROLE.get(role, ["surface", "convoy"]) if eligible_sea(game, k)]
+    if fits is not None:
+        kinds = [k for k in kinds if k in fits] or [k for k in fits if eligible_sea(game, k)]
     return ("sea:" + rng.choice(kinds)) if kinds else None
 
 
@@ -1092,14 +1172,29 @@ def _launch_service(game, sid, notes):
         from .data.vehicles import AIRCRAFT
         if at_id not in AIRCRAFT:
             at_id = None
+        from . import berths
+        asked = berths.chosen_aircraft(game) if at_id is None else None
+        seat = None
+        if asked is not None:
+            # the aircraft he asked for in the creator - on a mission she flies - and the seat, if he named one
+            at_id = asked.id
+            if kind not in berths.air_missions(asked, p.nation, game.year):
+                alt = pick_service_mission(game, "air", p.role)
+                if alt is not None:
+                    kind = alt[4:]
+                    game.scenario = alt
+        if at_id is not None and game.setup.get("station") in berths.seats(AIRCRAFT[at_id]):
+            seat = station = game.setup["station"]
         ss = launch_air(game, kind, at_id=at_id, station=station)
+        if ss is not None and seat is not None:
+            ss.station = seat                  # (navigator, co-pilot, radio: seats in the fuselage, not in the fight)
         if p.__dict__.get("unit_type") == "night_witches" and not game.is_night():
             h = game.hour_float()
-            game.advance_clock(int(((23.0 - h) % 24) * 3600))
+            _start_later(game, int(((23.0 - h) % 24) * 3600))
         if ss is None:
             notes.append("There is nothing here for you to fly.")
             return
-        if station not in [c["station"] for c in ss.player_plane.crew]:
+        if seat is None and station not in [c["station"] for c in ss.player_plane.crew]:
             ss.station = next((c["station"] for c in ss.player_plane.crew if c.get("turret")), "pilot")
         notes.append(f"You're airborne in a {ss.player_plane.name} ({ss.station}). {AIR_MISSIONS[kind]}")
         # a crew of several: you're one of them, in the fuselage (aboard.py); a fighter pilot flies alone
@@ -1115,7 +1210,20 @@ def _launch_service(game, sid, notes):
             kind = alt[4:]
         sid_ship = None
         from .data.ships import available
-        want = {"sub_commander": ("ss",), "admiral": ("cv", "bb", "ca")}.get(p.role)
+        from . import berths
+        asked = berths.chosen_ship(game)
+        post = None
+        if asked is not None:
+            # the ship he asked for in the creator, on a mission she is sent on, at the post he named
+            sid_ship = asked["id"]
+            if kind not in berths.ship_missions(asked["cls"]):
+                alt = pick_service_mission(game, "navy", p.role)
+                if alt is not None:
+                    kind = alt[4:]
+                    game.scenario = alt
+            if game.setup.get("station") in [k[0] for k in berths.ship_posts(sid_ship, p.nation)]:
+                post = game.setup["station"]
+        want = berths.ROLE_HULLS.get(p.role) if asked is None else None
         if want:
             opts = available(p.nation, game.year, want)
             if opts:
@@ -1128,8 +1236,10 @@ def _launch_service(game, sid, notes):
         notes.append(f"You're aboard {ss.player_ship.name} ({ss.player_ship.st['name']}). {SEA_MISSIONS[kind]}")
         # you're a man on her deck, not the ship itself: go aboard (aboard.py)
         from . import aboard as AB
-        AB.board_ship(game, ss.player_ship)
+        AB.board_ship(game, ss.player_ship, post)
         ss.station = "deck"
+        from . import shipboard as SB
+        notes.append(SB.station_words(game))
     game.mission = None
 
 
@@ -1180,6 +1290,9 @@ def approaches(game, n=3) -> list:
     for score, pos, label in cands:
         if any(max(abs(pos[0] - q[1][0]), abs(pos[1] - q[1][1])) < 6 for q in out):
             continue
+        where = direction_word(pos[0] - p.x, pos[1] - p.y)
+        if where not in label.upper():
+            label = f"{label} ({where})"           # two pieces of dead ground still read differently
         out.append((label, pos))
         if len(out) >= n:
             break
@@ -1241,7 +1354,8 @@ def briefing_help(game) -> list:
     opts = approaches(game)
     game.approaches = opts
     if opts:
-        out.append("Ways up, before a shot is fired: " + "; ".join(
-            f"{i + 1} the {label}" for i, (label, _pos) in enumerate(opts)) + ".")
+        out.append("Ways up, before a shot is fired:")
+        for i, (label, _pos) in enumerate(opts):
+            out.append(f"  {i + 1}. the {label}")
         out.append("Choose one now, or Enter to start where you stand.")
     return out

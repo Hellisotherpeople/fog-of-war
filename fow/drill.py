@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 
-from .constants import UI_BG, UI_DIM, UI_FRAME, UI_HI, UI_TEXT, VIEW_W
+from .constants import UI_DIM, UI_HI, UI_TEXT
 
 
 def _dist(drill, p):
@@ -91,18 +91,6 @@ def _dressed(game):
     return bool(cs) and all(bool(a.body.wounds) and all(w.bandaged for w in a.body.wounds) for a in cs)
 
 
-def _carried(game):
-    return game.player.carrying is not None
-
-
-def _put_down(game, drill):
-    if game.player.carrying is not None:
-        drill.__dict__["carried"] = True
-        from .actions import put_down
-        put_down(game, game.player)
-    return drill.__dict__.get("carried", False)
-
-
 def _wire_count(game, drill):
     from . import tiles as T
     m = game.map
@@ -135,10 +123,6 @@ def _inside(game, drill):
 
 def _radioed(game, drill):
     return game.stats.get("drill_radio", 0) >= 1 and _dist(drill, game.player) <= 3
-
-
-def _glasses(game, drill):
-    return bool(game.player_binoculars) and game.stats.get("drill_hits", 0) >= 3
 
 
 ROLE_TRIALS = {

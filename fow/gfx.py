@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import tcod
 import tcod.render
 import tcod.sdl.render
@@ -47,6 +48,8 @@ class Graphics:
         self._font_key = None
         self._sprite_key = None
         self._pics = {}                 # painted pictures (icons.py), as textures, by (key, width, height)
+        self._sprite_ts = None          # the tileset the map is drawn with now
+        self._loose = {}                # sprites drawn off the grid (a man between two tiles), as textures by codepoint
         from . import icons
         icons.ENABLED = True
         self.check_resize(force=True)
@@ -89,6 +92,8 @@ class Graphics:
                     self.sprite_bank = cached_bank()
                 ts = self.sprite_bank.build(s)
                 self.sprite_atlas = tcod.render.SDLTilesetAtlas(self.renderer, ts)
+                self._sprite_ts = ts
+                self._loose = {}
                 self._sprite_key = s
                 self._renders = {k: v for k, v in self._renders.items() if k[1] != "sprite"}
             self.map_cell = (s, s)
@@ -187,18 +192,61 @@ class Graphics:
             dx, dy = (int(round(map_offset[0])), int(round(map_offset[1]))) if map_offset else (0, 0)
             clip = (ox, oy, VIEW_W * cw, VIEW_H * ch)
             r.clip_rect = clip
+            loose = getattr(layers, "loose", None) if kind == "sprite" else None
+            shift = getattr(layers, "shift", None) or {}
             for i, con in enumerate(layers):
                 if con is None:
                     continue
-                tex = self._render(f"layer{i}", kind, con)
-                r.copy(tex, dest=(ox - dx, oy - dy, con.width * mw, con.height * mh))
+                if i == 0 or con.ch.any() or con.rgba["bg"][..., 3].any():
+                    # (a layer with nothing on it this frame - no vehicles, no smoke, no filter - isn't
+                    # rendered or blended at all: most frames that is half the stack)
+                    tex = self._render(f"layer{i}", kind, con)
+                    sh = shift.get(i)            # (a whole layer leaning a little: smoke in the wind)
+                    r.copy(tex, dest=(ox - dx + (int(sh[0] * mw) if sh else 0), oy - dy + (int(sh[1] * mh) if sh else 0),
+                                      con.width * mw, con.height * mh))
+                if loose and loose.get(i):
+                    self._draw_loose(loose[i], ox - dx, oy - dy, mw, mh)
             r.clip_rect = None
         if overlay is not None:
             tex = self._render("overlay", "text", overlay)
             r.copy(tex, dest=(ox, oy, overlay.width * cw, overlay.height * ch))
         self._pictures(icons.FRAME["over"])
         icons.clear()
+        from . import anim
+        anim.frame_done()                        # (the governor times the frame's work, not the wait for the screen)
         r.present()
+
+    def _draw_loose(self, items, ox, oy, mw, mh):
+        """Sprites that aren't on the grid just now: a man halfway between two tiles, a turret halfway round,
+        a puff of exhaust.  Each is (codepoint, x, y, rgba, angle, scale, pivot), x and y in map cells."""
+        r = self.renderer
+        ts = self._sprite_ts
+        if ts is None:
+            return
+        gen = getattr(self.sprite_bank, "recycled", 0)
+        if len(self._loose) > 1500 or gen != self.__dict__.get("_loose_gen"):
+            self._loose.clear()                  # (a recycled codepoint has a new picture: the old textures are stale)
+            self._loose_gen = gen
+        for cp, x, y, rgba, ang, sc, piv in items:
+            tex = self._loose.get(cp)
+            if tex is None:
+                try:
+                    tex = r.upload_texture(np.ascontiguousarray(ts.get_tile(cp)))
+                    tex.blend_mode = tcod.sdl.render.BlendMode.BLEND
+                except Exception:
+                    tex = False
+                self._loose[cp] = tex
+            if not tex:
+                continue
+            tex.color_mod = (int(rgba[0]), int(rgba[1]), int(rgba[2]))
+            tex.alpha_mod = int(rgba[3])
+            w, h = mw * sc, mh * sc
+            px = ox + int(round(x * mw - (w - mw) / 2))
+            py = oy + int(round(y * mh - (h - mh) / 2))
+            if ang:
+                r.copy(tex, dest=(px, py, w, h), angle=ang, center=(piv[0] * mw, piv[1] * mh) if piv else None)
+            else:
+                r.copy(tex, dest=(px, py, w, h))
 
     def _pictures(self, lst):
         """Paint (or fetch) and draw this frame's pictures, each over its rectangle of text cells."""

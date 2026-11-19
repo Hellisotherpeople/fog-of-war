@@ -351,7 +351,7 @@ def test_radio_repairs_need_nearby_fitter_spares_and_work_hull_needs_workshop():
     v.parts["radio"] = vdamage.OUT
     v.ai["maint"] = {"radio": M.JOBS["radio"][1]}
     v.hp -= 10
-    hp = v.hp
+    hull = v.struct                       # (hp is worked out from the hull and the parts: the hull is what a workshop mends)
     g.vehicles = [v]
     M._repair(g, v)
     assert v.parts["radio"] == 0
@@ -362,10 +362,10 @@ def test_radio_repairs_need_nearby_fitter_spares_and_work_hull_needs_workshop():
     assert v.parts["radio"] == 0
     truck.ai["parts_cargo"] = 1
     M._repair(g, v)
-    assert v.parts["radio"] == 2 and truck.ai["parts_cargo"] == 0 and v.hp == hp
+    assert v.parts["radio"] == 2 and truck.ai["parts_cargo"] == 0 and v.struct == hull
     g.map.gen_positions = [dict(kind="motor_pool", side=v.side, x=v.x, y=v.y, rect=(25, 15, 10, 10))]
     M._repair(g, v)
-    assert v.hp > hp
+    assert v.struct < hull
 
 
 def test_service_ticket_routes_and_conference_delivers_new_orders():

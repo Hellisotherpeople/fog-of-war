@@ -7,8 +7,6 @@ by the ground and how hard the battle has already been.
 """
 from __future__ import annotations
 
-import math
-import random
 
 from . import tiles as T
 

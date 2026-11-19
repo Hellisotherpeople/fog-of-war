@@ -328,12 +328,6 @@ def _wear(a, style, loss, key):
         a[..., :3] = ((a[..., :3].astype(np.uint16) * 2 + 70) // 3).astype(np.uint8)   # greyed out
 
 
-# ============================================================================ guns
-def _stock(c, x0, x1, y0, y1, col=WOOD):
-    """A rifle butt: the wrist narrow, the heel deep."""
-    c.poly([(x0, y0 + 0.05), (x1, y0 + 0.12), (x1, y1 - 0.05), (x0 + 0.05, y1), (x0, y1)], col)
-
-
 @painter("gun:rifle", 7.0)
 def _rifle(c, arg, scope=False, bayonet=False):
     c.poly([(0.0, 0.42), (2.2, 0.46), (2.4, 0.58), (2.2, 0.72), (0.15, 0.92), (0.0, 0.92)], WOOD)   # butt
@@ -1290,8 +1284,11 @@ def _rounds(c, arg):
 @painter("watch", 1.0)
 def _watch(c, arg):
     """Your wristwatch: the time you'd read off it."""
+    ss = None
     try:
-        hh, mm = (int(v) for v in arg.split(":"))
+        bits = [int(v) for v in arg.split(":")]
+        hh, mm = bits[0], bits[1]
+        ss = bits[2] if len(bits) > 2 else None
     except Exception:
         hh, mm = 12, 0
     c.rect(0.38, 0.0, 0.62, 1.0, (80, 56, 36, 255))
@@ -1305,6 +1302,10 @@ def _watch(c, arg):
     am = mm / 60 * 2 * math.pi
     c.line([(0.5, 0.5), (0.5 + 0.18 * math.sin(ah), 0.5 - 0.18 * math.cos(ah))], BLACK, 0.05)
     c.line([(0.5, 0.5), (0.5 + 0.28 * math.sin(am), 0.5 - 0.28 * math.cos(am))], BLACK, 0.03)
+    if ss is not None:                           # the second hand: thin, red, going round
+        a_ = ss / 60 * 2 * math.pi
+        c.line([(0.5 - 0.06 * math.sin(a_), 0.5 + 0.06 * math.cos(a_)), (0.5 + 0.3 * math.sin(a_), 0.5 - 0.3 * math.cos(a_))],
+               (170, 30, 24, 255), 0.014)
 
 
 @painter("sky", 1.6)
@@ -1790,6 +1791,182 @@ def _vehicle(c, arg):
         col = {"you": (255, 220, 90, 255), "on": (140, 220, 140, 255)}.get(st, (220, 70, 60, 255))
         px, py = hx0 + fx * hw, hy0 + fy * hh
         c.d.ellipse([px - r, py - r, px + r, py + r], fill=col, outline=BLACK, width=max(1, int(r * 0.25)))
+
+
+# ============================================================================ your vehicle's state, part by part
+STATE_INK = {"2": (110, 200, 120, 255), "1": (240, 185, 70, 255), "0": (235, 70, 50, 255)}
+
+
+@painter("vstatus", 3.6)
+def _vstatus(c, arg):
+    """Your vehicle from above (left) and from the side (right), front to the right, every part tinted by
+    its state: green working, amber damaged, red knocked out; the crew as dots in their seats; flames
+    where it is burning.
+    arg: class|camo|kind:drive:racks:fuel|part:state,...|seat:state,...|stage:where|flags"""
+    from PIL import Image
+    from .sprites import paint_vehicle
+    bits = (arg.split("|") + [""] * 7)[:7]
+    vclass, camo, lay, parts_s, seats_s, fire_s, flags = bits
+    kind, drive, racks, fuel = (lay.split(":") + ["tank", "front", "sponson", "rear"])[:4]
+    parts = dict(x.split(":") for x in parts_s.split(",") if ":" in x)
+    seats = dict(x.split(":") for x in seats_s.split(",") if ":" in x)
+    stage, _, where = fire_s.partition(":")
+    off = "off" in flags.split(",")
+    ink = lambda p: STATE_INK.get(parts.get(p, ""), None)
+    dim = lambda col, a=150: col[:3] + (a,)
+    # ---- from above: the sprite, dimmed, with the parts laid over it
+    try:
+        hull = paint_vehicle(vclass, camo, 0, "hull")
+        tur = None if off else paint_vehicle(vclass, camo, 0, "turret")
+    except Exception:
+        hull = tur = None
+    x0, x1, y0, y1 = 0.05, 1.75, 0.08, 0.92
+    if hull is not None:
+        him = Image.fromarray(np.ascontiguousarray(hull))
+        box = him.split()[3].point(lambda v: 255 if v > 90 else 0).getbbox()
+        if box is not None:
+            k = min((x1 - x0) * c.s / (box[2] - box[0]), (y1 - y0) * c.s / (box[3] - box[1]))
+            left = c.ox + x0 * c.s + ((x1 - x0) * c.s - (box[2] - box[0]) * k) / 2 - box[0] * k
+            top = c.oy + y0 * c.s + ((y1 - y0) * c.s - (box[3] - box[1]) * k) / 2 - box[1] * k
+            for a in (hull, tur):
+                if a is None:
+                    continue
+                im = Image.fromarray(np.ascontiguousarray(a))
+                im = im.resize((max(1, int(im.width * k)), max(1, int(im.height * k))), Image.LANCZOS)
+                im.putalpha(im.split()[3].point(lambda v: int(v * 0.55)))
+                c.img.alpha_composite(im, (int(left), int(top)))
+            x0 = (left + box[0] * k - c.ox) / c.s
+            x1 = (left + box[2] * k - c.ox) / c.s
+            y0 = (top + box[1] * k - c.oy) / c.s
+            y1 = (top + box[3] * k - c.oy) / c.s
+    w, h = x1 - x0, y1 - y0
+    X = lambda fx: x0 + fx * w                      # fx 0 the tail .. 1 the nose
+    Y = lambda fy: y0 + fy * h
+
+    def box(part, fx0, fy0, fx1, fy1, label=None):
+        col = ink(part)
+        if col is None:
+            return
+        c.rect(X(fx0), Y(fy0), X(fx1), Y(fy1), dim(col, 120), outline=col, width=0.012, r=0.02)
+        if label:
+            c.text(X((fx0 + fx1) / 2), Y((fy0 + fy1) / 2), label, (20, 20, 20, 255), 0.11)
+
+    wheels = kind in ("soft", "armcar")
+    if "tracks" in parts:
+        for fy in ((0.0, 0.14), (0.86, 1.0)):
+            c.rect(X(0.02), Y(fy[0]), X(0.98), Y(fy[1]), dim(ink("tracks"), 170), outline=ink("tracks"), width=0.01)
+    if kind in ("tank", "armcar"):
+        box("engine", 0.04, 0.24, 0.26, 0.6, "E")
+        box("radiator", 0.04, 0.62, 0.26, 0.78, "R")
+        box("fuel", 0.27, 0.18, 0.36, 0.44, "F") if fuel == "rear" else box("fuel", 0.4, 0.16, 0.62, 0.26, "F")
+        box("transmission", *((0.84, 0.36, 0.97, 0.64) if drive == "front" else (0.0, 0.36, 0.04, 0.64)), "T")
+        if racks == "sponson":
+            box("ammo", 0.4, 0.74, 0.62, 0.84, "A")
+        elif racks == "floor":
+            box("ammo", 0.42, 0.4, 0.5, 0.6, "A")
+        else:
+            box("ammo", 0.3, 0.4, 0.38, 0.6, "A")
+        box("radio", 0.72, 0.7, 0.82, 0.82, "W")
+        if not off and ink("turret") is not None:
+            c.ell(X(0.36), Y(0.2), X(0.66), Y(0.8), None, outline=ink("turret"), width=0.03)
+        if not off and ink("gun") is not None:
+            c.line([(X(0.6), Y(0.5)), (X(1.12), Y(0.5))], ink("gun"), 0.05)
+        if ink("traverse") is not None and not off:
+            box("traverse", 0.5, 0.56, 0.58, 0.68)
+        if ink("sight") is not None and not off:
+            box("sight", 0.6, 0.34, 0.66, 0.44)
+        if ink("optics") is not None:
+            box("optics", 0.42, 0.26, 0.48, 0.34)
+        at = {"driver": (0.76, 0.34), "mg1": (0.76, 0.66), "gunner": (0.56, 0.38), "loader": (0.52, 0.66),
+              "loader2": (0.44, 0.66), "commander": (0.42, 0.44), "mg0": (0.62, 0.6)}
+    elif kind == "gun":
+        if ink("gun") is not None:
+            c.line([(X(0.3), Y(0.5)), (X(1.0), Y(0.5))], ink("gun"), 0.07)
+        box("sight", 0.44, 0.28, 0.54, 0.4)
+        box("ammo", 0.02, 0.62, 0.2, 0.86, "A")
+        at = {"gunner": (0.36, 0.34), "loader": (0.3, 0.68), "commander": (0.12, 0.4), "mg0": (0.2, 0.3)}
+    else:
+        nose = kind != "boat"
+        box("engine", *((0.76, 0.26, 0.96, 0.74) if nose else (0.04, 0.3, 0.2, 0.7)), "E")
+        box("radiator", 0.96, 0.3, 1.0, 0.7) if nose else None
+        box("transmission", *((0.56, 0.4, 0.64, 0.6) if nose else (0.0, 0.42, 0.04, 0.58)), "T")
+        box("fuel", 0.3, 0.72, 0.5, 0.84, "F")
+        box("radio", 0.66, 0.68, 0.74, 0.8, "W")
+        at = {"driver": (0.68, 0.34) if nose else (0.16, 0.5), "gunner": (0.56, 0.5), "mg0": (0.5, 0.5),
+              "mg1": (0.2, 0.3), "commander": (0.68, 0.66), "loader": (0.4, 0.5)}
+    r = h * 0.085
+    for seat, st in seats.items():
+        fx, fy = at.get(seat, (0.3, 0.5))
+        col = {"you": (255, 220, 90, 255), "fit": (140, 220, 140, 255), "wounded": (240, 170, 60, 255)}.get(
+            st, (120, 50, 45, 255))
+        c.ell(X(fx) - r, Y(fy) - r, X(fx) + r, Y(fy) + r, col if st != "empty" else None, outline=col, width=0.02)
+    # ---- from the side: a plain drawing, the same tints
+    sx0, sx1 = 2.0, 3.5
+    S = lambda fx: sx0 + fx * (sx1 - sx0)
+    ground = 0.86
+    steel = (70, 76, 70, 255)
+    trk = ink("tracks") or (80, 80, 76, 255)
+    if kind == "gun":
+        c.ell(S(0.25), 0.56, S(0.45), ground, None, outline=trk, width=0.03)
+        c.line([(S(0.05), ground), (S(0.4), 0.62)], steel, 0.04)                       # the trail
+        c.poly([(S(0.42), 0.36), (S(0.5), 0.34), (S(0.5), 0.76), (S(0.42), 0.76)], steel)   # the shield
+        c.line([(S(0.36), 0.52), (S(1.0), 0.48)], ink("gun") or steel, 0.05)
+    else:
+        if "tracks" in parts:
+            if wheels:
+                for fx in (0.16, 0.5, 0.84) if kind == "soft" else (0.14, 0.4, 0.62, 0.86):
+                    c.ell(S(fx) - 0.09, ground - 0.18, S(fx) + 0.09, ground, None, outline=trk, width=0.035)
+            else:
+                c.rect(S(0.02), ground - 0.2, S(0.98), ground, dim(trk, 110), outline=trk, width=0.02, r=0.09)
+                for i in range(6):
+                    fx = 0.12 + i * 0.152
+                    c.ell(S(fx) - 0.055, ground - 0.15, S(fx) + 0.055, ground - 0.04, None, outline=trk, width=0.015)
+        top = 0.42 if kind in ("tank", "armcar") else 0.5
+        c.poly([(S(0.03), ground - 0.2), (S(0.0), top + 0.06), (S(0.1), top), (S(0.86), top), (S(1.0), top + 0.12),
+                (S(0.96), ground - 0.2)], steel, outline=(120, 126, 118, 255), width=0.01)
+        rear_e = kind in ("tank", "armcar", "boat")
+        e0, e1 = (0.05, 0.3) if rear_e else (0.72, 0.96)
+        if ink("engine") is not None:
+            c.rect(S(e0), top + 0.05, S(e1), ground - 0.24, dim(ink("engine"), 150), outline=ink("engine"), width=0.01)
+            c.text(S((e0 + e1) / 2), (top + ground - 0.2) / 2, "E", (20, 20, 20, 255), 0.1)
+        if ink("fuel") is not None:
+            f0 = e1 + 0.02 if rear_e else 0.2
+            c.rect(S(f0), ground - 0.34, S(f0 + 0.1), ground - 0.24, dim(ink("fuel"), 150), outline=ink("fuel"),
+                   width=0.01)
+        if ink("transmission") is not None:
+            t0 = 0.86 if drive == "front" and kind == "tank" else 0.0 if kind in ("tank", "armcar") else 0.5
+            c.rect(S(t0), ground - 0.36, S(t0 + 0.1), ground - 0.24, dim(ink("transmission"), 150),
+                   outline=ink("transmission"), width=0.01)
+        if ink("ammo") is not None:
+            c.rect(S(0.42), ground - 0.34, S(0.6), ground - 0.26, dim(ink("ammo"), 150), outline=ink("ammo"),
+                   width=0.01)
+        if kind in ("tank", "armcar") and "gun" in parts or "turret" in parts:
+            if off:
+                # the turret lies beside her
+                c.poly([(S(0.5), ground), (S(0.56), ground - 0.14), (S(0.84), ground - 0.1), (S(0.86), ground)],
+                       (60, 60, 58, 255))
+            else:
+                ring = ink("turret") or steel
+                c.poly([(S(0.36), top), (S(0.4), top - 0.2), (S(0.66), top - 0.2), (S(0.72), top)], steel,
+                       outline=ring, width=0.02)
+                if ink("gun") is not None:
+                    c.line([(S(0.68), top - 0.1), (S(1.16), top - 0.12)], ink("gun"), 0.045)
+                if "open" in flags.split(","):
+                    c.line([(S(0.44), top - 0.2), (S(0.42), top - 0.32)], (200, 200, 190, 255), 0.02)
+    # ---- the fire
+    if stage and stage != "0":
+        big = stage != "1"
+        flick = 1.18 if "flick" in flags.split(",") else 1.0      # (the fire's other frame: it doesn't burn steadily)
+        fx = {"engine": 0.16, "fuel": 0.3, "deck": 0.16, "ammo": 0.5, "crew": 0.52}.get(where, 0.4)
+        if kind == "soft":
+            fx = {"engine": 0.86, "deck": 0.4}.get(where, fx)
+        for (cx, cy, k) in ((X(fx), Y(0.5), 1.0), (S(fx), 0.36, 1.0)) + (((X(0.5), Y(0.4), 1.4), (S(0.5), 0.26, 1.4))
+                                                                         if big else ()):
+            for rr, col in ((0.16, (230, 90, 20, 200)), (0.1, (250, 170, 40, 230)), (0.05, (255, 240, 160, 255))):
+                rr *= k * flick
+                c.poly([(cx - rr * 0.7, cy + rr * 0.6), (cx - rr * 0.35, cy - rr * 0.4), (cx, cy + rr * 0.1),
+                        (cx + rr * 0.1, cy - rr * 1.2), (cx + rr * 0.6, cy - rr * 0.1), (cx + rr * 0.7, cy + rr * 0.6)],
+                       col)
 
 
 # ============================================================================ a face, for looking at a man

@@ -155,6 +155,28 @@ ship("river_frigate", "River-class frigate", "de", ["uk", "canada", "australia"]
 ship("matsu", "Matsu-class escort destroyer", "dd", ["japan"], (1944.3, 1950),
      length=1, speed=28, hp=150, main=(127, 3, 110, 5, 50, 60), aa=(24, 0), torps=(4, 160, 48),
      dc=36, sonar=True, radar=1944.3, crew=211)
+# The bombardment and transport ships of the assault landings.  They are named in the theatres' landing plans
+# (data/theatres.py) and nowhere else: freq 0 keeps them out of every chance-met force at sea.
+ship("newyork", "New York-class battleship", "bb", ["usa"], (1941.9, 1950), length=3, speed=21, hp=1250, belt=305,
+     deck=90, main=(356, 10, 210, 40, 330, 600), sec=(127, 6, 110, 6, 50, 60), aa=(40, 0), radar=1942, crew=1300,
+     freq=0, desc="Old fourteen-inch battleship, too slow for the fleet and exactly right for a beach.")
+ship("wyoming", "Wyoming-class battleship", "bb", ["usa"], (1941.9, 1950), length=3, speed=20, hp=1150, belt=280,
+     deck=75, main=(305, 12, 200, 35, 300, 480), sec=(127, 6, 110, 6, 50, 60), aa=(36, 0), radar=1942, crew=1250,
+     freq=0, desc="The oldest American battleship in commission: twelve 12-inch guns.")
+ship("nevada", "Nevada-class battleship", "bb", ["usa"], (1941.9, 1950), length=3, speed=20, hp=1300, belt=343,
+     deck=110, main=(356, 10, 220, 40, 330, 600), sec=(127, 16, 130, 4, 60, 70), aa=(60, 0), radar=1942, crew=2200,
+     freq=0)
+ship("tennessee", "Tennessee-class battleship", "bb", ["usa"], (1941.9, 1950), length=3, speed=21, hp=1450, belt=343,
+     deck=120, main=(356, 12, 230, 40, 330, 600), sec=(127, 16, 130, 4, 60, 70), aa=(60, 0), radar=1942, crew=2200,
+     freq=0)
+ship("newmexico", "New Mexico-class battleship", "bb", ["usa"], (1941.9, 1950), length=3, speed=21, hp=1400, belt=343,
+     deck=110, main=(356, 12, 230, 40, 330, 600), sec=(127, 10, 130, 4, 60, 70), aa=(50, 0), radar=1942, crew=1900,
+     freq=0)
+ship("brooklyn", "Brooklyn-class light cruiser", "cl", ["usa"], (1941.9, 1950), length=2, speed=32, hp=560, belt=127,
+     deck=51, main=(152, 15, 240, 6, 150, 150), sec=(127, 8, 130, 4, 60, 70), aa=(24, 0), radar=1942, crew=870,
+     freq=0, desc="Fifteen 6-inch guns that can fire ten rounds a minute each.")
+ship("apa", "attack transport", "ap", ["usa", "uk"], (1942.0, 1950), length=2, speed=16, hp=320, aa=(12, 0),
+     crew=500, freq=0, desc="A troopship with her own landing craft at the davits: a battalion and its boats.")
 SHIPS["cimarron"]["cargo"] = dict(fuel=600.)
 SHIPS["vestal"]["cargo"] = dict(parts=250., medical=100.)
 
@@ -162,7 +184,7 @@ SHIPS["vestal"]["cargo"] = dict(parts=250., medical=100.)
 def available(nation, year, cls=None):
     out = []
     for s in SHIPS.values():
-        if nation not in s["nations"]:
+        if nation not in s["nations"] or s["freq"] <= 0:      # (freq 0: only where a landing plan names her)
             continue
         y0, y1 = s["years"]
         if not (y0 <= year < y1):

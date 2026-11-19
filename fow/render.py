@@ -8,7 +8,7 @@ import numpy as np
 import tcod
 
 from . import tiles as T
-from .constants import (SCREEN_H, SCREEN_W, ENEMY_COLOR, FRIEND_COLOR, LOG_H, MSG_COLORS, PANEL_W, PLAYER_COLOR, SCREEN_H, SCREEN_W,
+from .constants import (ENEMY_COLOR, FRIEND_COLOR, LOG_H, MSG_COLORS, PANEL_W, PLAYER_COLOR, SCREEN_H, SCREEN_W,
                         UI_BG, UI_DIM, UI_FRAME, UI_HI, UI_SEL_BG, UI_TEXT, VIEW_H, VIEW_W)
 from .data.nations import NATIONS
 from .senses import daylight, player_can_see_actor
@@ -56,6 +56,8 @@ def beyond_parts(game, cam, VW, VH):
                 t = ter[0][ax0 - wx0:ax1 - wx0, ay0 - wy0:ay1 - wy0]
                 var = ter[1][ax0 - wx0:ax1 - wx0, ay0 - wy0:ay1 - wy0] if ter[1] is not None else \
                     np.zeros((n, k), dtype=np.int32)
+            if t.shape != (n, k):
+                continue                 # (ground next door that isn't this map's size: nothing honest to draw)
             # you see across where you've seen up to the edge; it's clearer where the edge is in view now
             xs = np.clip(np.arange(ax0, ax1), 0, m.w - 1)
             ys = np.clip(np.arange(ay0, ay1), 0, m.h - 1)
@@ -406,6 +408,9 @@ def draw_entities(con, game, cam, frame=0):
             bg = (90, 0, 0)
         elif a.stance == 2 and a is not p:
             col = tuple(int(c * 0.8) for c in col)
+        if bg is None and a.side == p.side and game.__dict__.get("comrades"):
+            from .comrades import cue_bg
+            bg = cue_bg(game, a)                   # (the man waiting on you; the man doing something for you)
         put(con, sx, sy, ch, col, bg)
     # aircraft
     for ac in game.support.aircraft:
@@ -485,19 +490,20 @@ def draw_overlays(con, game, cam, ui, sprites=False):
                 (tx, ty), arrow = edge_text(snd.x, snd.y)
                 put(con, tx, ty, arrow, snd.color)
     # objective markers: only if you carry a map (grease pencil marks)
+    # (the map sheet's letters, coloured by who you believe holds it; at the edge of the view only your
+    # own sector's ground is pointed to - the window holds the neighbours' too, fifty marks of it)
     if p.has_tool("map") is not None:
-        for i, o in enumerate(m.objectives):
-            letter = str(i + 1)
-            col = (140, 200, 255) if o.owner == p.side else (255, 140, 120) if o.owner else (230, 220, 120)
+        from .orders import legend, HELD_COL
+        for e in legend(game):
+            o, letter = e["ob"], e["letter"]
+            col = HELD_COL[e["held"]]
             if cam.on_screen(o.x, o.y):
                 tx, ty = cam.to_text(o.x, o.y)
                 if sprites or (game.turn // 2) % 3 != 0 or not m.visible[o.x, o.y]:
-                    for offset, char in enumerate(letter):
-                        put(con, tx + offset, ty, char, col, (30, 30, 30))
-            else:
+                    put(con, tx, ty, letter, col, (30, 30, 30))
+            elif e["here"] or e["mine"]:
                 (tx, ty), _ = edge_text(o.x, o.y)
-                for offset, char in enumerate(letter):
-                    put(con, tx + offset, ty, char, col, (20, 20, 20))
+                put(con, tx, ty, letter, col, (20, 20, 20))
     # your own grease pencil: rally points, dangers, cover, caches, casualties
     from . import marks as MK
     for x, y, mk in MK.on_map(game, p.side):
@@ -539,13 +545,11 @@ ARROWS = {(0, -1): "↑", (1, -1): "↗", (1, 0): "→", (1, 1): "↘", (0, 1): 
 ORDER_COL = (245, 215, 110)
 
 
-def arrow_for(dx, dy):
+def arrow_for(dx, dy, bearing=None):
     if dx == 0 and dy == 0:
         return "·"
-    ang = math.atan2(dy, dx)
-    o = int(round(ang / (math.pi / 4))) % 8
-    vec = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)][o]
-    return ARROWS[vec]
+    from .senses import OCTANTS, octant
+    return ARROWS[OCTANTS[octant(dx, dy) if bearing is None else bearing]]
 
 
 def draw_player_pointer(con, game, cam):
@@ -599,10 +603,18 @@ def draw_order_pointer(con, game, cam):
         if 0 <= ly < H:
             con.print(lx, ly, text, fg=ORDER_COL)
         return
-    # off screen: where the line from the middle of the view to it leaves the view
+    # off screen: where the bearing leaves the view.  The held bearing is used for the ray too,
+    # so a step beside a corner moves the arrow by a cell, not from one edge to the next.
     sx, sy = W // 2, H // 2
+    bearing, bdx, bdy = game.__dict__.get("_order_bearing") or (None, x - px, y - py)
+    from .senses import OCTANTS
+    vx, vy = OCTANTS[bearing] if bearing is not None else (bdx, bdy)
     tx, ty = cam.to_text(x, y)
     dx, dy = tx - sx, ty - sy
+    if vx:
+        dx = abs(dx) * (1 if vx > 0 else -1)
+    if vy:
+        dy = abs(dy) * (1 if vy > 0 else -1)
     t = 1.0
     for v, lo, hi, dv in ((sx, 1, W - 2, dx), (sy, 1, H - 2, dy)):
         if dv > 0:
@@ -613,7 +625,7 @@ def draw_order_pointer(con, game, cam):
     ey = int(round(sy + dy * t))
     ex = max(0, min(W - 1, ex))
     ey = max(0, min(H - 1, ey))
-    put(con, ex, ey, arrow_for(x - px, y - py), (20, 20, 20), ORDER_COL)
+    put(con, ex, ey, arrow_for(bdx, bdy, bearing), (20, 20, 20), ORDER_COL)
     # the label sits inside the view, next to the arrow
     lx = ex - len(text) - 1 if ex > W // 2 else ex + 2
     lx = max(0, min(W - len(text), lx))
@@ -933,17 +945,26 @@ def draw_panel(con, game):
             seat = C.player_seat(v)
             man = C.manned(v)
             seats = ",".join(f"{st}:{'you' if st == seat else 'on' if st in man else 'off'}" for st in C.stations(v.vt))
-            icons.pic(x, y, 12, 3, f"vehicle|{vehicle_class(v.vt)}|{vehicle_camo(v.nation, game.year, game.map.climate)}"
-                                   f"|{seats}")
-            y += 3
+            from . import vpanel
+            if v.player_crewed and seat is not None:
+                # the vehicle from above and from the side, every part tinted by its state (icons "vstatus")
+                icons.pic(x, y, min(wdt, 26), 4, vpanel.key(v, vehicle_camo(v.nation, game.year, game.map.climate)))
+                y += 4
+            else:
+                icons.pic(x, y, 12, 3, f"vehicle|{vehicle_class(v.vt)}|"
+                                       f"{vehicle_camo(v.nation, game.year, game.map.climate)}|{seats}")
+                y += 3
         from .vdamage import damage_list, hatch_user
         dmg = damage_list(v)
-        if v.burning:
+        if v.player_crewed:
+            from . import vpanel
+            y = vpanel.panel(con, x, y, wdt, v, UI_BG)        # every part by its letters, coloured by state
+        elif v.burning:
             dmg.insert(0, "ON FIRE")
-        if not dmg:
+        if not dmg and not v.player_crewed:
             con.print(x, y, "no damage"[:wdt], fg=UI_DIM, bg=UI_BG)
             y += 1
-        for line in dmg[:5]:
+        for line in dmg[:3 if v.player_crewed else 5]:
             con.print(x, y, line[:wdt], fg=(240, 90, 60) if line == "ON FIRE" or "immobilised" in line or
                       "out" in line or "dead" in line or "jammed" in line else (230, 170, 110), bg=UI_BG)
             y += 1
@@ -967,6 +988,8 @@ def draw_panel(con, game):
         for st in C.stations(v.vt):
             tag = C.SHORT.get(st, st)
             col = (240, 220, 120) if st == seat else (150, 190, 140) if st in man else (120, 70, 60)
+            if st in man and st != seat and st in (v.__dict__.get("dmg") or {}).get("wounded", ()):
+                col = (235, 180, 80)                         # wounded, and still at his post
             if cx + len(tag) > x + wdt:
                 break
             con.print(cx, y, tag, fg=col, bg=UI_BG)
@@ -1049,7 +1072,8 @@ def draw_panel(con, game):
         icons.pic(x, y, 5, 2, f"sky|{round(daylight(game), 1)}|{game.weather}|{round(sun, 1)}")
         tx = x + 6
         if p.has_tool("watch"):
-            icons.pic(tx, y, 4, 2, f"watch|{n.strftime('%H:%M')}")
+            from . import anim as _anim              # (with full animation the second hand goes round)
+            icons.pic(tx, y, 4, 2, f"watch|{n.strftime('%H:%M:%S' if _anim.MODE == 'full' else '%H:%M')}")
             tx += 5
         con.print(tx, y, tstr[:wdt - (tx - x)], fg=UI_TEXT, bg=UI_BG)
         con.print(tx, y + 1, wx[:wdt - (tx - x)], fg=UI_DIM, bg=UI_BG)
@@ -1078,6 +1102,10 @@ def draw_panel(con, game):
         if lull:
             con.print(x, y, lull[:wdt], fg=(200, 190, 150), bg=UI_BG)
             y += 1
+    from .comrades import panel_lines as _mate_lines
+    for line, col in _mate_lines(game, wdt):       # who is waiting on you, who is with you
+        con.print(x, y, line[:wdt], fg=col, bg=UI_BG)
+        y += 1
     mem = (p.squad.rep.get("memory") if p.squad is not None else None)
     if mem and (mem.get("lost") or mem.get("new")):
         bits = []
@@ -1100,12 +1128,13 @@ def draw_panel(con, game):
         y += 1
     # orders: the one you're on, and the others you hold (T: the orders book)
     book = _book(game)
-    from .orders import summary as order_summary
+    from .orders import panel_text as order_summary
     order_text = (order_summary(game, book) if game.__dict__.get("domain", "land") == "land" and
                   not getattr(game, "renegade", False) else None) or game.player_orders
     con.print(x, y, "Orders" + (f" ({len(book)})  T: all" if len(book) > 1 else ""), fg=UI_FRAME, bg=UI_BG)
     y += 1
-    for line in textwrap.wrap(order_text or "None.", wdt)[:9 if game.__dict__.get("aboard") else 4]:
+    # (five lines: the task, the manoeuvre of the moment and your unit's part in the plan fit in them)
+    for line in textwrap.wrap(order_text or "None.", wdt)[:9 if game.__dict__.get("aboard") else 5]:
         con.print(x, y, line, fg=(200, 190, 150), bg=UI_BG)
         y += 1
     shown = order_text or ""
@@ -1115,6 +1144,12 @@ def draw_panel(con, game):
         con.print(x, y, f"{o['status']}: {who}: {o['text']}"[:wdt],
                   fg=(160, 150, 120) if o["deferred"] else (190, 200, 150), bg=UI_BG)
         y += 1
+    from .orders import ground_line
+    at = ground_line(game)
+    if at:
+        for line in textwrap.wrap(at, wdt)[:2]:
+            con.print(x, y, line, fg=(230, 220, 120), bg=UI_BG)
+            y += 1
     label = "[F7 Go to objective]"
     con.print(x, y, label[:wdt], fg=(190, 235, 170), bg=(35, 52, 32))
     game._objective_button = (x, y, min(wdt, len(label)))
@@ -1131,21 +1166,30 @@ def draw_panel(con, game):
             y += 1
     ptr = game.order_pointer()
     if ptr is not None:
-        from .senses import direction_word
+        from .senses import OCTANTS, direction_word
         px, py = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
         dxo, dyo = ptr[0] - px, ptr[1] - py
+        bearing, _, _ = game.__dict__.get("_order_bearing") or (None, dxo, dyo)
         yd = int(round(math.hypot(dxo, dyo) * 2.2 / 50.0) * 50) or 50
         known = p.has_tool("map") or p.has_tool("compass")
-        way = f"{direction_word(dxo, dyo)}, {yd} yards" if known else "the ordered direction"
+        way = f"{direction_word(dxo, dyo, bearing)}, {yd} yards" if known else "the ordered direction"
         if pics:
-            ang = math.degrees(math.atan2(dxo, -dyo)) % 360
+            vx, vy = OCTANTS[bearing] if bearing is not None else (dxo, dyo)
+            ang = math.degrees(math.atan2(vx, -vy)) % 360
+            from .anim import settle                  # (a new bearing: the needle swings round and settles)
+            ang = settle("order pointer", float(int(ang)), wrap=360.0)
             icons.pic(x, y, 3, 2, f"pointer|{int(ang)}|{'compass' if p.has_tool('compass') else 'hand'}")
             for k, line in enumerate(textwrap.wrap(way, wdt - 4)[:2]):
                 con.print(x + 4, y + k, line, fg=(245, 215, 110), bg=UI_BG)
             y += 2
         else:
-            con.print(x, y, f"{arrow_for(dxo, dyo)} {way}"[:wdt], fg=(245, 215, 110), bg=UI_BG)
+            con.print(x, y, f"{arrow_for(dxo, dyo, bearing)} {way}"[:wdt], fg=(245, 215, 110), bg=UI_BG)
             y += 1
+        read = game.__dict__.get("_ground_read")
+        if read and y < SCREEN_H - 8:
+            for line in textwrap.wrap(read, wdt)[:2]:
+                con.print(x, y, line, fg=(225, 170, 90), bg=UI_BG)
+                y += 1
     y += 1
     # command
     cmd = getattr(game, "command", None)
@@ -1220,8 +1264,12 @@ def draw_log(con, game, scroll=0):
         age = (game.turn - mm.turn) / pause
         fade = 1.0 if age < 2 else 0.8 if age < 10 else 0.6
         col = tuple(int(c * fade) for c in col)
+        from .anim import arrival
+        new = arrival((id(mm), mm.turn, mm.count)) if game.turn - mm.turn <= 1 else 0.0   # just in: it slides in, bright
+        if new:
+            col = tuple(min(255, int(c + 70 * new)) for c in col)
         for i, line in enumerate(textwrap.wrap(txt, VIEW_W - 1 - lx) or [""]):
-            lines.append((line if i == 0 else "  " + line, col, mm.cat if i == 0 else None))
+            lines.append((" " * int(round(new * 5)) + (line if i == 0 else "  " + line), col, mm.cat if i == 0 else None))
     scroll = max(0, min(scroll, max(0, len(lines) - (LOG_H - 1))))
     show = lines[max(0, len(lines) - (LOG_H - 1) - scroll): len(lines) - scroll if scroll else None]
     for i, (line, col, cat) in enumerate(show[-(LOG_H - 1):]):
@@ -1310,6 +1358,9 @@ class Popup:
     def layout(self):
         w = self.width or max([len(self.title) + 4, 30 if self.pic else 0] + [len(o[0]) + 6 for o in self.options] +
                               [len(l[0]) + 3 for l in self.lines] + [len(self.display_footer()) + 3])
+        if not self.width and self.row_keys():
+            from .kitstrip import ROW_W
+            w += ROW_W + 1                  # (room for the thing itself before its name)
         w = min(w, VIEW_W - 4)
         max_rows = VIEW_H - 6
         pics = self.pic_rows()
@@ -1330,6 +1381,18 @@ class Popup:
     def pic_rows(self):
         from . import icons
         return 7 if self.pic and icons.on() else 0
+
+    def row_keys(self) -> dict:
+        """{option index: picture} for the lines that are about a thing you can hold (kitstrip.key_of)."""
+        from . import icons, kitstrip
+        if not icons.on() or kitstrip.plain():
+            return {}
+        out = {}
+        for i, o in enumerate(self.options):
+            k = kitstrip.key_of(o[1])
+            if k:
+                out[i] = k
+        return out
 
     def item_at(self, sx, sy):
         x, y, w, h = self.rect
@@ -1391,17 +1454,25 @@ def draw_popup(con, pop: Popup):
         pop.scroll = selected
     if not indices and avail:
         con.print(x + 1, row, "No matches. Esc clears search."[:w - 2], fg=UI_DIM, bg=UI_BG)
+    keys = pop.row_keys()
+    from .kitstrip import ROW_W
+    ind = ROW_W + 1 if keys else 0                # (a menu of things: each line has its picture before the name)
+    row_pics = []
     for i in indices[pop.scroll:pop.scroll + avail]:
         label, value, col, enabled = pop.options[i]
         sel = i == pop.sel
         bg = UI_SEL_BG if sel else UI_BG
-        if not enabled:
+        if not enabled and i not in keys:
             con.print(x + 1, row, label[:w - 2], fg=col or UI_FRAME, bg=UI_BG)
+        elif not enabled:
+            con.print(x + 4 + ind, row, label[:w - 5 - ind], fg=col or UI_FRAME, bg=UI_BG)
         else:
             letter = pop.letter_of(i) if pop.letters else " "
             con.print(x + 1, row, " " * (w - 2), bg=bg)
             con.print(x + 1, row, f"{letter}) " if pop.letters else "  ", fg=UI_DIM, bg=bg)
-            con.print(x + 4, row, label[:w - 5], fg=col or (UI_HI if sel else UI_TEXT), bg=bg)
+            con.print(x + 4 + ind, row, label[:w - 5 - ind], fg=col or (UI_HI if sel else UI_TEXT), bg=bg)
+        if i in keys:
+            row_pics.append((x + 4, row, keys[i]))
         row += 1
     if footer:
         con.print(x + 1, y + h - 2, footer[:w - 2], fg=UI_DIM, bg=UI_BG)
@@ -1410,6 +1481,8 @@ def draw_popup(con, pop: Popup):
     if pics:
         pw = min(w - 4, 30)
         icons.pic(x + (w - pw) // 2, y + 1, pw, pics - 1, icons.oriented(pop.pic, pw, pics - 1), "over")
+    for px, py, key in row_pics:
+        icons.pic(px, py, ROW_W, 1, icons.oriented(key, ROW_W, 1), "over")
 
 
 def draw_tooltip(con, anchor, lines, title=None):
@@ -1435,19 +1508,25 @@ def draw_tooltip(con, anchor, lines, title=None):
     return x, y, w, h
 
 
-def draw_look_tooltip(con, anchor, lines, title=None, art=(), pic=None, pics=()):
-    """The look tooltip: what a look shows, with the thing itself drawn above the words that say it."""
-    from . import icons
+def draw_look_tooltip(con, anchor, lines, title=None, art=(), pic=None, pics=(), items=()):
+    """The look tooltip: what a look shows, with the thing itself drawn above the words that say it.
+    `items` is a set of things lying there (a pile, what shows on a body): drawn as a strip of blocks."""
+    from . import icons, kitstrip
     pic_list = list(pics) or ([(pic, 26, 6)] if pic and icons.on() else [])
     pic_rows = sum(min(10, max(2, h)) + 1 for _k, _w, h in pic_list) if icons.on() else 0
+    strip_w = min(40, VIEW_W - 4)
+    strip_rows = kitstrip.height(items, strip_w, max_rows=9) if items else 0
+    if strip_rows:
+        strip_w = max(tx + tw for _i, _t, tx, _y, tw, _h in kitstrip.tiles(items, strip_w, max_rows=9)[0])
+        pic_rows += strip_rows + (0 if pic_rows else 1)
     if not art and not pic_rows:
         return draw_tooltip(con, anchor, lines, title)
     ax, ay = anchor
     rows = [(t, c) for t, c in art if t]
-    wide = max([len(t) for t, _ in rows] + [30 if pic_rows else 1])
+    wide = max([len(t) for t, _ in rows] + [30 if pic_rows > strip_rows + 1 else 1] + [strip_w if strip_rows else 1])
     w = min(VIEW_W - 2, max([len(t) for t, _ in lines] + [len(title or "") + 2] + [wide + 2]))
-    h = len(lines) + len(rows) + pic_rows + 2 + (1 if rows and not pic_rows else 0)
-    x = ax + 2 if ax + 2 + w < VIEW_W else ax - 2 - w
+    h = len(lines) + len(rows) + pic_rows + 2 + (1 if rows and not pic_rows else 0) + (1 if pic_list else 0)
+    x = ax + 2 if ax + 2 + w < VIEW_W else ax - 2 - w       # (... and the rule under the pictures)
     y = ay - h - 1 if ay - h - 1 >= 0 else ay + 2
     if y + h > VIEW_H:
         y = max(0, VIEW_H - h)
@@ -1464,6 +1543,8 @@ def draw_look_tooltip(con, anchor, lines, title=None, art=(), pic=None, pics=())
         pw = min(w - 6, max(4, want_w))
         icons.pic(x + (w - pw) // 2, y0, pw, ph, icons.oriented(key, pw, ph), "over")
         y0 += ph + 1
+    if strip_rows:
+        y0 += kitstrip.strip(con, x + 1, y0, w - 2, items, bg=(16, 15, 12), max_rows=9)
     if pic_rows:
         con.print(x + 1, y0, "─" * min(w - 2, max(3, w - 6)), fg=(70, 62, 48), bg=(16, 15, 12))
         y0 += 1

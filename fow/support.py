@@ -71,8 +71,6 @@ class Support:
         for s in SIDES:
             nat = game.side_nation(s)
             bats = [b for b in available(BATTERIES, nat, game.year) if b.freq > 0]
-            if "landing" in th.get("special", ()) and s == game.attacker:
-                bats += [BATTERIES["us_naval"], BATTERIES["us_bb"]]
             self.batteries[s] = bats
             self.missions[s] = 1 + 3 * self.arty_level.get(s, 0.5)
         self.planes = {s: [p for p in available(AIRCRAFT, game.side_nation(s), game.year)] for s in SIDES}
@@ -121,6 +119,10 @@ class Support:
                 self.next_sortie[s] = g.turn + gap
                 if rng.random() < lvl and g.weather not in ("fog", "sandstorm") or \
                         (rng.random() < lvl * 0.3):
+                    if g.__dict__.get("landing") is not None:
+                        from .landing import sortie_gate
+                        if not sortie_gate(g, s):
+                            continue          # turned back over the fleet, or gone for the ships instead
                     self.launch_sortie(s)
         self.update_aircraft()
 

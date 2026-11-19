@@ -518,6 +518,123 @@ theatre(
 )
 
 
+# ---------------------------------------------------------------------------------------------------------
+# Assault landings (fow/landing.py reads these; a theatre with "landing" in its special and no plan here
+# gets GENERIC_LANDING).
+#
+#   lead      minutes of the game before H-hour: the run-in and the last of the bombardment
+#   sectors   the beach's lanes, left to right as the boats see them
+#   tide      "rising": the obstacles go under as the morning goes on, and are worse for it
+#   swell     the least sea the swimming tanks meet (0 calm - 6 storm), whatever the weather says
+#   prep      the bombardment before H-hour: error (tiles, 2 m) and how far inland it is thrown; None for a
+#             landing made by surprise
+#   fleet     (name, class in data/ships.py, station offshore in hundreds of metres)
+#   air       base "land" or "carrier" (the squadrons then are the carriers' own air groups);
+#             prep (aircraft, how many, unit, how far inland the bombs fall in tiles)
+#   serials   the landing table: minute from H-hour, what it is, the craft, and what share of the force's
+#             units of each kind ride in it (weights across the table; fow/landing.py turns them into whole
+#             units of the force that is really afloat).  Flags: gaps (the engineers clear lanes through the
+#             obstacles), sfcp (the naval shore fire control party lands with it), medical, supply.
+#   craft     lcvp (a boat team), lvt (an amphibian tractor: it climbs the beach), lcm (a tank or a gun, or
+#             sixty men), lct (two tanks), dd (swimming tanks: no craft at all)
+LANDINGS: dict[str, dict] = {}
+
+LANDINGS["omaha44"] = dict(
+    name="Omaha Beach", lead=4, tide="rising", swell=3.6,
+    sectors=["Dog Green", "Dog White", "Dog Red", "Easy Green", "Easy Red", "Fox Green"],
+    prep=dict(error=30, inland=34),       # thirty-five minutes of it, most of it over the bluffs
+    fleet=[("USS Texas (BB-35)", "newyork", 110), ("USS Arkansas (BB-33)", "wyoming", 95),
+           ("USS Carmick (DD-493)", "benson", 26), ("USS McCook (DD-496)", "benson", 24),
+           ("USS Doyle (DD-494)", "benson", 28), ("USS Emmons (DD-457)", "benson", 30),
+           ("USS Frankford (DD-497)", "benson", 22),
+           ("USS Henrico (APA-45)", "apa", 180), ("USS Samuel Chase (APA-26)", "apa", 185)],
+    air=dict(base="land", prep=("b24", 6, "446th Bombardment Group (B-24 Liberator)", 150)),
+    serials=[
+        dict(at=-5, name="DD tanks, 741st Tank Battalion", craft="dd", load={"tank": 1}),
+        dict(at=0, name="tank landing craft, 743rd Tank Battalion", craft="lct", load={"tank": 1}),
+        dict(at=1, name="assault companies", craft="lcvp", load={"inf": 6, "mg": 1}),
+        dict(at=3, name="gap assault teams", craft="lcm", load={"eng": 1}, gaps=True),
+        dict(at=30, name="support companies", craft="lcvp", load={"inf": 3, "mg": 2, "mortar": 2, "at": 1}),
+        dict(at=40, name="second assault companies", craft="lcvp", load={"inf": 3, "at": 1, "sniper": 1}),
+        dict(at=50, name="battalion command group, naval shore fire control party", craft="lcvp",
+             load={"hq": 1, "inf": 2}, sfcp=True),
+        dict(at=57, name="reserve companies", craft="lcvp", load={"inf": 3, "mg": 1}),
+        dict(at=60, name="anti-aircraft half-tracks and anti-tank guns", craft="lct", load={"ht": 1, "atgun": 1}),
+        dict(at=90, name="tank destroyers and field guns", craft="lct", load={"td": 1, "atgun": 1}),
+        dict(at=100, name="battalion aid station", craft="lcvp", load={}, medical=True),
+        dict(at=120, name="follow-up battalion", craft="lcvp",
+             load={"inf": 4, "mg": 1, "mortar": 1, "hq": 1, "at": 1}),
+        dict(at=150, name="beach dump", craft="lcm", load={}, supply=True),
+        dict(at=180, name="follow-up regiment", craft="lcvp", load={"inf": 4, "mg": 1, "hq": 1}),
+    ],
+)
+
+LANDINGS["iwojima45"] = dict(
+    name="the southeastern beaches", lead=4, tide=None, swell=1.5,
+    sectors=["Green 1", "Red 1", "Red 2", "Yellow 1", "Yellow 2", "Blue 1"],
+    prep=dict(error=9, inland=10),        # three days of it, on men forty feet down
+    fleet=[("USS Tennessee (BB-43)", "tennessee", 60), ("USS Nevada (BB-36)", "nevada", 45),
+           ("USS Idaho (BB-42)", "newmexico", 70), ("USS Bryant (DD-665)", "fletcher", 22),
+           ("USS Leutze (DD-481)", "fletcher", 20),
+           ("USS Lunga Point (CVE-94)", "casablanca", 300), ("USS Bismarck Sea (CVE-95)", "casablanca", 310),
+           ("USS Bayfield (APA-33)", "apa", 150), ("USS Hansford (APA-106)", "apa", 155)],
+    air=dict(base="carrier", prep=("tbf", 4, None, 20)),
+    serials=[
+        dict(at=0, name="first assault wave", craft="lvt", load={"inf": 3, "mg": 1}),
+        dict(at=5, name="second assault wave, assault demolition teams", craft="lvt",
+             load={"inf": 3, "eng": 1}, gaps=True),
+        dict(at=10, name="third assault wave", craft="lvt", load={"inf": 3, "mortar": 1, "at": 1}),
+        dict(at=15, name="battalion command posts, naval gunfire liaison", craft="lvt",
+             load={"hq": 1, "inf": 1}, sfcp=True),
+        dict(at=20, name="fifth assault wave", craft="lvt", load={"inf": 3, "mg": 1, "sniper": 1}),
+        dict(at=30, name="tanks, 4th and 5th Tank Battalions", craft="lcm", load={"tank": 1}),
+        dict(at=45, name="reserve battalion", craft="lcvp", load={"inf": 4, "mg": 1, "mortar": 1, "at": 1}),
+        dict(at=60, name="37mm guns and half-tracks", craft="lcm", load={"atgun": 1, "ht": 1, "td": 1}),
+        dict(at=80, name="battalion aid station", craft="lcvp", load={}, medical=True),
+        dict(at=100, name="shore party", craft="lcm", load={}, supply=True),
+        dict(at=120, name="regimental reserve", craft="lcvp", load={"inf": 4, "mg": 1, "hq": 1}),
+    ],
+)
+
+LANDINGS["sicily43"] = dict(
+    name="the Gela beaches", lead=3, tide=None, swell=2.4,
+    sectors=["Red", "Green", "Yellow", "Blue", "Red 2", "Green 2"],
+    prep=None,                            # a night landing made by surprise: the ships fire when they are asked
+    fleet=[("USS Boise (CL-47)", "brooklyn", 55), ("USS Savannah (CL-42)", "brooklyn", 60),
+           ("USS Shubrick (DD-639)", "benson", 26), ("USS Jeffers (DD-621)", "benson", 24),
+           ("USS Barnett (APA-5)", "apa", 120), ("USS Monrovia (APA-31)", "apa", 125)],
+    air=dict(base="land", prep=None),
+    serials=[
+        dict(at=0, name="assault companies", craft="lcvp", load={"inf": 4, "eng": 1}, gaps=True),
+        dict(at=10, name="second wave", craft="lcvp", load={"inf": 3, "mg": 1}),
+        dict(at=20, name="third wave: heavy weapons", craft="lcvp", load={"inf": 2, "mg": 1, "mortar": 1, "at": 1}),
+        dict(at=30, name="battalion command group, naval shore fire control party", craft="lcvp",
+             load={"hq": 1, "inf": 1}, sfcp=True),
+        dict(at=60, name="anti-tank guns", craft="lcm", load={"atgun": 1, "ht": 1}),
+        dict(at=80, name="battalion aid station", craft="lcvp", load={}, medical=True),
+        dict(at=90, name="reserve battalion", craft="lcvp", load={"inf": 4, "mg": 1, "mortar": 1, "hq": 1, "at": 1}),
+        dict(at=120, name="beach dump", craft="lcm", load={}, supply=True),
+        dict(at=150, name="tanks", craft="lct", load={"tank": 1, "td": 1}),     # the armour was late ashore at Gela
+    ],
+)
+
+# A raid, a river mouth, an island with no plan of its own: boats, a second lift, and what ships there are.
+GENERIC_LANDING = dict(
+    name="the beach", lead=3, tide=None, swell=0.0, sectors=["Red", "White", "Blue", "Green", "Yellow", "Orange"],
+    prep=dict(error=14, inland=12), fleet=[], air=dict(base="land", prep=None),
+    serials=[
+        dict(at=0, name="first wave", craft="lcvp", load={"inf": 3, "eng": 1}, gaps=True),
+        dict(at=8, name="second wave", craft="lcvp", load={"inf": 3, "mg": 1}),
+        dict(at=16, name="support weapons and the command group", craft="lcvp",
+             load={"inf": 1, "mg": 1, "mortar": 1, "at": 1, "hq": 1}, sfcp=True),
+        dict(at=30, name="vehicles", craft="lcm", load={"tank": 1, "td": 1, "atgun": 1, "ht": 1}),
+        dict(at=45, name="aid post", craft="lcvp", load={}, medical=True),
+        dict(at=60, name="follow-up", craft="lcvp", load={"inf": 3, "mg": 1}),
+        dict(at=75, name="ammunition", craft="lcm", load={}, supply=True),
+    ],
+)
+
+
 def theatre_year(t: dict) -> float:
     y, m, d = t["date"][:3]
     return y + (m - 1) / 12 + (d - 1) / 365

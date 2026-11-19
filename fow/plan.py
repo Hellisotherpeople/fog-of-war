@@ -270,7 +270,8 @@ def make(game, side, key, squads, held, old=None):
                 toward=_enemy_dir(game, side, key, stance, src), made=game.turn, review=game.turn + REVIEW,
                 phase=0, phases=[], main=None, fix=None, lane=None, limit=None, outpost=None, counter=None,
                 roles={}, groups={}, posts={}, reserve_at=None, committed=False, scheme="",
-                ratio=round(ratio, 2), log=[], driven_in=(old or {}).get("driven_in"))
+                ratio=round(ratio, 2), log=[], driven_in=(old or {}).get("driven_in"),
+                failed=(old or {}).get("failed"))    # (where the last attack was thrown back: judgement.pick_main)
     if not obs or not groups:
         return plan
     tactic = profile(squads[0].nation)[1]
@@ -329,6 +330,8 @@ def _attack_tasks(game, plan, groups, objectives, tactic, reserve=True, beyond=(
         main = min(objectives, key=lambda o: (_weight(cs, o), -o.value))     # round where he's thinnest
     else:
         main = max(objectives, key=lambda o: (o.value, -_weight(cs, o)))     # at what matters most
+    from . import judgement as J
+    main = J.pick_main(game, plan, objectives, lambda o: _weight(cs, o), main)   # (as good as the man choosing)
     # the supporting attack pins whatever could fire into the main effort's flank: the rest of the
     # bound, or the nearest position behind it
     others = [o for o in objectives if o is not main] or \
@@ -341,6 +344,10 @@ def _attack_tasks(game, plan, groups, objectives, tactic, reserve=True, beyond=(
     n = len(manoeuvre)
     n_res = ((1 if n >= 3 else 0) + (1 if n >= 7 else 0)) if reserve and not plan["committed"] else 0
     n_fix = ((1 if n - n_res >= 2 else 0) + (1 if n >= 8 else 0)) if fix is not None else 0
+    if reserve and not plan["committed"]:
+        n_res, n_fix = J.apportion(game, plan, n, n_res, n_fix, fix is not None)
+        n_res = max(0, min(n - 1, n_res))
+        n_fix = max(0, min(n - n_res - 1, n_fix)) if fix is not None else 0
     # the reserve is whoever's furthest back, the fixing force whoever's nearest the other objective
     res = manoeuvre[n - n_res:]
     rest = manoeuvre[:n - n_res]
@@ -376,6 +383,9 @@ def _plan_defence(game, plan, obs, groups):
         plan.get("driven_in") != ob_key(fwd[0]) else None
     line = [o for o in fwd if o is not outpost]
     n_res = 1 if n >= 3 else 0
+    from . import judgement as J
+    if n_res and J.apportion(game, plan, n, n_res, 0, False)[0] == 0:
+        n_res = 0                                   # everything in the shop window: nothing to counterattack with
     # the key ground first, then the rest, as far as there are men to hold it
     keep = sorted(line, key=lambda o: -o.value)[:max(1, min(len(line), n - n_res - (outpost is not None)))]
     if not plan["scheme"]:
@@ -441,7 +451,16 @@ def _order(game, sq, kind, i=None, target=None, mission=None, risk="normal", fre
     if it and it.get("source") == "ai" and it.get("mission") == mission and _dist(it["target"], tgt) < 4:
         return False
     o = sq.order
-    if i is not None:
+    if i is not None and mission in ("seize", "defend"):
+        # (the section leader's own army's drill, when he'd reach for one: doctrine.ai_choice)
+        from .doctrine import ai_order
+        # (his roll comes from who he is and when, not from the game's dice: a plan made at the start of a
+        # battle mustn't change every draw that follows it)
+        roll = ((sq.id * 2654435761 + game.turn * 40503 + i * 977) % 9973) / 9973.0
+        new = ai_order(game, sq, kind, i, objs[i].radius, roll)
+        if new.drill is None:
+            new.roe = o.roe
+    elif i is not None:
         new = Order(kind, obj=i, radius=objs[i].radius, issued=game.turn, roe=o.roe)
     else:
         new = Order(kind, target=tuple(tgt), radius=6, issued=game.turn, roe=o.roe)
@@ -540,9 +559,15 @@ def _attack_progress(game, plan, squads, held, idx):
             _news(game, plan, "The objectives are taken. Consolidate: dig in and expect the counterattack.")
         return
     # the main effort has stopped: the reserve goes in where it's held up
+    main = [sq for sq in squads if plan["roles"].get(sq.id) == "main"]
+    stopped = bool(main) and all(sq.rep.get("intent", {}).get("halted") or sq.morale < 25 for sq in main)
+    from . import judgement as J
+    if not stopped:
+        plan.pop("held_since", None)
+    elif plan["committed"] or not any(g["role"] == "reserve" for g in plan["groups"].values()):
+        J.held_up(game, plan, squads, main)         # nothing left to put in: think again, or send them again
     if not plan["committed"]:
-        main = [sq for sq in squads if plan["roles"].get(sq.id) == "main"]
-        if main and all(sq.rep.get("intent", {}).get("halted") or sq.morale < 25 for sq in main):
+        if stopped and J.commits(game, plan):
             res = [g for g in plan["groups"].values() if g["role"] == "reserve"]
             if res:
                 plan["committed"] = True
@@ -615,7 +640,9 @@ def _defence_progress(game, plan, squads, held, idx):
             continue
         res = [g for g in plan["groups"].values() if g["role"] == "reserve"]
         ours = sum(sq.strength() for sq in squads if any(sq.id in g["ids"] for g in res))
-        if res and ours >= max(1.0, _enemy_near(game, side, game.map.objectives[idx[k]])) * 1.2:
+        from .judgement import counter_odds
+        if res and ours >= max(1.0, _enemy_near(game, side, game.map.objectives[idx[k]])) * \
+                counter_odds(game, side, 1.2):
             plan["counter"] = k
             for g in res:
                 g["role"] = "counter"
@@ -655,6 +682,44 @@ def _news(game, plan, text):
 # ============================================================================ the commander's round
 def plans(game):
     return game.__dict__.setdefault("plans", {})
+
+
+def _stale(k):
+    return isinstance(k, tuple) and len(k) == 3 and isinstance(k[0], str)
+
+
+def _rekey(game, plan):
+    """The plan made at H-hour, before the moving window took the field over, names its ground by
+    (name, x, y) on the opening map; the window names it by its place in the world. Carry the plan
+    across. (It used to be found "lost" at the first commander's round and thrown away: twenty seconds
+    in, the company was given a different scheme and the men different objectives from their briefing.)"""
+    if plan is None or _landscape(game) is None:
+        return
+    keys = [plan.get(f) for f in ("main", "fix", "limit", "outpost", "counter", "driven_in")]
+    keys += [k for ph in plan.get("phases", ()) for k in ph] + list(plan.get("posts", {}).values())
+    stale = [k for k in keys if _stale(k)]
+    if not stale:
+        return
+    off = None
+    for ob in game.map.objectives:
+        wp = ob.__dict__.get("_world_pos")
+        if wp is None or ob_sector(game, ob) != plan["key"]:
+            continue
+        hit = next((k for k in stale if k[0] == ob.name), None)
+        if hit is not None:
+            off = (wp[0] - hit[1], wp[1] - hit[2])       # (one sector, one shift: any landmark gives it)
+            break
+    if off is None:
+        return
+
+    def conv(k):
+        return (k[1] + off[0], k[2] + off[1]) if _stale(k) else k
+    for f in ("main", "fix", "limit", "outpost", "counter", "driven_in"):
+        plan[f] = conv(plan.get(f))
+    plan["phases"] = [[conv(k) for k in ph] for ph in plan.get("phases", ())]
+    plan["posts"] = {h: conv(k) for h, k in plan.get("posts", {}).items()}
+    if plan.get("reserve_at") is not None:
+        plan["reserve_at"] = (plan["reserve_at"][0] + off[0], plan["reserve_at"][1] + off[1])
 
 
 def battles(game, side, squads):
@@ -700,16 +765,28 @@ def _held_map(game, side, key, squads, owners):
     from .intelligence import local_objective_owner, distance
     out = {}
     enemy = other_side(side)
+    # What the company's own sections last saw of each objective, and what headquarters had down for it
+    # then. The plan acts on a section's word (it sends everyone on to the next objective), so it has to
+    # remember it: it used to be forgotten as soon as that section walked on, and the attack was turned
+    # round to "retake" ground already won. Fresher news from headquarters replaces it.
+    seen = game.__dict__.setdefault("plan_seen", {})
     for i, ob in enumerate(game.map.objectives):
         if ob_sector(game, ob) != key:
             continue
-        who = owners.get(i)
+        who = hq = owners.get(i)
+        mem = seen.get((side, ob_key(ob)))
+        if mem is not None:
+            if mem[1] == hq:
+                who = mem[0]
+            else:
+                del seen[(side, ob_key(ob))]
         for sq in squads:
             anc = sq.anchor()
             if anc is not None and distance(anc, ob.pos) <= ob.radius + 18:
                 local = local_objective_owner(game, sq, i)
                 if local is not None:
                     who = local
+                    seen[(side, ob_key(ob))] = (local, hq)
                     break
         out[ob_key(ob)] = True if who == side else False if who == enemy else None
     return out
@@ -727,6 +804,7 @@ def update(game, side, squads, owners, told=()):
         if not held:
             continue
         p = pl.get((side, key))
+        _rekey(game, p)
         stance = posture(game, side, key)[0]
         idx = _index(game)
         if p is not None and game.turn >= p["review"] and p["posture"] == stance:
@@ -736,7 +814,7 @@ def update(game, side, squads, owners, told=()):
             if alive >= len(sqs) / 2 and alive >= len(set(p["roles"])) / 2:
                 p["review"] = game.turn + REVIEW
         lost = p is not None and any(k is not None and k not in idx for k in (p["main"], p["fix"], p["outpost"]))
-        if p is None or lost or game.turn >= p["review"] or \
+        if p is None or lost or game.turn >= p["review"] or p.pop("regroup", False) or \
                 (p["posture"] != stance and p["scheme"] != "consolidate"):
             old = p
             p = make(game, side, key, sqs, held, old)
@@ -753,6 +831,9 @@ def update(game, side, squads, owners, told=()):
             if sq.id not in p["roles"] and p["main"] is not None:
                 _fit_in(game, p, sq)
             sq.rep["plan_key"] = key
+        from .judgement import dither
+        if dither(game, p):                         # order, counter-order, disorder
+            _news(game, p, f"Change of plan. The main effort is now {_name(game, idx, p['main'])}.")
         ordered |= carry_out(game, p, sqs, held)
         _collapse(game, p, sqs)
     for k in [k for k, p in pl.items() if k[0] == side and game.turn - p["made"] > REVIEW * 6]:
@@ -844,40 +925,111 @@ def for_squad(game, sq):
     p = plans(game).get((sq.side, tuple(sq.rep["plan_key"])))
     if p is None:
         return None, None
+    _rekey(game, p)
     return p, p["roles"].get(sq.id)
 
 
-def for_player(game):
-    """(the plan as the player's company commander gives it to him, the point it's about), or None."""
+def for_player(game, whole=False):
+    """(the plan as the player's company commander gives it to him, the point it's about), or None.
+    His own part comes first: it's the part he has to do. whole=True adds the full plan for the orders
+    book as a third value."""
+    out = _for_player(game)
+    return out if out is None or whole else out[:2]
+
+
+def _for_player(game):
     p = game.player
     sq = p.squad if p is not None else None
     if sq is None or game.map is None:
         return None
     pl, role = for_squad(game, sq)
     billet = game.command.billet
-    if billet is not None and (pl is None or role is None):
-        pl = plans(game).get((p.side, sector_key(game, p.x, p.y)))
-        if pl is None or pl["main"] is None:
+    idx = _index(game)
+    if billet is not None and (pl is None or role is None or pl["main"] not in idx):
+        pl = _command_plan(game, billet)
+        if pl is None:
             return None
         mine = {s.id for s in billet.live_squads()}
         parts = []
         for g in pl["groups"].values():
-            if mine & set(g["ids"]) and len(parts) < 5:
-                parts.append(f"{g['name']}, {ROLE_WORDS.get(g['role'], g['role'])}")
-        i = _index(game).get(pl["main"])
-        text = brief(game, pl) + (f" Yours: {'; '.join(parts)}." if parts else "")
-        return text, (game.map.objectives[i].pos if i is not None else None)
-    if pl is None or role is None or pl["main"] is None:
-        return None
-    idx = _index(game)
+            part = f"{g['name']}, {ROLE_WORDS.get(g['role'], g['role'])}"
+            if mine & set(g["ids"]) and len(parts) < 5 and part not in parts:
+                parts.append(part)
+        ob = game.map.objectives[idx[pl["main"]]]
+        whole = brief(game, pl)
+        # (the scheme and its objective first: the panel is narrow, and that's what he must not lose)
+        text = brief(game, pl, short=True) + (f" Yours: {'; '.join(parts)}." if parts else "")
+        verb = "Hold" if pl["posture"] == "defend" or _believed_ours(game, ob) else "Take"
+        return text, (ob.x, ob.y, f"{verb} {ob.name}"), whole
+    if pl is None or role is None or pl["main"] is None or pl["main"] not in idx:
+        return None                    # (no plan, or one made for a map that has since moved: wait for the next)
     k = {"fix": pl["fix"], "outpost": pl["outpost"], "counter": pl["counter"]}.get(role) or \
         (pl["posts"].get(_head(pl, sq.id)) if role in ("line", "hold") else None) or pl["main"]
     i = idx.get(k)
     if role == "reserve" and pl["reserve_at"] is not None:
-        pt = to_local(game, pl["reserve_at"])
+        x, y = to_local(game, pl["reserve_at"])
+        pt = (x, y, "Wait in reserve")
+    elif i is not None:
+        ob = game.map.objectives[i]
+        verb = "Take" if pl["posture"] != "defend" and role not in ("hold", "line", "outpost") and \
+            not _believed_ours(game, ob) else "Hold"
+        pt = (ob.x, ob.y, f"{verb} {ob.name}")
     else:
-        pt = game.map.objectives[i].pos if i is not None else None
-    return brief(game, pl, sq), pt
+        pt = None
+    whole = brief(game, pl, sq)
+    return f"{role_sentence(game, pl, sq, task=True)} {brief(game, pl, short=True)}", pt, whole
+
+
+def _command_plan(game, billet):
+    """The plan a commander's own units are fighting: the sector most of them were given a part in, and
+    failing that the one he stands in. (It used to be whichever sector he happened to be standing in, so
+    walking his line changed his orders every few hundred yards.)"""
+    p = game.player
+    from collections import Counter
+    keys = Counter(tuple(s.rep["plan_key"]) for s in billet.live_squads() if s.rep.get("plan_key") is not None)
+    idx = _index(game)
+    for key in [k for k, _n in keys.most_common()] + [sector_key(game, p.x, p.y)]:
+        pl = plans(game).get((p.side, key))
+        _rekey(game, pl)
+        if pl is not None and pl["main"] is not None and pl["main"] in idx:
+            return pl
+    return None
+
+
+def main_objective(game):
+    """The objective the plan the player is part of is going for (or holding) just now, or None."""
+    p = game.player
+    sq = p.squad if p is not None else None
+    if sq is None or game.map is None:
+        return None
+    pl, _role = for_squad(game, sq)
+    if pl is None and game.command.billet is not None:
+        pl = _command_plan(game, game.command.billet)
+    i = _index(game).get(pl["main"]) if pl is not None else None
+    return game.map.objectives[i] if i is not None else None
+
+
+def _believed_ours(game, ob):
+    from .orders import believed_owner
+    return believed_owner(game, ob) == game.player.side
+
+
+ROLE_SENTENCE = {"main": "is the main effort", "fix": "makes the supporting attack", "support": "gives fire support",
+                 "reserve": "is in reserve", "outpost": "is the outpost line", "line": "is in the main line",
+                 "counter": "makes the counterattack", "hold": "holds what we've won"}
+
+
+def role_sentence(game, plan, sq, task=False):
+    """One unit's part in the plan, in a sentence: 'Your platoon (1st Platoon) is the main effort.'"""
+    role = plan["roles"].get(sq.id)
+    g = plan["groups"].get(_head(plan, sq.id))
+    p = game.player
+    who = "Your section" if p is not None and sq is p.squad else g["name"] if g is not None else "You"
+    if g is not None and len(g["ids"]) > 1 and who == "Your section":
+        who = f"Your platoon ({g['name']})"
+    if task:           # (as it's given to the man who leads it: his part and where)
+        return f"{who}: {ROLE_WORDS.get(role, role)}{_task(game, plan, role, sq, _index(game))}."
+    return f"{who} {ROLE_SENTENCE.get(role, role)}."
 
 
 def brief(game, plan, sq=None, short=False):

@@ -95,27 +95,28 @@ def strategic_tick(strategic):
 
 def tick(game):
     from .weather import exposure, precipitation
+    from .needs import of as _needs_of, flag as _needs_flag, tally as _needs_tally
     for a in game.actors:
         if not a.alive:
             continue
         a.ai["splinted"] = a.ai.get("splinted_until", 0) > game.turn
-        need = a.ai.setdefault("needs", dict(hunger=0., thirst=0., infection=0.))
+        need = _needs_of(a)
         need["hunger"] = min(100, need["hunger"] + 100 / 1440)  # a day without food
         need["thirst"] = min(100, need["thirst"] + 100 / 720 * (1.7 if getattr(a.body, "temp", 37) > 38 else 1))
-        if not a.is_player:
+        if not a.is_player and a.vehicle is not None:
+            # a crew eats and drinks in its seats, out of what it carries (men on foot do it themselves, when
+            # it's quiet: needs.py)
             for key, tool in (("hunger", "ration"), ("thirst", "canteen")):
-                if need[key] > 35:
+                if need[key] > 55:
                     item = a.find(lambda i: i.t.tool == tool and i.uses > 0)
                     if item:
-                        from .actions import _consume
-                        _consume(a, item)
+                        if tool == "canteen":
+                            a.consume_use(item)
+                        else:
+                            from .actions import _consume
+                            _consume(a, item)
                         need[key] = max(0, need[key] - 60)
-                    elif game.turn - a.fired_turn > 300 and any(r.get("side") == a.side and
-                            not r.get("destroyed") and r.get("kind") in ("depot", "food_depot", "hq") and
-                            max(abs(a.x - r["x"]), abs(a.y - r["y"])) <= 6
-                            for r in getattr(game.map, "gen_positions", [])) and \
-                            take(game.sector_for(a), a.side, "food", .2):
-                        need[key] = max(0, need[key] - 40)
+                        _needs_tally(game, "meals" if tool == "ration" else "drinks")
         if max(need["hunger"], need["thirst"]) > 70:
             a.stamina = max(0, a.stamina - 2)
             a.fatigue = min(100, a.fatigue + .15)
@@ -132,6 +133,7 @@ def tick(game):
         if need["infection"] > 40:
             a.body.pain = min(150, a.body.pain + .2)
             a.fatigue = min(100, a.fatigue + .1)
+        _needs_flag(game, a, need, dirty)
         if a.is_player and need["infection"] > 40 and not a.ai.get("infection_warned"):
             a.ai["infection_warned"] = True
             game.msg("The wound is hot and swollen. You need antiseptic and medical care.", "hurt")

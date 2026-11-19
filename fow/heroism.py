@@ -41,10 +41,11 @@ def _friends(game, actor, radius):
     return out
 
 
-def _say_if_player(game, actor, text):
+def _say_if_player(game, actor, text, cat="good"):
     p = game.player
-    if p is not None and p.side == actor.side and max(abs(actor.x - p.x), abs(actor.y - p.y)) <= 20:
-        game.msg(text, "good")
+    if p is not None and p.side == actor.side and actor is not p and \
+            max(abs(actor.x - p.x), abs(actor.y - p.y)) <= 20:
+        game.msg(text, cat)
 
 
 def brave(game, actor, kind, target=None):
@@ -58,6 +59,8 @@ def brave(game, actor, kind, target=None):
     for f in friends:
         f.morale = min(100.0, f.morale + 4 * scale)
         f.suppression = max(0.0, f.suppression - 6 * scale)
+    from .comrades import witnessed
+    witnessed(game, actor, kind, target, friends, scale)      # (what each man makes of it, and for how long)
     lead = actor.squad.leader if actor.squad is not None else None
     if lead is not None and lead is not actor and lead.active and game.rng.random() < 0.55:
         line = {"kill_close": "Good shooting! Keep at 'em!",
@@ -94,11 +97,19 @@ def cowardly(game, actor, kind="break"):
         return
     if not _seen(game, actor, kind):
         return
-    for f in _friends(game, actor, COWARD_RANGE):
+    friends = _friends(game, actor, COWARD_RANGE)
+    for f in friends:
         f.morale = max(0.0, f.morale - 4.5)
         f.suppression = min(100.0, f.suppression + 4)
+    sq = actor.squad
+    ordered = sq is not None and sq.state == "retreat" and actor.morale >= 25      # (falling back in order
+    if not ordered:                                                                 # is not a man quitting)
+        from .comrades import witnessed
+        witnessed(game, actor, "break", None, friends)        # (and what they think of him afterwards)
+        if actor.is_player and friends:
+            game.msg("You run. They saw you go.", "warn")
     _say_if_player(game, actor, f"{actor.rank_short} {actor.last_name} throws his rifle down and runs. "
-                                f"Somebody near you follows him with his eyes.")
+                                f"Somebody near you follows him with his eyes.", "warn")
 
 
 def officer_surrenders(game, actor):

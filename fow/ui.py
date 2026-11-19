@@ -552,10 +552,16 @@ class CreatorState:
             ("kit", "Extra kit"), ("fair", "Opening"),
             ("difficulty", "Difficulty"), ("ironman", "Ironman"),
             ("seed", "Seed"), ("code", "Run code"), ("start", "")]
+    # a sailor chooses his ship and an airman his aircraft where a soldier chooses a vehicle (fow/berths.py)
+    SERVICE_ROWS = {"navy": [("ship", "Ship"), ("ship_name", "Her name"), ("scenario", "Mission"), ("role", "Role"),
+                             ("station", "Station")],
+                    "air": [("aircraft", "Aircraft"), ("scenario", "Mission"), ("role", "Role"), ("station", "Seat")]}
 
     def __init__(self, app):
         self.app = app
+        self._memo = {}
         self.v = dict(side="random", theatre="random", nation="random", service="army", scenario="random",
+                      ship=None, ship_name=None, aircraft=None,
                       role="default", unit=None, vehicle=None, station=None, captured_vehicle=False,
                       rank=None, name="", traits=None, weapon=None, kit={}, fair=False,
                       difficulty=app.settings.get("difficulty", "veteran"),
@@ -574,9 +580,81 @@ class CreatorState:
     def _nation(self):
         return self.v["nation"] if self.v["nation"] != "random" else None
 
+    def _set_rows(self):
+        """The lines of the form for this service, keeping the cursor on the line it was on."""
+        key = self.ROWS[self.sel][0]
+        base = type(self).ROWS
+        mid = self.SERVICE_ROWS.get(self.v["service"])
+        self.ROWS = base if mid is None else base[:4] + mid + base[9:]
+        self.sel = next((i for i, r in enumerate(self.ROWS) if r[0] == key), 3)
+
+    def _goto(self, key):
+        self.sel = next((i for i, r in enumerate(self.ROWS) if r[0] == key), self.sel)
+
+    def _where(self):
+        """{nation: [theatre, ...]}: the navies (or air forces) and battles the choices so far leave open."""
+        nats = [self._nation()] if self._nation() else [o[1] for o in self.options("nation")[1:]]
+        out = {}
+        for n in nats:
+            ths = [THEATRES[self._theatre()]] if self._theatre() else list(THEATRES.values())
+            ths = [t for t in ths if any(x == n for x, _w in t["sides"][NATIONS[n]["side"]])]
+            if ths:
+                out[n] = ths
+        return out
+
+    def _berth_rows(self, key):
+        """(rows, notes) for the Ship, Aircraft, Mission, Station and name screens of a navy or air career."""
+        v = self.v
+        memo = (key,) + tuple(v[k] for k in ("side", "theatre", "nation", "service", "scenario", "role", "ship",
+                                             "aircraft"))
+        if memo not in self._memo:
+            self._memo[memo] = self._berth_rows_now(key)
+        return self._memo[memo]
+
+    def _berth_rows_now(self, key):
+        from . import berths
+        from . import berthui as BU
+        v = self.v
+        navy = v["service"] == "navy"
+        kind = v["scenario"][4:] if str(v["scenario"]).startswith(("sea:", "air:")) else None
+        fixed, one = bool(self._nation()), bool(self._theatre())
+        if key == "ship":
+            return BU.ship_rows(self._where(), fixed, kind, v["role"], one)
+        if key == "aircraft":
+            return BU.aircraft_rows(self._where(), fixed, kind, v["role"], one)
+        if key == "scenario":
+            return BU.mission_rows(v["service"], self._where(), v["role"], v.get("ship"), v.get("aircraft")), []
+        if key == "ship_name":
+            if not v.get("ship"):
+                return [BU.row("Choose a ship first", None, paras=["A name belongs to a ship of a particular class."])], []
+            from .data.ships import SHIPS
+            st = SHIPS[v["ship"]]
+            return [BU.row("As the navy names her", None, paras=["One of the names her class carries, by lot."])] + [
+                BU.row(nm, nm, st["name"], paras=[f"You join {nm}, a {st['name']}."])
+                for nm in berths.ship_names(self._nation(), st["cls"])], []
+        if navy:
+            if not v.get("ship"):
+                return [BU.row("Choose a ship first", None, paras=["A station is a place in a particular ship."])], []
+            return BU.post_rows(v["ship"], self._nation(), v["role"]), []
+        if not v.get("aircraft"):
+            return [BU.row("Choose an aircraft first", None, paras=["A seat is a place in a particular aircraft."])], []
+        return BU.seat_rows(v["aircraft"], v["role"]), []
+
+    def _summary(self):
+        """What he has signed on for, in a line or two (navy and air: the ship or aircraft, and the station)."""
+        v = self.v
+        if v["service"] not in self.SERVICE_ROWS:
+            return ""
+        return "\n\n".join(f"{label}: {self._value_label(key)}" for key, label in
+                           [("service", "Service")] + self.SERVICE_ROWS[v["service"]])
+
     def options(self, key):
         from .scenarios import SCENARIOS, eligible
         v = self.v
+        if v.get("service") in self.SERVICE_ROWS and key in ("ship", "ship_name", "aircraft", "station", "scenario"):
+            # (what cannot be had is on the screen, greyed, with the reason; it is not a value to cycle to)
+            return [(r["label"], r["value"], r["paras"][0] if r["paras"] else "")
+                    for r in self._berth_rows(key)[0] if not r["why"]]
         if key == "difficulty":
             from .difficulty import LABELS
             return [(LABELS[k], k, "Set for this run.") for k in ("recruit", "veteran", "realistic", "custom")]
@@ -795,10 +873,13 @@ class CreatorState:
         # description of what's under the cursor
         key = self.ROWS[self.sel][0]
         desc = ""
-        if key in ("theatre", "scenario", "role", "nation", "weapon", "unit", "service", "vehicle", "station", "captured_vehicle"):
+        if key in ("theatre", "scenario", "role", "nation", "weapon", "unit", "service", "vehicle", "station",
+                   "captured_vehicle", "ship", "ship_name", "aircraft"):
             for lab, val, d in self.options(key):
                 if val == self.v[key]:
                     desc = d
+        if key == "start":
+            desc = self._summary()
         dx = x0 + 74
         dw = SCREEN_W - dx - 3
         con.draw_frame(dx - 1, 5, dw + 2, SCREEN_H - 9, clear=False, fg=(70, 65, 45))
@@ -841,10 +922,13 @@ class CreatorState:
     def _fixup(self, key):
         """Keep the choices consistent: a nation from the chosen side and battle, a rank that fits the job."""
         self.notice = ""
+        self._memo.clear()
         if key == "service":
             self.v["scenario"] = "random"
             self.v["role"] = "default"
             self.v["rank"] = None
+            self.v.update(ship=None, ship_name=None, aircraft=None, station=None)
+            self._set_rows()
         if key in ("side", "theatre"):
             n = self._nation()
             vals = [o[1] for o in self.options("nation")]
@@ -885,10 +969,66 @@ class CreatorState:
             elif not assignments(vid, self._theatre(), self._nation(), self._side(), captured):
                 self.v["vehicle"] = None
                 self.notice = "Vehicle cleared: no compatible assignment. Enable captured equipment to use a foreign model."
+        self._berth_fix(key)
         if self.v.get("station") not in [o[1] for o in self.options("station")]:
             self.v["station"] = None
         if self.v["rank"] is not None and self.v["rank"] not in [o[1] for o in self.options("rank")]:
             self.v["rank"] = None
+
+    def _berth_fix(self, key):
+        """A ship or aircraft that the other choices still allow, a mission she is sent on, a trade for the seat."""
+        v = self.v
+        if v["service"] not in self.SERVICE_ROWS:
+            return
+        from . import berths
+        navy = v["service"] == "navy"
+        mine = "ship" if navy else "aircraft"
+        if key == "station" and v["station"] and v["role"] == "default":
+            from .data.vehicles import AIRCRAFT
+            role = berths.role_for_post(v["station"]) if navy else berths.seat_trade(AIRCRAFT[v["aircraft"]], v["station"])
+            if role:
+                v["role"] = role
+                self._memo.clear()
+                self.notice = f"Role set for the {'station' if navy else 'seat'}: {ROLES[role]['name']}."
+        if v[mine] and key != mine and v[mine] not in [o[1] for o in self.options(mine)]:
+            why = next((r["why"] for r in self._berth_rows(mine)[0] if r["value"] == v[mine]), None)
+            v[mine] = None
+            self._memo.clear()
+            self.notice = f"{'Ship' if navy else 'Aircraft'} cleared: " + \
+                (why or ("name your nation to keep one." if not self._nation() else "not in service there."))
+        if key == mine and v["scenario"] not in [o[1] for o in self.options("scenario")]:
+            v["scenario"] = "random"
+            self._memo.clear()
+            self.notice = "Mission cleared: she is not sent on it."
+        if navy and v["ship_name"] not in [o[1] for o in self.options("ship_name")]:
+            v["ship_name"] = None
+
+    def _open_berth(self, key):
+        from .berthui import PostingMenu
+        rows, notes = self._berth_rows(key)
+        navy = self.v["service"] == "navy"
+        n, th = self._nation(), self._theatre()
+        sub = (NATIONS[n]["name"] if n else "Any nation of your side") + ", " + \
+            (f"{THEATRES[th]['battle']}, {THEATRES[th]['date'][0]}" if th else "any battle") + "."
+        title = {"ship": "Your ship", "aircraft": "Your aircraft", "scenario": "Your mission", "ship_name": "Her name",
+                 "station": "Your station aboard" if navy else "Your seat"}[key]
+
+        def pick(val, key=key):
+            if key in ("ship", "aircraft") and val and ":" in val:
+                # a ship means her navy
+                nat, val = val.split(":", 1)
+                self.v["nation"], self.v["side"] = nat, NATIONS[nat]["side"]
+                self._memo.clear()
+                if self.v["unit"] not in [o[1] for o in self.options("unit")]:
+                    self.v["unit"] = None
+            self.v[key] = val
+            self._fixup(key)
+            if key in ("ship", "aircraft") and val:
+                self._goto("station")
+                self._open_berth("station")
+        menu = PostingMenu(self.app, title, rows, pick, subtitle=sub, notes=notes)
+        menu.sel = next((i for i, r in enumerate(rows) if r["value"] == self.v[key]), 0)
+        self.app.push(menu)
 
     def _apply_code(self):
         from .runcode import parse
@@ -905,6 +1045,12 @@ class CreatorState:
         if d.get("role"):
             self.v["role"] = d["role"]
         s = d.get("setup") or {}
+        if s.get("service") in self.SERVICE_ROWS:
+            # a sailor's or an airman's code carries his ship or aircraft and his station
+            for k in ("service", "ship", "ship_name", "aircraft", "station"):
+                self.v[k] = s.get(k)
+            self._set_rows()
+        self._memo.clear()
         for k in ("scenario", "difficulty", "fair"):
             if s.get(k) is not None:
                 self.v[k] = s[k]
@@ -948,11 +1094,18 @@ class CreatorState:
                      for t, n in KIT_CHOICES if t in ITEMS]
             return app.push(ToggleMenu(app, "Extra kit", items, list(self.v["kit"]),
                                        lambda ch: self.v.__setitem__("kit", {t: dict(KIT_CHOICES)[t] for t in ch})))
+        if self.v["service"] in self.SERVICE_ROWS and key in ("ship", "ship_name", "aircraft", "station", "scenario"):
+            return self._open_berth(key)
         label = dict(self.ROWS)[key]
 
         def pick(v, key=key):
             self.v[key] = v
             self._fixup(key)
+            if key == "service" and v in self.SERVICE_ROWS:
+                # the next thing a sailor or an airman is asked: which ship, which aircraft
+                first = self.SERVICE_ROWS[v][0][0]
+                self._goto(first)
+                self._open_berth(first)
         app.push(ChoiceMenu(app, label, [(lab, val, d, None) for lab, val, d in self.options(key)], pick))
 
     def on_key(self, key):
@@ -1028,6 +1181,11 @@ class CreatorState:
         elif th is None:
             # a random battle - but one this nation fought, on this side
             fought = [t for t, d in THEATRES.items() if nat is None or any(n == nat for n, _ in d["sides"][side])]
+            berth = v["service"] in self.SERVICE_ROWS and (v["ship"] or v["aircraft"])
+            if berth and nat:
+                # ...and one his ship or aircraft was at (the list he chose from was drawn from these)
+                from . import berths
+                fought = [t for t in fought if berths.at_battle(v["service"], berth, nat, THEATRES[t])] or fought
             th = rng.choice(fought or list(THEATRES))
         if nat is None or nat not in [n for n, _ in THEATRES[th]["sides"][side]]:
             pool = THEATRES[th]["sides"][side]
@@ -1040,6 +1198,12 @@ class CreatorState:
             role = rng.choice(SERVICE_ROLES[sv] if sv in SERVICE_ROLES else list(PLAYER_ROLE_WEIGHTS))
         else:
             role = v["role"]
+        if role is None and v["service"] == "air" and v["aircraft"]:
+            # a trade that has a seat in the aircraft he chose
+            from . import berths
+            from .data.vehicles import AIRCRAFT
+            at = AIRCRAFT[v["aircraft"]]
+            role = rng.choice(sorted({berths.seat_trade(at, st) for st in berths.seats(at)}))
         setup = dict(scenario=v["scenario"], service=v["service"], rank=v["rank"], name=v["name"] or None,
                      traits=v["traits"], unit=v["unit"], vehicle=v["vehicle"], station=v["station"],
                      captured_vehicle=v["captured_vehicle"],
@@ -1047,6 +1211,8 @@ class CreatorState:
                      difficulty=v["difficulty"], ironman=bool(v["ironman"]),
                      seed=int(v["seed"]) if v["seed"].isdigit() else None,
                      run_code=v["code"] or None)
+        if v["service"] in self.SERVICE_ROWS:
+            setup.update(ship=v["ship"], ship_name=v["ship_name"], aircraft=v["aircraft"])
         self.app.start_game(th, nat, role, setup)
 
 
@@ -1083,9 +1249,16 @@ def _intro_scene(game):
 
 
 class BriefingState:
+    KIT_ROWS = 10                       # the most the laid-out kit may take of the page
+
     def __init__(self, app, game):
         self.app = app
         self.game = game
+        from . import kitstrip
+        kitstrip.attend(getattr(app, "settings", None))
+        if (getattr(app, "settings", None) or {}).get("screen_reader") and game.player is not None:
+            from . import screenreader
+            screenreader.say("You carry: " + kitstrip.words(kitstrip.carried(game.player)) + ".")
         self._seed = random.randrange(9999)
         self._t = time.monotonic()
         # the briefing is written before the moving world places the player: take the ways up from where he is
@@ -1109,17 +1282,35 @@ class BriefingState:
                     con.print(x0 + j, 1 + i, ch, fg=row[j])
         head = f" {th['name']} - {th['date'][2]} {th['date'][1]}.{th['date'][0]}, {th['date'][3]:02d}:00 "
         con.print(SCREEN_W - len(head) - 2, 6, head, fg=(190, 175, 130))
+        from . import kitstrip
         lines = []
+        kit_at = kit_end = None
+        kit = kitstrip.carried(self.game.player)
         for l in self.game.briefing:
             if not l:
                 lines.append(("", None))
                 continue
+            if kit_end is not None and len(lines) == kit_end:
+                lines.append(("", None))             # (a line's air between the kit and what's said next)
+            if l == kitstrip.KIT_LINE and kit:
+                if kitstrip.plain(self.app.settings):
+                    l = "You carry: " + kitstrip.words(kit) + "."      # (in words, for a reader with no pictures)
+                else:
+                    # the kit itself, laid out as it is in the kit screen: one line to say so, then the blocks
+                    lines.append((l, UI_DIM))
+                    kit_at = len(lines)
+                    lines += [("", None)] * kitstrip.height(kit, SCREEN_W - 16, big=True, max_rows=self.KIT_ROWS)
+                    kit_end = len(lines)
+                    continue
             for i, w in enumerate(textwrap.wrap(l, SCREEN_W - 16)):
                 col = UI_HI if l is self.game.briefing[0] else UI_TEXT
                 lines.append((w, col))
         opts = self.game.__dict__.get("approaches") or []
         foot = ("1-3: choose a way up   " if opts else "") + "Enter: begin   ?: how to play"
         draw_center_box(con, "Briefing", lines, width=SCREEN_W - 10, height=SCREEN_H - 10, top=7, footer=foot)
+        if kit_at is not None and kit_at < SCREEN_H - 14:
+            kitstrip.strip(con, 7, 9 + kit_at, SCREEN_W - 16, kit, big=True, layer="ui",
+                           max_rows=min(self.KIT_ROWS, SCREEN_H - 14 - kit_at))
         if opts and not any("Way up: " in l for l, _c in lines):
             chosen = self.game.__dict__.get("approach_taken")
             if chosen:
@@ -1147,6 +1338,8 @@ def p_dead(game) -> bool:
 
 
 class GameOverState:
+    KEPT = "\x00kept"                   # a line of the first page that is drawn, not written: what was on him
+
     def __init__(self, app, game):
         self.app = app
         self.game = game
@@ -1192,9 +1385,14 @@ class GameOverState:
         if g.stats["desertions"]:
             lines.append(("You left your post under fire.", (220, 120, 80)))
         lines.append(("", None))
-        keep = [i.name for i in p.inv if i.t.tool in ("letter", "photo", "rosary", "dogtags", "coin", "bible", "harmonica")]
-        if keep:
+        from . import kitstrip
+        kept = [i for i in p.inv if i.t.tool in ("letter", "photo", "rosary", "dogtags", "coin", "bible", "harmonica")]
+        keep = [i.name for i in kept]
+        if keep and kitstrip.plain(self.app.settings):
             lines.append(("On the body: " + ", ".join(keep) + ".", UI_DIM))
+        elif keep:
+            lines.append(("On the body:", UI_DIM))
+            lines.append((self.KEPT, None))        # (the things themselves, drawn where this line falls)
         lines.append(("", None))
         lines.append(("Your name has been added to the memorial.", UI_DIM))
         from .awards import records, draw_card
@@ -1207,6 +1405,10 @@ class GameOverState:
         con.print(4, 4, f"{p.rank_full} {p.name}"[:50], fg=(230, 216, 177), bg=UI_BG)
         y = 6
         for line, col in lines:
+            if line == self.KEPT:
+                if y < SCREEN_H - 8:
+                    y += kitstrip.strip(con, 4, y, 49, kept, layer="ui", max_rows=SCREEN_H - 5 - y)
+                continue
             for wrapped in textwrap.wrap(line, 49) or [""]:
                 if y >= SCREEN_H - 5:
                     break
@@ -1505,6 +1707,7 @@ class OrdersState:
                 f"{clk} ({_left(g, o['due'])})" if clk else _left(g, o["due"]),
                 (250, 200, 120) if o["due"] - g.turn < 120 else None)
         put("Order", o["text"], (240, 230, 190))
+        put("The plan", o.get("detail"))                      # (the company's whole plan: orders.squad_words)
         put("If done", o["reward"], (180, 220, 150))
         put("If not", "No penalty while deferred. Once active: " + o["penalty"] if o["deferred"] else o["penalty"],
             (240, 160, 130))
@@ -2185,6 +2388,10 @@ class StatusState:
             con.print(40, y, word(v) + (f" ({v:.1f})" if nums else ""), fg=col)
             if k in drilled:
                 con.print(58, y, "drilled in training", fg=(170, 200, 150))
+            from .skills import moved as _moved
+            mv = _moved(p, k, g.turn)
+            if mv:                                # (what the war has taught him lately, and what did it)
+                con.print(58 if k not in drilled else 79, y, f"↑ lately: {mv[1]}", fg=(255, 225, 130))
             con.print(6, y + 1, desc, fg=UI_DIM)
             y += 3
         traits = [TRAITS.get(t, t) for t in sorted(p.traits)]
@@ -2577,6 +2784,10 @@ class OptionsState:
              "role, or luck). all: translate everyone. off: everyone in his own language.",
              ("own", "all", "off")),
             ("Voice engine", "voice_engine", "cycle", _voice_engine_desc(), ("neural", "system")),
+            ("Battle voices", "battle_voices", "cycle",
+             "The screams of the wounded and the sounds that aren't words: panting, coughing in smoke, a sob, "
+             "a cheer. full: as a fight sounds. fewer: one scream at a time, and half the rest. off: none of "
+             "them (the spoken lines stay).", ("full", "fewer", "off")),
             ("Footsteps, engines and the rest", "vol_effects", "slider",
              "Footsteps, engines and tracks, doors, digging, the ringing in your ears after a blast.", None),
             ("Interface", "vol_ui", "slider", "The rustle of your kit and the clicks of the menus.", None),
@@ -2591,6 +2802,9 @@ class OptionsState:
             ("Font", "font", "cycle", "DejaVu Sans Mono or the classic bitmap font (F4).", ("ttf", "bitmap")),
             ("Animations", "anim_speed", "cycle", "How long shots and blasts stay on screen: slow ones play "
              "second by second in the order they happened.", ("fast", "normal", "slow", "very slow")),
+            ("Animation", "animation", "cycle", "full: men stride, run and crawl from tile to tile, fires flicker, "
+             "water moves and trees lean with the wind. reduced: movement and poses, but nothing stirs while you "
+             "think. off: one still picture a turn.", ("full", "reduced", "off")),
             ("Screen shake", "shake", "toggle", "The view jolts when shells land close.", None),
             ("Bright shot effects", "bright_shots", "toggle", "Muzzle stars, longer tracer streaks and impact crosses, so it is easier to read who is firing at what. Off keeps the plainer effect.", None),
             ("Centre on me when I move", "auto_center", "toggle", "The view glides back to you when you move.", None),
@@ -2958,7 +3172,6 @@ class EscMenuState:
                 return
             app.reset_to_menu()
         elif v == "copy":
-            import time
             g = self.play.game
             try:
                 g.save_as(f"{g.player.name} copy")
@@ -3862,6 +4075,8 @@ class App:
                 st = self.states[-1]
                 try:
                     st.render(self.console)
+                    from . import anim as _anim
+                    _anim.interface(self.console, st, self.settings, VIEW_W)      # a new screen eases in; a changed number shows
                     if self.settings.get("colorsafe"):
                         from .colorsafe import apply as _colorsafe
                         _colorsafe(self.console)
@@ -3892,6 +4107,8 @@ class App:
                 ticking = hasattr(st, "wants_tick") and st.wants_tick()
                 pending_audio = self.audio is not None and self.audio.busy()
                 timeout = 0.015 if ticking else (0.03 if pending_audio else 0.25)
+                if timeout > 0.1 and self.focused and hasattr(st, "frame_interval"):
+                    timeout = min(timeout, st.frame_interval())      # the battlefield stirs while you think (anim.py)
                 for event in E.wait(timeout):
                     self.dispatch(event)
                     if not self.running:

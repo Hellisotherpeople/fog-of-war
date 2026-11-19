@@ -14,6 +14,7 @@ DEFAULTS = {
     "ambience": True,
     "voices": True,           # soldiers' shouts and radio traffic, spoken
     "speech_captions": False, # extra UI captions; visible soldiers still have speech bubbles
+    "battle_voices": "full",  # the screams and the sounds that aren't words: full / fewer / off (spoken lines stay)
     "voice_engine": "neural", # "neural" (Piper: natural, local; needs piper-tts) or "system" (say / espeak: instant)
     "font": "ttf",            # "ttf" (DejaVu Sans Mono, crisp at any size) or "bitmap"
     "font_scale": 1.0,        # >1 bigger text (fewer columns fit, window grows)
@@ -31,6 +32,7 @@ DEFAULTS = {
     "colorsafe": False,       # recolour red/green meaning toward amber/blue for colour blindness
     "high_contrast": False,   # lift text to white, crush backgrounds
     "reduce_motion": False,   # shorter effects and no red flash
+    "animation": "full",      # full / reduced / off: the battlefield in motion between turns (anim.py)
     "screen_reader": False,   # narrate messages and screen changes to stdout
     "message_pause": 1.0,     # how long messages stay before fading (0.5..3)
     # tracer streaks, muzzle stars and impact crosses: easier to read a firefight

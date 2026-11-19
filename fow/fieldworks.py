@@ -122,6 +122,29 @@ def cancel(game, sq):
     sq.rep.pop("construction", None)
 
 
+STALL = 900       # a quarter of an hour with nothing to build with, or nowhere to build it
+
+
+def _wait(game, sq, p, why):
+    """The work can't go on: no stores, no supply point, the site fouled.  Engineers the player set to it wait
+    and say why (it is his project to call off).  A party the staff sent on its own account gives the job up
+    after a quarter of an hour and goes back to what it was doing: nobody's sappers sit at an empty dump for
+    the rest of the war."""
+    p["status"] = why
+    since = p.setdefault("stalled", game.turn)
+    if p.get("automatic") and game.turn - since > STALL:
+        cancel(game, sq)
+        return None
+    return 100
+
+
+def _party(sq, kind):
+    """Has the work party still a man who can do this work?"""
+    skilled = WORKS[kind][4]
+    return any(a.alive and a.state == "ok" and not a.downed and tools(a) and (not skilled or engineer(a))
+               for a in sq.members)
+
+
 def act(game, a, visible):
     sq = a.squad
     if sq is None or not sq.rep.get("construction") or visible or a.suppression > 20:
@@ -145,8 +168,7 @@ def act(game, a, visible):
     if p["materials"] < materials and cargo is None:
         goal = source(game, a.side, p["point"])
         if goal is None:
-            p["status"] = "waiting for a supply point"
-            return 100
+            return _wait(game, sq, p, "waiting for a supply point")
         if distance(a.pos, goal) <= 3:
             amount = min(2., materials - p["materials"] - p["carried"])
             if amount <= 0:
@@ -156,8 +178,8 @@ def act(game, a, visible):
             if truck:
                 truck.ai["material_cargo"] -= amount
             elif not take(game.sector_for(a), a.side, "materials", amount):
-                p["status"] = "waiting for material stores"
-                return 100
+                return _wait(game, sq, p, "waiting for material stores")
+            p.pop("stalled", None)
             a.ai["works_cargo"] = dict(project=p["id"], amount=amount)
             p["carried"] += amount
             return 500
@@ -173,8 +195,8 @@ def act(game, a, visible):
         return 100
     ok, why = valid_site(game, p["kind"], p["point"])
     if not ok:
-        p["status"] = why
-        return 100
+        return _wait(game, sq, p, why)
+    p.pop("stalled", None)
     p["status"] = "working"
     from .skills import level, use
     # Work is paid in the same action clock as movement and combat.
@@ -230,6 +252,19 @@ def tick(game):
                 match[2] = False
     if game.turn % 120:
         return
+    # A work party that is dead, or has nobody left who can do the work, has stopped building: the project is
+    # struck off and what is left of the squad is an ordinary squad again (it kept the mark for ever, and the
+    # commander never gave it another order).
+    land = game.__dict__.get("landscape")
+    known = land.squads if land is not None and land.frame is game.map else {q.id: q for q in game.squads}
+    for p in projects(game):
+        if p["status"] in ("complete", "cancelled"):
+            continue
+        sq = known.get(p["squad"])
+        if sq is None or sq.gone or not _party(sq, p["kind"]):
+            if sq is not None:
+                cancel(game, sq)
+            p["status"] = "cancelled"
     from .intent import staff_support
     staff_support(game)
     # Staff support follows a commander who has stopped, with the same rule for either army.

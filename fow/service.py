@@ -41,7 +41,8 @@ def resolve(game, dest):
 def destination(game, kinds, skip_local=False):
     p = game.player
     marked = p.has_tool('map') is not None or bool(headquarters(game))
-    local = [r for r in game.map.gen_positions if r.get('kind') in kinds and r.get('side') == p.side
+    # (a ship's deck and a bomber's fuselage have no posts of the army's on them)
+    local = [r for r in getattr(game.map, 'gen_positions', ()) if r.get('kind') in kinds and r.get('side') == p.side
              and not r.get('destroyed') and (marked or game.can_see(r['x'], r['y']))]
     if local and not skip_local:
         rec = min(local, key=lambda r: distance((r['x'], r['y']), p.pos))
@@ -216,6 +217,13 @@ def tick(game):
         if vehicle is None or vehicle.dead or not repairs(vehicle) and vehicle.hp >= vehicle.vt.hp:
             p.ai.pop("service_order", None)
             ticket = None
+            if game.__dict__.get("order_focus") == "service":
+                game.order_focus = None
+            if vehicle is not None and not vehicle.dead:
+                # the order is carried out: she is serviceable, and it goes in the book as done
+                game.command.merit += 1
+                game.msg(f"The {vehicle.vt.name} is serviceable again: the repair order is closed.", "good")
+                game.update_orders(force=True)
     if v is not None and not ticket and (repairs(v) or v.hp < v.vt.hp):
         p.ai["service_order"] = dict(kind="repair", vehicle=v.id, issued=game.turn, authority=p.rank,
             who="your crew's damage report", how="inspection", text="Take the vehicle to the motor pool for "

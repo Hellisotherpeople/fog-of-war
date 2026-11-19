@@ -105,7 +105,7 @@ def available(game, sq, origin):
                a.ai.get("carried_by") is None and a.ai.get("at_aid") is None and
                (a.id in flagged or math.hypot(a.x - ox, a.y - oy) <= RADIUS + 10)]
     out["casevac"] = (len(wounded), f"{len(wounded)} wounded down" if wounded else "no wounded down near them")
-    pws = [a for a in game.actors if a.alive and a.state == "surrendered" and a.side != side and
+    pws = [a for a in game.actors if a.alive and a.state == "surrendered" and a.side != side and not a.downed and
            math.hypot(a.x - ox, a.y - oy) <= RADIUS and _unguarded(game, a)]
     out["prisoners"] = (len(pws), f"{len(pws)} with their hands up" if pws else "nobody's surrendered near them")
     veh = [v for v in game.vehicles if v.side == side and not v.dead and not v.abandoned and
@@ -129,6 +129,8 @@ def _needs_hands(v, game) -> bool:
 
 def _unguarded(game, pw) -> bool:
     """Nobody's taken charge of him (or whoever did is gone, or it's you and you've walked off)."""
+    if pw.ai.get("camp_prisoner"):
+        return False                                  # (the camp has him)
     cap = pw.ai.get("captor")
     if cap is None:
         return True
@@ -152,9 +154,12 @@ def menu_options(game, sq, origin):
 def assign(game, sq, kind, by=None):
     """Set a unit to a job.  The rest of its men hold where they are while the job's done."""
     from .ai import Order
+    from .sleep import shake
     for a in sq.members:
         for k in ("task_pile", "task_done", "task_pw", "task_wounded", "task_bring"):
             a.ai.pop(k, None)
+        if not a.is_player:
+            shake(game, a, "order")                  # (a job for the section: the sleepers are kicked awake)
     anc = sq.anchor()
     sq.__dict__["task"] = dict(kind=kind, until=game.turn + DURATION, by=getattr(by, "id", None), found=Counter(),
                                start=game.turn, home=anc)
@@ -369,9 +374,16 @@ def _bring_papers(game, a, sq, t):
     return 150
 
 
+def _walk(game, a, x, y):
+    """A step toward the man he's been sent for - the long way round, when the hedge beside him has no gap
+    (he has claimed him: nobody else will go, so a short search that finds no way isn't the end of it)."""
+    from .ai import path_step
+    return path_step(game, a, x, y) or path_step(game, a, x, y, margin=30)
+
+
 def _casevac(game, a, sq, t):
     from . import actions as A
-    from .ai import evacuate_act, path_step
+    from .ai import evacuate_act
     if a.carrying is not None:
         return evacuate_act(game, a, [])
     carrying = sum(1 for o in sq.members if o.carrying is not None or o.ai.get("task_wounded"))
@@ -406,22 +418,24 @@ def _casevac(game, a, sq, t):
                 t["found"]["wounded carried back"] += 1
             return c
         return None
-    return path_step(game, a, w.x, w.y)
+    return _walk(game, a, w.x, w.y)
 
 
 def _prisoners(game, a, sq, t):
     from . import prisoners as PW
-    from .ai import path_step
     if a.ai.get("escort_prisoner"):
         return None                                  # ai.prisoner_escort_act walks him back
     home = t.get("home") or sq.anchor() or (a.x, a.y)
     pid = a.ai.get("task_pw")
-    pw = next((o for o in game.actors if o.id == pid and o.alive and o.state == "surrendered"), None)
+    pw = next((o for o in game.actors if o.id == pid and o.alive and o.state == "surrendered" and not o.downed),
+              None)
     if pw is None:
         a.ai.pop("task_pw", None)
         taken = {o.ai.get("task_pw") for o in game.actors if o is not a}
+        # (a prisoner who can't walk can't be marched: his escort would stand over him for good)
         cands = [o for o in game.actors if o.alive and o.state == "surrendered" and o.side != a.side and
-                 _unguarded(game, o) and o.id not in taken and math.hypot(o.x - home[0], o.y - home[1]) <= RADIUS]
+                 not o.downed and _unguarded(game, o) and o.id not in taken and
+                 math.hypot(o.x - home[0], o.y - home[1]) <= RADIUS]
         if not cands:
             a.ai["task_done"] = True
             _maybe_finished(game, sq)
@@ -433,7 +447,7 @@ def _prisoners(game, a, sq, t):
         pw.ai["captor"] = a.id                       # 'Sit! Stay there!' - he's taken charge of him
         pw.ai["pw_order"] = "stay"
     if d > 1:
-        return path_step(game, a, pw.x, pw.y)
+        return _walk(game, a, pw.x, pw.y)
     if not pw.ai.get("searched"):
         PW.search(game, a, pw)                       # weapons in a pile, papers to the searcher
         return PW.SEARCH_TIME * 100
@@ -441,7 +455,7 @@ def _prisoners(game, a, sq, t):
     a.ai.pop("task_pw", None)
     a.ai["escort_prisoner"] = pw.id
     group = [pw] + [o for o in game.actors if o is not pw and o.alive and o.state == "surrendered" and o.side != a.side
-                    and _unguarded(game, o) and max(abs(o.x - pw.x), abs(o.y - pw.y)) <= 5][:2]
+                    and not o.downed and _unguarded(game, o) and max(abs(o.x - pw.x), abs(o.y - pw.y)) <= 5][:2]
     by = t.get("by")
     for o in group:
         o.ai["captor"] = a.id
@@ -508,6 +522,17 @@ def finish(game, sq, why="done"):
     ld = sq.leader
     who = f"{ld.rank_short} {ld.last_name}" if ld is not None and ld is not p else "Your men"
     near = ld is not None and max(abs(ld.x - p.x), abs(ld.y - p.y)) <= 15
+    if near and found:
+        # close enough to be shown it: the haul laid out, and the sergeant spared the list (over the radio,
+        # or for a player who reads rather than looks, he still says it all)
+        from . import kitstrip
+        haul = kitstrip.named(found.most_common(12))
+        if haul and not kitstrip.plain(game.__dict__.get("_prefs")):
+            kitstrip.notice(f"{who} brought in", haul, secs=8.0)
+            shown = {h.t.name for h in haul}
+            rest = [word(what, n) for what, n in found.most_common(6) if what not in shown]
+            text = ("Right - back to our places. " if why == "stopped" else "Done. ") + \
+                (", ".join(rest) + ", and this." if rest else "Here's what we got.")
     from .command import squad_has_radio
     if near or squad_has_radio(game, sq):
         game.msg(f"{who}{'' if near else ' (radio)'}: '{text}'", "radio" if not near else "shout")

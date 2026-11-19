@@ -18,6 +18,7 @@ Everything's in the speaker's language (data/chatter.py) and heard by whoever's 
 """
 from __future__ import annotations
 
+from . import speechdir
 from .data.chatter import C, PART, SONGS, UNIVERSAL
 from .data.phrases import lang
 from .people import buddy, call_name, deal, life, name_of_item, spoken, tradeable, worth
@@ -29,13 +30,17 @@ def line(game, a, key, **fmt) -> str | None:
     lst = C.get(key, {}).get(lg) or UNIVERSAL.get(key)
     if not lst:
         return None
-    text = game.rng.choice(lst)
+    text = game.rng.choice(lst)             # (the simulation's own draw: whether he has a line at all hangs on it)
+    where = fmt.get("where", "torso")
     if "{part}" in text:
         fmt.setdefault("part", PART.get(lg, PART["en"]).get(fmt.pop("where", "torso"), "leg"))
     try:
-        return text.format(**fmt)
+        text = text.format(**fmt)
     except (KeyError, IndexError):
         return None
+    # the speech director has more to say for the same thing, and knows what he said last time
+    fmt.setdefault("where", where)
+    return speechdir.pick(game, a, key, text, fmt=fmt) or text
 
 
 def say(game, a, key, tone=None, dur=3, gap=4, loud=0, **fmt) -> bool:
@@ -46,6 +51,9 @@ def say(game, a, key, tone=None, dur=3, gap=4, loud=0, **fmt) -> bool:
         return False
     text = line(game, a, key, **fmt)
     if not text:
+        # (the first tables have nothing for it in his language, so for the simulation he said nothing - as
+        # ever.  The second set may have: then he is heard, and nothing else comes of it.)
+        speechdir.unspoken(game, a, key, tone, dur, fmt)
         return False
     a.ai["said"] = t
     a.say(text, t, dur, tone=tone)
@@ -61,6 +69,8 @@ def _near(a, b, r) -> bool:
 # ============================================================================ hit
 def wounded(game, a, attacker, res):
     """He's just been hit: the cry - and his buddy's."""
+    from . import comrades
+    comrades.hit(game, a, attacker, res)          # (the men beside him: fire for him, a hand in his webbing, smoke)
     if not a.alive or a.is_player and not res.get("dmg", 0) > 25:
         return
     rng = game.rng
@@ -95,6 +105,10 @@ def wounded(game, a, attacker, res):
 def died(game, a, killer):
     """He's dead: his buddy - and the man who shot him."""
     rng = game.rng
+    speechdir.last_breath(game, a)
+    from . import comrades
+    comrades.gunner_down(game, a)                 # (the section's gun doesn't lie beside him for long)
+    comrades.lost_man(game, a)
     bd = buddy(game, a)
     if bd is not None and bd.alive and bd.active and not bd.is_player:
         near = _near(a, bd, 25)
@@ -132,6 +146,9 @@ def tick(game):
                 _fight_talk(game, sq)
         elif (t // 2) % 5 == sq.id % 5 and rng.random() < 0.3 and quiet(game, sq):
             _quiet_life(game, sq)
+    speechdir.tick(game)                # (answers that are due, the sounds of the men near you, a quiet hour's talk)
+    from . import comrades
+    comrades.tick(game)                 # (you among them: who covers you, who wants you, your people if you have any)
     return p
 
 
@@ -202,10 +219,26 @@ def _fight_talk(game, sq):
         return
     lead = sq.leader if sq.leader is not None and sq.leader.active and not sq.leader.is_player else None
     said = 0
+    from . import comrades
     for m in rng.sample(men, min(len(men), 4)):
+        w = m.weapon
+        if comrades.ENABLED:
+            # what the drill has the man beside him do about it (comrades.py)
+            if m.visible and comrades.spotted(game, m):
+                said += 1
+                continue
+            if w is not None and w.t.kind == "gun" and (w.jammed or w.loaded <= 0):
+                if m.ammo_for(w) is None:
+                    comrades.dry(game, m)
+                else:
+                    comrades.hands_full(game, m)
+            elif sq.state in ("bound", "assault") and m.moved_turn >= t - 1 and m.id % 2 == sq.phase:
+                comrades.moving(game, m)
+            elif sq.state == "assault" and t - m.ai.get("pair_t", -999) > 120 and "mate" not in m.ai:
+                m.ai["pair_t"] = t
+                comrades.pair_up(game, m)             # (going in: his mate closes up on him)
         if said >= 2 or t - m.ai.get("said", -99) < 6:
             continue
-        w = m.weapon
         key = None
         if w is not None and w.t.kind == "gun" and w.loaded <= 0 and m.ammo_for(w) is None and \
                 w.t.cat not in ("mortar", "at_disposable"):
@@ -254,6 +287,9 @@ def _quiet_life(game, sq):
     men = [m for m in sq.members if m.active and not m.downed and not m.is_player and m.vehicle is None]
     if not men:
         return
+    from . import comrades
+    if comrades.ENABLED and rng.random() < 0.5 and comrades.quiet_hour(game, sq, men):
+        return                          # (one of them saw to the man beside him instead)
     a = rng.choice(men)
     mates = [m for m in men if m is not a and _near(a, m, 3)]
     lf = life(a)

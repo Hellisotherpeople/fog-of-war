@@ -107,6 +107,9 @@ def tick(game):
         data = packets[a.side]
         if not fresh(a, data):
             continue
+        # Each holder carries his own sheet of positions: the moving world shifts every
+        # man's notes once per frame, so one shared sheet was shifted once per holder.
+        data = dict(data, contacts={k: dict(r) for k, r in data['contacts'].items()})
         via = channel(game, a)
         if via == 'HQ map desk':
             deliver(game, a, data, via)

@@ -152,6 +152,12 @@ veh("gmc", "GMC CCKW truck", "truck", ["usa", "france"], (1941, 1950), (0, 0, 0,
 veh("lcvp", "LCVP 'Higgins boat'", "lc", ["usa", "uk", "canada"], (1942, 1950), (10, 3, 3, 0),
     speed=40, crew=3, seats=30, mgs=("m1919",), open_top=True, water="water",
     desc="Plywood landing craft with a steel ramp. Thirty men and a prayer.")
+veh("lcm3", "LCM (3) tank lighter", "lc", ["usa", "uk", "canada"], (1942, 1950), (10, 6, 6, 0),
+    speed=45, crew=4, seats=30, mgs=("m2hb",), open_top=True, water="water", hp=170, freq=0, size=(7, 2),
+    desc="Landing craft, mechanized: one medium tank, or a gun and its tractor, or sixty men.")
+veh("lct6", "LCT (6) tank landing craft", "lc", ["usa", "uk", "canada"], (1942.5, 1950), (10, 6, 6, 0),
+    speed=55, crew=10, seats=0, mgs=("m2hb", "m2hb"), open_top=True, water="water", hp=320, freq=0, size=(11, 3),
+    desc="Tank landing craft: a steel box with a bow ramp, three or four tanks on the tank deck.")
 veh("lvt", "LVT-2 Water Buffalo", "amtrac", ["usa"], (1943, 1950), (12, 6, 6, 0), speed=60,
     crush=1, crew=3, seats=18, mgs=("m2hb", "m1919"), open_top=True, water="amphib",
     desc="Amphibious tractor. Crawls over coral reefs.")
@@ -813,3 +819,56 @@ def _register_vehicle_mgs():
 
 
 _register_vehicle_mgs()
+
+
+# ---------------------------------------------------------------- plates, stowage and hatches (vlayout.py)
+# The four armour figures above are what a vehicle shows from each side as a whole.  Where the plates of a
+# well-known tank differ enough to matter, they are given here, in effective millimetres (the plate's own
+# slope folded in, as above): a Panther's glacis and its turret front are not the same wall, a Panzer IV's
+# turret is thinner than its hull, a Sherman's sides are the same 38 mm all the way up.  Anything not listed
+# is worked out from the four figures by class (vlayout.plate).
+#   tf turret front, mn mantlet, ts turret side, tr turret rear, tt turret top,
+#   hu hull upper front, hl hull lower front, hs hull side, sl lower hull side (behind the wheels),
+#   hr hull rear, ht hull top, ed engine deck, be belly
+PLATES = {
+    "m4": dict(tf=88, mn=90, ts=51, tr=51, hu=91, hl=80, hs=38, sl=38, hr=38, tt=25, ht=19, ed=19, be=13),
+    "m4_105": dict(tf=88, mn=90, ts=51, tr=51, hu=91, hl=80, hs=38, sl=38, hr=38, tt=25, ht=19, ed=19, be=13),
+    "sherman_v": dict(tf=88, mn=90, ts=51, tr=51, hu=91, hl=80, hs=38, sl=38, hr=38, tt=25, ht=19, ed=19, be=13),
+    "firefly": dict(tf=88, mn=90, ts=51, tr=51, hu=91, hl=80, hs=38, sl=38, hr=38, tt=25, ht=19, ed=19, be=13),
+    "m4a3e8": dict(tf=90, mn=95, ts=64, tr=64, hu=93, hl=85, hs=38, sl=38, hr=38, tt=25, ht=19, ed=19, be=13),
+    "t34_76": dict(tf=60, mn=60, ts=55, tr=50, hu=90, hl=75, hs=52, sl=45, hr=58, tt=16, ht=20, ed=16, be=15),
+    "t34_85": dict(tf=92, mn=92, ts=78, tr=55, hu=90, hl=75, hs=52, sl=45, hr=58, tt=20, ht=20, ed=16, be=15),
+    "kv1": dict(tf=95, mn=95, ts=78, tr=75, hu=95, hl=80, hs=75, sl=75, hr=70, tt=40, ht=30, ed=30, be=30),
+    "is2": dict(tf=110, mn=115, ts=95, tr=90, hu=200, hl=115, hs=95, sl=90, hr=80, tt=30, ht=30, ed=30, be=20),
+    "pz3": dict(tf=57, mn=57, ts=30, tr=30, hu=50, hl=50, hs=30, sl=30, hr=50, tt=10, ht=17, ed=16, be=16),
+    "pz4": dict(tf=50, mn=50, ts=30, tr=30, hu=80, hl=80, hs=30, sl=30, hr=20, tt=16, ht=12, ed=12, be=10),
+    "stug3": dict(hu=80, hl=80, hs=30, sl=30, hr=50, ht=11, ed=16, be=16),
+    "tiger": dict(tf=110, mn=135, ts=80, tr=80, hu=103, hl=110, hs=80, sl=60, hr=80, tt=25, ht=25, ed=25, be=25),
+    "panther": dict(tf=102, mn=115, ts=50, tr=50, hu=140, hl=105, hs=52, sl=40, hr=46, tt=16, ht=16, ed=16, be=16),
+    "kingtiger": dict(tf=183, mn=190, ts=86, tr=86, hu=233, hl=155, hs=88, sl=80, hr=92, tt=40, ht=40, ed=40,
+                      be=25),
+    "churchill": dict(tf=152, mn=152, ts=95, tr=95, hu=152, hl=140, hs=95, sl=95, hr=51, tt=20, ht=19, ed=19,
+                      be=19),
+    "matilda": dict(tf=75, mn=75, ts=75, tr=75, hu=78, hl=78, hs=70, sl=65, hr=55, tt=20, ht=20, ed=20, be=20),
+    "cromwell": dict(tf=76, mn=76, ts=63, tr=57, hu=64, hl=57, hs=32, sl=32, hr=32, tt=20, ht=14, ed=14, be=8),
+}
+# thin spaced plates hung off the sides (Schürzen): they turn an anti-tank rifle's bullet and set a hollow
+# charge off before the plate it was meant for
+SKIRTS = {"pz4": ("ts", "tr", "hs", "sl"), "stug3": ("hs", "sl"), "pz3n": ("ts", "hs", "sl"), "panther": ("sl",)}
+# ammunition in water-jacketed racks low in the hull, not dry in the sponsons
+WET_STOWAGE = {"m4a3e8"}
+# engines that ran on diesel (it leaks and smokes, and is slow to catch); petrol otherwise
+DIESEL = {"t34_76", "t34_85", "kv1", "kv2", "is2", "su85", "su152", "bt7", "matilda", "valentine", "m10",
+          "achilles", "m13_40", "m14_41", "m11_39", "semovente", "ha_go", "chi_ha", "shinhoto", "7tp", "type94_tk",
+          "zis5"}
+# hatches the men in the hull and in the turret can get out by, where it isn't one each: the T-34's one big
+# turret hatch and the driver's plate, the early Sherman's loader who went out after the commander
+HATCHES = {"t34_76": (1, 1), "kv1": (1, 1), "kv2": (1, 1), "m4": (2, 1), "m4_105": (2, 1), "sherman_v": (2, 1),
+           "firefly": (2, 1), "m3_stuart": (2, 1), "matilda": (1, 1), "char_b1": (1, 1), "somua": (1, 1),
+           "r35": (1, 1), "h39": (1, 1), "is2": (1, 2), "su76": (1, 9), "tiger": (2, 2), "panther": (2, 2)}
+# where the drive is, where it isn't the nation's habit (German, American, Italian, Japanese, Czech and
+# Polish tanks drove the front sprockets through a gearbox beside the driver; Soviet, British and French
+# ones kept it at the back with the engine)
+DRIVE = {"m18": "front", "hetzer": "front", "marder3": "front", "pz38t": "front", "r2": "front",
+         "tacam": "front", "m10": "front", "m36": "front", "achilles": "front", "sherman_v": "front",
+         "firefly": "front", "t26": "front", "carrier": "rear", "7tp": "front", "bt42": "rear"}

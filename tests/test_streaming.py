@@ -493,7 +493,7 @@ def test_briefed_mission_does_not_expand_with_the_loaded_world():
 
 def test_pending_orders_and_lean_direction_survive_frame_change():
     from fow.ai import Order
-    g,ps,st = world()
+    g,ps,st = world(seed=45)                 # (a seed that puts him on foot: a man in a tank has no corner to lean round)
     p = g.player
     p.peek = (1,0)
     p.aim_target = p.pos

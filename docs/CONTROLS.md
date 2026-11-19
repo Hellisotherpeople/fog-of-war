@@ -69,11 +69,14 @@ works as direction keys.
 | Enter | carry out your current order: walk there and do it (the panel says what Enter will do) |
 | F7 / Go to objective | repeat ordinary order actions and world turns until danger, contact, combat instructions or a decision; any key cancels |
 | `T` | the orders book: issuer, authority, priority, deadline and consequences. Enter selects a supporting instruction; a deferred order cannot replace your higher orders |
-| `E` | talk to whoever's beside you (a list if there are several; right-click a man for the same). Comrades: where he's from, how he's holding up, what he's seen (he points, and it's marked on your map), the latest rumour, a smoke, ammunition, water, covering fire, a trade. The wounded: where he's hit, keeping him going, his last wishes. Prisoners: name and unit, and - for a cigarette, or when he's frightened enough - where his guns are. Once searched, "Interrogate him properly" offers cigarettes, a hot drink, separating him from his mates and pressure, for positions, minefields, maps and orders. |
-| `A` | autopilot (on land): your soldier does his trade and sees to himself - the medic goes to the worst wounded and carries him to the aid post, the engineer at the wire, the motor sergeant to the broken track, a damaged tank back to the fitters; he eats, drinks, dresses his own wounds, rests when he's dead on his feet, draws rations at the dump, tops up his pouches and reports to a leader for orders - the same AI and actions as every man on the field; `A` or Esc takes him back (looking, the map, the books and help still work meanwhile). Aboard ship or aircraft there's none: Enter gets on with your orders, `Z` lets the watch go by |
+| `Space` | a nod: yes to whoever is waiting on you (a mate holding out a ration, the corporal asking leave to send a party, the radio operator with the guns' offer). The panel names him and what he wants; he is marked on the map. Say nothing and it lapses: your second sees to what he can, and tells you after |
+| `E` | when somebody is waiting on you: answer him (yes, no, not now, or talk to someone else). Otherwise: talk to whoever's beside you (a list if there are several; right-click a man for the same). Comrades: where he's from, how he's holding up, what he's seen (he points, and it's marked on your map), the latest rumour, a smoke, ammunition, water, covering fire, a trade. The wounded: where he's hit, keeping him going, his last wishes. Prisoners: name and unit, and - for a cigarette, or when he's frightened enough - where his guns are. Once searched, "Interrogate him properly" offers cigarettes, a hot drink, separating him from his mates and pressure, for positions, minefields, maps and orders. |
+| `A` | autopilot (on land): your soldier does his trade and sees to himself - the medic goes to the worst wounded and carries him to the aid post, the engineer at the wire, the motor sergeant to the broken track, a damaged tank back to the fitters; he carries out a superior's order (gets down, dresses the man, runs the message), goes and fights with his section, eats, drinks, dresses his own wounds, rests when he's dead on his feet, eats at the dump and tops up his pouches - the same AI and actions as every man on the field; `A` or Esc takes him back, with your section and your seat as you left them (looking, the map, the books and help still work meanwhile). A promotion offer, a papers check, capture, the training range, or arriving where only you can do the talking hands him back and says why. Aboard ship or aircraft there's none: Enter gets on with your orders, `Z` lets the watch go by |
 | F6 | optional real time: everyone moves on a shared clock, including while you stand still. F6 again returns to turn based time |
 | F8 | the order trace: every unit under your hand, its ordered area and the ground its fire covers, shaded over the map; overlapping areas darker. F8 again lifts it |
 | F9 | Follow me: one key, no menu. Your section first, or the nearest men who will take it |
+| F10 | Cover me: the section holds and fires at what it knows while you cross. One key, no menu |
+| F11 | Break contact: the section comes away by bounds, smoke down, and rallies behind cover. One key, no menu |
 | Options > Rebind keys | move any battlefield key; the help and the hints print the key you set |
 | `!` | safe mode off / on |
 | `'` | ignore the dangers you can see now (safe mode won't stop you for them) |
@@ -104,8 +107,9 @@ across the field keep it running. Actions taken through a menu still charge thei
 Walking and autopilot keep the selected pace; `z` and `Z` deliberately pass time quickly. Aircraft
 and ships use the same clock; naval actions retain their usual ten-second cost.
 
-**Order priority:** the scenario briefing governs the HUD, arrow and Enter. A squad leader can direct
-you among the mission's objectives, or ask for immediate help beside you, without replacing it.
+**Order priority:** the scenario briefing governs the HUD, arrow and Enter. In the ranks, the arrow and
+Enter take you where your section goes in carrying it out (its objective, its flank, its reserve
+position); a squad leader can also ask for immediate help beside you, without replacing the briefing.
 Conflicting errands are marked **Deferred** in `T`, with deadlines paused and no failure penalty
 while higher duty prevents compliance. A newer received order can take precedence only if its issuer
 has equal or greater authority. A headquarters recall names the issuer and the battlefield reason.
@@ -285,7 +289,11 @@ outside to close.
   - take an empty seat, or swap seats;
   - paint your markings on a captured one;
   - from the commander's seat: *crew hold fire* / *fire at will*, *cease fire on that target*,
-    *gunner, traverse to the front*.
+    *gunner, traverse to the front*;
+  - *damage report*: every part and its state, the crew by seat, ammunition, fuel, where she was holed;
+  - from the commander's or gunner's seat, the *point of aim at armour*: where the round will go in
+    (the default), the turret, the hull, or the tracks;
+  - on fire: *fight the fire with the extinguisher* (while it is still small) and *bail out*.
 - Right-click a vehicle for the rest (see [the mouse](#the-mouse-on-the-battlefield)).
 
 **Your seat** decides what you see as well as what you do. The commander sees all round: furthest
@@ -341,8 +349,9 @@ sergeant) fires your rounds himself, and it counts against you.
 ## Command: O, C, R, Y
 
 - **`O`** gives orders to the squad you lead (if you don't lead one, `O` opens `C`). The orders:
-  - movement: Follow me!, Hold here, Advance to..., Assault..., Flank..., Suppress..., Dig in,
-    Ambush, Rally on... (a marked point, or one you pick), Fall back!;
+  - movement: Follow me!, Cover me while I cross (F10), Break contact (F11), Hold here, Advance to...,
+    Assault..., Flank..., Suppress..., Dig in, Ambush, Rally on... (a marked point, or one you pick),
+    Fall back!;
   - fire: fire at will / return fire only / hold your fire;
   - *Give the crew a hand*, when a friendly vehicle close by needs a track or shells;
   - *Command other units...*.

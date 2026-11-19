@@ -38,7 +38,7 @@ def open_top(game, a):
     if z <= 0 or a is None:
         return None
     m = game.map
-    b = m.building_at(a.x, a.y)
+    b = m.building_at(a.x, a.y, a.z)
     if b is None or z < b[1] - 1:
         return None
     styles = m.__dict__.get("_bstyle")
@@ -70,29 +70,36 @@ def tile_at(m, x, y, z=0):
         return None
     if z == 0:
         return m.tile(x, y)
-    b = m.building_at(x, y)
+    b = m.building_at(x, y, z)
     if b is None:
         return None
     arr = plan(m, b[0], z)
     if arr is None:
         return None
     tid = int(arr[x - b[0][0], y - b[0][1]])
+    if not tid and z == -1 and m.tile(x, y).key == "trapdoor":
+        # (a trapdoor let into a floor after the cellar was dug: there is cellar under it, or it's no door)
+        tid = arr[x - b[0][0], y - b[0][1]] = T.ID["floor_stone"]
     return T.DEFS[tid] if tid else None
 
 
-def tid_at(m, x, y, z=0):
-    d = tile_at(m, x, y, z)
-    return d.id if d is not None else -1
-
-
-def floor_under(m, x, y, z):
-    d = tile_at(m, x, y, z)
-    return bool(d is not None and d.walk and not d.key.startswith("floor_hole"))
+# The sill and the roof's edge.  On the ground a man stands behind a window; upstairs the wall line is the
+# position itself: he is at the window, at the parapet, at the loophole he built in it, and that is where the
+# snipers are put.  So these are places to stand on a storey though no boot goes through them on the ground
+# (the tiles say walk=False for the ground's sake).  One rule, asked by everything that moves a man upstairs.
+SILLS = ("upper_window", "upper_window_broken", "parapet", "loophole")
 
 
 def walkable(m, x, y, z):
+    """Can a man step here on this storey?  (A hole counts: step in and you drop.)"""
     d = tile_at(m, x, y, z)
-    return bool(d is not None and (d.walk or d.key in ("floor_hole", "window_broken", "upper_window_broken")))
+    return bool(d is not None and (d.walk or d.key in SILLS))
+
+
+def floor_under(m, x, y, z):
+    """Is there something to stand on here?"""
+    d = tile_at(m, x, y, z)
+    return bool(d is not None and (d.walk or d.key in SILLS) and not d.key.startswith("floor_hole"))
 
 
 def see_through(m, x, y, z):
@@ -112,7 +119,7 @@ def set_at(m, x, y, z, key):
     if z == 0:
         m.set(x, y, key)
         return True
-    b = m.building_at(x, y)
+    b = m.building_at(x, y, z)
     arr = plan(m, b[0], z) if b is not None else None
     if arr is None:
         return False
@@ -223,7 +230,7 @@ def build(m, rect, style, ruin, rng, storeys=None, furn=""):
 def hole(game, x, y, z, big=False):
     """Put a hole in a storey's floor.  Returns the storey if one was opened."""
     m = game.map
-    b = m.building_at(x, y)
+    b = m.building_at(x, y, z)
     if b is None:
         return None
     for zz in ([z] if z else []):
@@ -262,7 +269,7 @@ def fall(game, a, from_z=None):
         dz += 1
     if z > 0:
         nz = z - 1
-        while nz > 0 and tile_at(m, a.x, a.y, nz) is not None and not floor_under(m, a.x, a.y, nz):
+        while nz > 0 and not floor_under(m, a.x, a.y, nz):      # (down until there is something to land on)
             nz -= 1
             dz += 1
         a.z = nz
@@ -271,16 +278,28 @@ def fall(game, a, from_z=None):
         dz += 1
     a.stance = 2
     game.pop_actor_at(a, a.x, a.y, old_z)
-    if a.z == 0:
-        x, y = a.x, a.y
-        if game.soldier_at.get((x, y)) is not None and game.soldier_at[(x, y)] is not a:
-            for dx in (1, -1, 0, 0, 1, 1, -1, -1):
-                for dy in (0, 0, 1, -1, 1, -1, 1, -1):
-                    nx, ny = x + dx, y + dy
-                    if m.in_bounds(nx, ny) and m.walk[nx, ny] and game.soldier_at.get((nx, ny)) is None:
-                        x, y = nx, ny
-                        break
-        a.x, a.y = x, y
+    x, y = a.x, a.y
+    while True:
+        o = game.actor_at(x, y, a.z)
+        if o is None or o is a:
+            break
+        # one step aside, off the man he would have landed on (on whichever storey that is: the store holds
+        # one man to a tile, and the man already there was being written out of it)
+        spot = None
+        for dx, dy in zip((1, -1, 0, 0, 1, 1, -1, -1), (0, 0, 1, -1, 1, -1, 1, -1)):
+            nx, ny = x + dx, y + dy
+            if m.in_bounds(nx, ny) and (m.walk[nx, ny] if a.z == 0 else floor_under(m, nx, ny, a.z)) and \
+                    game.actor_at(nx, ny, a.z) is None:
+                spot = (nx, ny)
+                break
+        if spot is not None:
+            x, y = spot
+            break
+        if a.z <= 0:
+            break                                 # (a crowd on the ground: he lands among them as before)
+        a.z -= 1                                  # no room on that floor: he goes on down past it
+        dz += 1
+    a.x, a.y = x, y
     game.set_actor_at(a, a.x, a.y, a.z)
     game.note_move(a)
     dmg = game.rng.uniform(10, 26) * max(1, dz)
@@ -299,7 +318,6 @@ def fall(game, a, from_z=None):
 def tick(game):
     """Every few seconds: floor holes and failures catch the men standing on them, and the burned-out
     upper floors come down."""
-    from .combat import hit_actor
     m = game.map
     for a in list(game.actors):
         if not a.alive or a.vehicle is not None:
@@ -318,21 +336,11 @@ def tick(game):
                     fall(game, a)
 
 
-def collapse_rect(game, x0, y0, x1, y1, z):
-    """Blow the floor out of a whole room."""
-    for x in range(x0, x1 + 1):
-        for y in range(y0, y1 + 1):
-            hole(game, x, y, z)
-    for a in game.actors:
-        if a.alive and a.z == z and x0 <= a.x <= x1 and y0 <= a.y <= y1:
-            fall(game, a)
-
-
 # ---------------------------------------------------------------- paths between storeys
 def route_cells(game, a, tx, ty):
     """A whole BFS route across a storey (the player's walk-to), or None."""
     m = game.map
-    b = m.building_at(a.x, a.y)
+    b = m.building_at(a.x, a.y, a.z)
     if b is None:
         return None
     x0, y0, bw, bh = b[0]
@@ -374,7 +382,7 @@ def route_cells(game, a, tx, ty):
 def step_path(game, a, tx, ty):
     """A small BFS inside the building's storey to (tx, ty), then one step of it.  None if unreachable."""
     m = game.map
-    b = m.building_at(a.x, a.y)
+    b = m.building_at(a.x, a.y, a.z)
     if b is None or (tx, ty) == (a.x, a.y):
         return None
     rect = b[0]
@@ -409,8 +417,8 @@ def step_path(game, a, tx, ty):
     if goal is None:
         # unreachable: try the stairs on this floor, or a hole to drop through
         st = _stair_near(m, rect, a.x, a.y)
-        if st is not None and st != (a.x, a.y):
-            goal = st
+        if st is not None and st != (a.x, a.y) and st in seen:
+            goal = st                             # (only stairs the search reached: there is a way to walk there)
         else:
             return None
     cur = goal
@@ -426,12 +434,46 @@ def step_path(game, a, tx, ty):
 def _stair_near(m, rect, x, y):
     x0, y0, bw, bh = rect
     best = None
-    for lx in range(x0, x0 + bw):
-        for ly in range(y0, y0 + bh):
+    for lx in range(max(0, x0), min(m.w, x0 + bw)):          # (a house may poke past the edge of the frame)
+        for ly in range(max(0, y0), min(m.h, y0 + bh)):
             if m.tile(lx, ly).key == "stairs":
                 d = abs(lx - x) + abs(ly - y)
                 if best is None or d < best[0]:
                     best = (d, (lx, ly))
+    return best[1] if best else None
+
+
+def trapdoor_in(m, rect):
+    """Where the house's trapdoor is, if it still has one (a shell on it leaves rubble, and no door)."""
+    if rect is None:
+        return None
+    x0, y0, bw, bh = rect
+    tid = T.ID["trapdoor"]
+    for x in range(max(0, x0), min(m.w, x0 + bw)):
+        for y in range(max(0, y0), min(m.h, y0 + bh)):
+            if m.t[x, y] == tid:
+                return (x, y)
+    return None
+
+
+def _way_up(game, a):
+    """The cellar's way out for a man below: the trapdoor, or - the house having come down on it - the
+    nearest place where the fallen floor leaves open ground above."""
+    m = game.map
+    b = m.building_at(a.x, a.y, a.z)
+    if b is None:
+        return None
+    door = trapdoor_in(m, b[0])
+    if door is not None:
+        return door
+    x0, y0, bw, bh = b[0]
+    best = None
+    for x in range(max(0, x0), min(m.w, x0 + bw)):
+        for y in range(max(0, y0), min(m.h, y0 + bh)):
+            if walkable(m, x, y, -1) and m.walk[x, y] and (x, y) not in game.soldier_at:
+                d = max(abs(x - a.x), abs(y - a.y))
+                if best is None or d < best[0]:
+                    best = (d, (x, y))
     return best[1] if best else None
 
 
@@ -467,7 +509,7 @@ def los_clear(game, v, t) -> bool:
     if v.z < 0 or t.z < 0:
         return False                     # a cellar sees nothing but its own
     # different upper storeys of the same building: only down the stairwell
-    bv, bt = m.building_at(v.x, v.y), m.building_at(t.x, t.y)
+    bv, bt = m.building_at(v.x, v.y, v.z), m.building_at(t.x, t.y, t.z)
     if bv is not None and bt is not None and bv[0] == bt[0]:
         st = _stairs_in(m, bv[0])
         if st is None:
@@ -513,54 +555,13 @@ def cover_from(game, target, shooter) -> float:
 
 
 # ---------------------------------------------------------------- AI and player movement
-def move_z(game, a, dx, dy):
-    """A step on an upper floor or in a cellar.  Returns an action cost, or None if blocked; may drop him."""
-    m = game.map
-    nx, ny = a.x + dx, a.y + dy
-    if not m.in_bounds(nx, ny):
-        return None
-    b0 = m.building_at(a.x, a.y)
-    if b0 is None or m.building_at(nx, ny) is None or m.building_at(nx, ny)[0] != b0[0]:
-        if a.is_player:
-            game.msg("You're upstairs: a window or the stairs are the way out.", "info")
-        return None
-    d = tile_at(m, nx, ny, a.z)
-    if d is None:
-        return None
-    if d.key == "upper_window" and a.z > 0:
-        # through a smashed window and out: you drop to the ground
-        pass
-    doorlike = d.key in ("upper_window_broken", "floor_hole")
-    if not (d.walk or doorlike):
-        return None
-    if game.vehicle_at.get((nx, ny)) is not None:
-        return None
-    other = game.soldier_at.get((nx, ny))
-    if other is not None and other is not a and other.z == a.z:
-        return None
-    from . import actions as A
-    c = A.move(game, a, dx, dy)
-    if c is None:
-        return None
-    if d.key == "floor_hole":
-        fall(game, a)
-    elif d.key in ("upper_window_broken",) and a.z > 0:
-        # out of the window: the ground below
-        game.pop_actor_at(a, a.x, a.y, a.z)
-        a.z = 0
-        a.stance = 2
-        game.set_actor_at(a, a.x, a.y, 0)
-        game.note_move(a)
-        if a.is_player:
-            game.msg("You swing out of the window and drop to the street.", "info")
-    return c
+# (a step on a storey is actions.move, which asks `walkable`; the way out over a sill is actions.climb)
 
 
 # ---------------------------------------------------------------- start of battle
 def place_upstairs(game):
     """Defenders' snipers and machine gunners go upstairs - the tower top, the upper windows - where the
     ground cannot see them."""
-    from . import tiles as T_
     m = game.map
     rng = game.rng
     for sq in list(game.squads):
@@ -575,7 +576,7 @@ def place_upstairs(game):
                 (a.role == "rifleman" and rng.random() < 0.12)
             if not keen:
                 continue
-            b = m.building_at(a.x, a.y)
+            b = m.building_at(a.x, a.y, a.z)
             if b is None or b[1] < 2:
                 continue
             st = _stairs_in(m, b[0])
@@ -588,6 +589,8 @@ def place_upstairs(game):
                     continue
                 spot = st
                 top = 1
+            if not floor_under(m, spot[0], spot[1], top):
+                continue                          # (the storeys on the books aren't all still standing)
             game.pop_actor_at(a, a.x, a.y, 0)
             a.x, a.y = spot
             a.z = top
@@ -624,14 +627,25 @@ def ai_act(game, a, vis, sq):
     z = a.z
     order = sq.order.kind if sq is not None else "hold"
     moving = order in ("move", "attack", "assault", "retreat", "flank", "follow", "mount", "regroup", "rally")
+    # a section that's breaking or going back doesn't leave its men at the upstairs windows
+    fleeing = sq is not None and sq.state in ("rout", "retreat")
+    moving = moving or fleeing
     if z < 0:
         if a.suppression < 20 and game.turn - a.ai.get("shelled", -999) > 60:
-            return A.climb(game, a, 1)
+            c = A.climb(game, a, 1)
+            if c:
+                return c
+            # not under the way out: go to it (the trapdoor, or where the floor has fallen in)
+            out = _way_up(game, a)
+            if out is not None and out != (a.x, a.y):
+                c = step_path(game, a, out[0], out[1])
+                if c:
+                    return c
         return 100
     if z == 0:
         # standing at the stairs: get above the ground floor when it's the safer or ordered thing
         if m.tile(a.x, a.y).key == "stairs":
-            b = m.building_at(a.x, a.y)
+            b = m.building_at(a.x, a.y, a.z)
             up = b is not None and b[1] > 1 and tile_at(m, a.x, a.y, 1) is not None and \
                 game.actor_at(a.x, a.y, 1) is None
             if up:
@@ -657,25 +671,38 @@ def ai_act(game, a, vis, sq):
         if d.key in ("stairwell",):
             return A.climb(game, a, -1)
         if burning and game.rng.random() < 0.25:
-            st = _stairs_in(m, m.building_at(a.x, a.y)[0]) if m.building_at(a.x, a.y) else None
+            st = _stairs_in(m, m.building_at(a.x, a.y, a.z)[0]) if m.building_at(a.x, a.y, a.z) else None
             if st:
                 c = step_path(game, a, st[0], st[1])
                 if c:
                     return c
-        if moving and a.suppression < 60:
+        if moving and (a.suppression < 60 or fleeing):
             # follow the squad's business on this floor, or come down to it
-            anc = sq.anchor() if sq is not None else None
-            if anc is not None and m.building_at(*anc) and m.building_at(*anc)[0] == m.building_at(a.x, a.y)[0]:
+            anc = sq.anchor() if sq is not None and not fleeing else None
+            if anc is not None and m.building_at(*anc) and m.building_at(*anc)[0] == m.building_at(a.x, a.y, a.z)[0]:
                 c = step_path(game, a, anc[0], anc[1])
                 if c:
                     return c
-            st = _stairs_in(m, m.building_at(a.x, a.y)[0])
+            st = _stairs_in(m, m.building_at(a.x, a.y, a.z)[0])
             if st and (st[0], st[1]) != (a.x, a.y):
                 c = step_path(game, a, st[0], st[1])
                 if c:
                     return c
             if d.key == "stairwell":
                 return A.climb(game, a, -1)
+            if st is None and z == 1:
+                # the stairs are gone: over a sill and drop
+                if d.key in ("upper_window", "upper_window_broken"):
+                    return A.climb(game, a, -1)
+                x0, y0, bw, bh = m.building_at(a.x, a.y, a.z)[0]
+                sills = [(max(abs(x - a.x), abs(y - a.y)), x, y) for x in range(x0, x0 + bw)
+                         for y in range(y0, y0 + bh)
+                         if getattr(tile_at(m, x, y, z), "key", "") in ("upper_window", "upper_window_broken")]
+                if sills:
+                    _, wx, wy = min(sills)
+                    c = step_path(game, a, wx, wy)
+                    if c:
+                        return c
         return None
     # holding a window: lean into it, keep down between shots
     if z > 0 and d is not None:
@@ -685,7 +712,7 @@ def ai_act(game, a, vis, sq):
             a.stance = 1
         if not vis and not moving and game.rng.random() < 0.02:
             # shift to another window in the same room now and then
-            b = m.building_at(a.x, a.y)
+            b = m.building_at(a.x, a.y, a.z)
             if b is not None:
                 spot = _upper_spot(game, b[0], z, game.rng)
                 if spot and spot != (a.x, a.y):

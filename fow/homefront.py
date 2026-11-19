@@ -276,7 +276,9 @@ def talk(ps, a):
             _consume(p, it)
             a.body.heal_blood(40)
             a.morale = min(100, a.morale + 15)
-            g.sector.homefront["goodwill"] = min(100, g.sector.homefront["goodwill"] + 3)
+            hf = g.sector_for(a).__dict__.get("homefront")      # (their district, not whichever one you stand in)
+            if hf is not None:
+                hf["goodwill"] = min(100, hf["goodwill"] + 3)
             g.msg(f"{a.name} accepts the supplies.", "good")
         elif what == "follow":
             a.ai["following"] = True

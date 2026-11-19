@@ -808,7 +808,7 @@ def _secs_to_dark(game):
 def _send_detector(game, pos):
     """They've a good bearing: a car with a loop aerial and a squad of field police come to look."""
     from .ai import Order
-    from .spawn import edge_band_point, make_squad, pick_vehicle, spot_and_facing
+    from .spawn import arrival_point, make_squad, pick_vehicle, spot_and_facing
     from .data.vehicles import VEHICLES
     from .entities import Vehicle
     p = game.player
@@ -816,7 +816,7 @@ def _send_detector(game, pos):
     nat = game.side_nation(enemy)
     e = game.home_edge(enemy) or {"N": "S", "S": "N", "E": "W", "W": "E"}.get(game.home_edge(p.side) or "S", "N")
     rng = game.rng
-    x, y = edge_band_point(game, e, rng, depth=(1, 4))
+    x, y = arrival_point(game, e, rng, depth=(1, 4))
     try:
         sq = make_squad(game, enemy, nat, "rifle", x, y, name={"germany": "Funkabwehr detachment",
                                                                "japan": "Kempeitai detachment",
@@ -837,7 +837,6 @@ def _send_detector(game, pos):
             game.add_vehicle(v)
             v.squad = sq
             sq.vehicles.append(v)
-    game.squads.append(sq)
     game.brains[enemy].report(None, game.turn, sound=True, x=pos[0], y=pos[1])
     _state(game)["hunt"] = dict(squad=sq.id, pos=pos, turn=game.turn)
     game.emit_sound(x, y, 55, "engine", "a car engine, idling somewhere along the road", enemy, None)
@@ -1117,8 +1116,10 @@ def photograph(ps):
         g.msg(f"Nothing worth a clear frame within {round(reach * 2.2)} yards that you can see." +
               (" The damaged camera needs a closer view." if camera.condition < 1 else ""), "info")
         return
+    from .intelligence import map_origin
+    ox, oy = map_origin(g)                 # (its place in the world: the same post is one frame, wherever the window is)
     for r in got:
-        key = f"{r.get('kind')}@{r['x']},{r['y']}"
+        key = f"{r.get('kind')}@{r['x'] + ox},{r['y'] + oy}"
         what = (r.get("name") or r.get("kind", "position")).replace("_", " ")
         if ms.get("task") == "photograph" and key not in ms.get("shot", []):
             ms["shot"].append(key)

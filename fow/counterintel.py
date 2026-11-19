@@ -69,9 +69,9 @@ def investigate(game, side):
     pos = reports[-1]["pos"]
     patrols = [sq for sq in game.squads if sq.id in st["patrols"] and any(a.active for a in sq.members)]
     if not patrols and len(st["patrols"]) < 3:
-        from .spawn import edge_band_point
+        from .spawn import arrival_point
         edge = game.home_edge(side) or "N"
-        patrols = [checkpoint(game, side, edge_band_point(game, edge, game.rng))]
+        patrols = [checkpoint(game, side, arrival_point(game, edge, game.rng))]    # (where they can walk from)
         patrols = [sq for sq in patrols if sq.members]
     if not patrols:
         return False
@@ -154,7 +154,7 @@ def tick(game):
 
 def infiltrate(game, side):
     from .entities import Actor, Item
-    from .spawn import edge_band_point, place
+    from .spawn import arrival_point, place
     from .data.nations import random_name
     if any(a.ai.get("covert") and a.alive for a in game.actors):
         return
@@ -173,7 +173,7 @@ def infiltrate(game, side):
     a.invent.slots["body"] = Item("civvies")
     a.add_item(Item("forged_papers"))
     a.add_item(Item("time_pencil"))
-    xy = edge_band_point(game, game.home_edge(side) or "N", game.rng)
+    xy = arrival_point(game, game.home_edge(side) or "N", game.rng)       # (on the lived ground, or he never arrives)
     if place(game, a, *xy):
         game.sector.__dict__.setdefault("civilians", []).append(a)
         # First lead is a coarse intercept; security still has to find and identify its owner.

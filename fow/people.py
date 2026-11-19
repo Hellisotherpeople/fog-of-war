@@ -153,6 +153,95 @@ def feeling(game, a) -> str:
         "doesn't know you" if op > -10 else "doesn't like you" if op > -40 else "hates you"
 
 
+# ============================================================================ what he thinks of his leader
+# (keys for the phrase tables; the English here is the fallback until they have lines of their own)
+ABOUT_LEADER = {
+    "about_leader_fine": ["{n}? Best there is. If anybody gets us out of this, he will.",
+                          "I'd follow {n} anywhere. He doesn't spend us for nothing."],
+    "about_leader_ok": ["{n}'s all right. Knows his job. Doesn't take chances he doesn't have to.",
+                        "{n}? He'll do. I've had worse."],
+    "about_leader_bad": ["{n}'s going to get us all killed. Keep that to yourself.",
+                         "Ask the ones he's already lost what they think of {n}."],
+    "about_leader_overpromoted": ["{n} was a good corporal. Somebody should have left him one.",
+                                  "{n} looks at the map like it's in a foreign language."],
+    "about_leader_appointee": ["{n} knows somebody at division. That's how he got us.",
+                               "{n} had a desk a month ago. You can tell."],
+    "about_leader_coward": ["You notice {n} is never where the firing is?",
+                            "First round that comes over, {n} is the first one down and the last one up."],
+    "about_leader_drunk": ["Smell his breath before you follow {n} anywhere.",
+                           "{n}'s canteen isn't water. Everybody knows it."],
+    "about_leader_martinet": ["{n} had us cleaning brass the night before the attack. He'll march us onto a gun "
+                              "by the book.", "With {n} it's the drill, whatever the ground says."],
+    "about_leader_glory": ["{n} wants a medal. We're how he gets it.",
+                           "{n} volunteers us for everything. He's not the one who goes first."],
+    "about_leader_cynic": ["They're all the same. He'll do what they tell him and we'll do the dying."],
+}
+REPUTE = {
+    "repute_natural": ["They say he's the best shot in the company, and he never says a word about it.",
+                       "The section tells stories about him already. Most of them are true."],
+    "repute_dud": ["The section keeps him where he can't hurt anybody.",
+                   "They say he closed his eyes the first time he fired, and hasn't opened them since."],
+    "repute_leader": ["His men would follow him into the sea.", "They say his section has lost fewer men than "
+                      "any in the battalion."],
+    "repute_hopeless": ["His own men don't trust him. You can see it in how slowly they get up.",
+                        "The section has a name for him. Not to his face."],
+    "repute_killer": ["He has more of them to his name than anyone here. Nobody asks him about it."],
+}
+
+
+def _line(a, table, key, **kw):
+    """From the phrase tables when they have this key, else the plain English above (his own dice)."""
+    from .data.phrases import P, lang
+    rng = random.Random(zlib.crc32(f"{a.id}:{key}".encode()))
+    lst = (P.get(key) or {}).get(lang(a.nation)) or (P.get(key) or {}).get("en") or table[key]
+    return rng.choice(lst).format(**kw)
+
+
+def regard(game, a) -> float:
+    """What he thinks of the man who leads his section, -100..100: the section's verdict on him
+    (judgement.verdict: what he has cost them and won them), shaded by the man's own temper."""
+    sq = a.squad
+    if sq is None or sq.leader is None or sq.leader is a:
+        return 0.0
+    r = sq.rep.get("regard")
+    if r is None:
+        from .judgement import standing
+        r = standing(game, sq)
+    return max(-100.0, min(100.0, r + {"cheerful": 6, "grim": -4, "cynical": -10, "keen": 6}.get(
+        life(a)["temper"], 0)))
+
+
+def leader_words(game, a) -> str:
+    """What he says about his section leader when asked: his opinion, and why if he knows why."""
+    ld = a.squad.leader
+    n = ld.last_name
+    if life(a)["temper"] == "cynical":
+        return _line(a, ABOUT_LEADER, "about_leader_cynic", n=n)
+    r = regard(game, a)
+    if r >= 25:
+        return _line(a, ABOUT_LEADER, "about_leader_fine", n=n)
+    if r > -25:
+        return _line(a, ABOUT_LEADER, "about_leader_ok", n=n)
+    flaw = (ld.__dict__.get("gift") or {}).get("flaw")
+    return _line(a, ABOUT_LEADER, f"about_leader_{flaw}" if flaw else "about_leader_bad", n=n)
+
+
+def repute(game, a) -> str | None:
+    """What is said about him, if anything is: the men know who the soldier is and who the passenger is."""
+    from .skills import gift
+    kind = gift(a).get("kind")
+    if a.is_player:
+        return None
+    if kind == "hopeless":
+        sq = a.squad
+        return _line(a, REPUTE, "repute_hopeless") if sq is not None and sq.rep.get("regard", 0) < -20 else None
+    if kind in ("natural", "dud", "leader"):
+        return _line(a, REPUTE, "repute_" + kind)
+    if a.kills >= 6:
+        return _line(a, REPUTE, "repute_killer")
+    return None
+
+
 # ============================================================================ his mate
 def buddy(game, a):
     """His buddy in the section (the man he looks out for, and who looks out for him), or None."""

@@ -515,6 +515,18 @@ class Strategic:
                     u["mortar"] += rng.randint(1, 2)
                     if armor > 0.15:
                         u["tank"] += rng.randint(0, 3)
+                    if "landing" in th.get("special", ()):
+                        # an assault landing's later serials (landing.py): the anti-tank guns, and where the
+                        # army had armour its tanks (some swim, some come in tank craft) and half-tracks
+                        # (and a battalion landing team's worth of rifle companies for a beach this wide: the
+                        # table is fourteen waves long)
+                        u["inf"] += rng.randint(6, 10)
+                        u["mg"] += 1
+                        u["atgun"] += rng.randint(1, 2)
+                        if armor > 0.15:
+                            u["tank"] = max(u["tank"], 2)
+                            u["ht"] += rng.randint(1, 2)
+                            u["td"] += rng.randint(0, 1)
                 continue
             u = s.units[side]
             base = (rng.randint(6, 10) if front else rng.randint(2, 5)) * inten
@@ -631,16 +643,42 @@ class Strategic:
             return self._support_mult(side, kind, current) * self.priority_mult(side, kind, current)
         return self._support_mult(side, kind, current)
 
+    def fleet_ships(self, side, current, classes) -> int:
+        """Ships of a side's fleets standing off within reach of `current` (the landings' forces: landing.py).
+        The war map counts them as it counts batteries and airfields: one sunk is one fewer."""
+        n = 0
+        for f in self.__dict__.get("fleets", ()):
+            if f.side != side or getattr(f, "over", False) or \
+                    abs(f.sec[0] - current.x) + abs(f.sec[1] - current.y) > 4:
+                continue
+            n += sum(1 for s in f.ships if s.alive and not s.ai.get("withdrawn") and s.cls in classes)
+        return n
+
+    def fleet_summary(self, side) -> list[str]:
+        """The fleets and their air groups, for a staff screen: ship by ship, what is afloat."""
+        out = []
+        for f in self.__dict__.get("fleets", ()):
+            if f.side != side:
+                continue
+            for s in f.ships:
+                state = "sunk" if not s.alive else "withdrawn" if s.ai.get("withdrawn") else \
+                    f"{int(100 * max(0, s.hp) / s.st['hp'])}%"
+                air = f", {sum(s.air)} aircraft" if s.air else ""
+                out.append(f"{s.name}: {state}{air}")
+        return out
+
     def _support_mult(self, side, kind, current) -> float:
         if kind == "arty":
             n = 0
             for s in self._around(current, 3):
                 n += len(s.installs(side, "artillery"))
                 n += 0.5 * len(s.installs(side, "depot"))
+            n += 0.5 * self.fleet_ships(side, current, ("bb", "ca", "cl", "dd", "de"))
             return max(0.3, min(1.8, 0.45 + 0.35 * n))
         if kind == "air":
             enemy_aa = sum(len(s.installs(other_side(side), "aa")) for s in self._around(current, 2))
             own_fields = sum(len(s.installs(side, "airfield")) for s in self._around(current, 8))
+            own_fields += self.fleet_ships(side, current, ("cv", "cve"))
             return max(0.2, min(1.5, 1.0 - 0.2 * enemy_aa + 0.15 * own_fields))
         if kind == "supply":
             n = sum(len(s.installs(side, "depot")) for s in self._around(current, 3))
@@ -727,6 +765,7 @@ class Strategic:
                 s = self.at(x, y)
                 if s is not None and s.playable:
                     self.news.append(f"{s.name} is cut off. The {'Allied' if side == ALLIES else 'Axis'} troops there are on their own.")
+        sup.update(self.__dict__.get("beachhead") or {})     # (a beachhead is supplied over its beach)
         self.supply = sup
         return sup
 
@@ -775,6 +814,9 @@ class Strategic:
         return (self.__dict__.get("interdiction") or {}).get((side, s.x, s.y), 0.0)
 
     def supply_of(self, side, s) -> float:
+        bh = self.__dict__.get("beachhead")
+        if bh and (side, s.x, s.y) in bh:
+            return bh[(side, s.x, s.y)]        # over the beach: what the boats bring (landing.py)
         sup = getattr(self, "supply", None)
         if not sup:
             sup = self.compute_supply()
@@ -911,6 +953,8 @@ class Strategic:
         for s in act:
             if s.biome != "sea" or s.control != self.attacker or self.ticks % 2:
                 continue
+            if (s.x, s.y) in self.__dict__.get("landing_hold", ()):
+                continue       # this force goes ashore by its landing table (landing.py), not by the tick
             u = s.units[self.attacker]
             if power(u) < 3:
                 continue
@@ -1131,6 +1175,8 @@ class Strategic:
                     continue
                 if self.is_front(s, side):
                     continue
+                if (s.x, s.y) in self.__dict__.get("landing_hold", ()):
+                    continue      # (afloat off a landing: it goes ashore by the landing table)
                 u = s.units[side]
                 if power(u) < 2:
                     continue

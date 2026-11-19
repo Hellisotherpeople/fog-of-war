@@ -107,9 +107,13 @@ def needs_surgery(b) -> bool:
 def first_aid(game, medic, patient, item=None) -> int | None:
     """The best thing this man can do for that one, right now.  Returns time taken, or None."""
     from .skills import use
+    bleeding = patient.body.bleed_rate()
     cost = _first_aid(game, medic, patient, item)
     if cost:
         use(game, medic, "first_aid", 2.0)
+        if medic is not patient and bleeding >= 1.0 and patient.body.bleed_rate() < bleeding * 0.5:
+            from .skills import learn
+            learn(game, medic, "saved", min(2.0, 0.5 + bleeding / 4.0))     # (a bleed stopped: that one teaches)
     return cost
 
 
@@ -166,8 +170,8 @@ def _first_aid(game, medic, patient, item=None):
     if b.blood < 3800 and medic.medical("plasma"):
         it = medic.medical("plasma")
         b.heal_blood(it.t.power)
-        if b.unconscious > 0:
-            b.unconscious = max(0, b.unconscious // 3)
+        if b.unconscious > 0 and patient.ai.get("surgery") is None:      # (a man on the table stays under: it is
+            b.unconscious = max(0, b.unconscious // 3)                   # the anaesthetic, not the shock)
         A._consume(medic, it)
         game.msg_for(medic, patient, f"hang{'s' if not medic.is_player else ''} a bottle of plasma for {who}", "good")
         return 500

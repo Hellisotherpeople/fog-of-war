@@ -84,6 +84,252 @@ def left_words(game, d) -> str:
             "within the hour" if d < 4500 else "a couple of hours" if d < 3 * 3600 else "hours yet")
 
 
+# ============================================================================ the section's order, in words
+# (what the leader's manoeuvre of the moment is called when it isn't simply going at the objective)
+NOW_WORDS = {"flank": "round their flank", "suppress": "covering fire", "resupply": "draw ammunition first",
+             "ambush": "hold your fire until they're close", "dig": "dig in", "assault": "go in",
+             "regroup": "close up on the leader", "rally": "rally on the leader"}
+
+
+def place_at(game, pos, slack=3):
+    """The named ground at a spot (the objective whose circle it's in), or None."""
+    if pos is None or game.map is None:
+        return None
+    best = None
+    for ob in game.map.objectives:
+        d = math.hypot(ob.x - pos[0], ob.y - pos[1])
+        if d <= ob.radius + slack and (best is None or d < best[0]):
+            best = (d, ob)
+    return best[1] if best is not None else None
+
+
+def known_enemy_objective(game):
+    """The nearest ground the player's side believes isn't ours: what a commander with no plan goes for.
+    (What the side has been told, not the truth: ground taken out of everyone's sight isn't known yet.)"""
+    p, m = game.player, game.map
+    if p is None or m is None:
+        return None
+    from .plan import ob_sector, sector_key
+    here = sector_key(game, p.x, p.y)
+    objs = [o for o in m.objectives if believed_owner(game, o) != p.side]
+    local = [o for o in objs if ob_sector(game, o) == here]
+    objs = local or objs
+    return min(objs, key=lambda o: abs(o.x - p.x) + abs(o.y - p.y)) if objs else None
+
+
+def believed_owner(game, ob):
+    """Who the player has down as holding this ground: what he can see for himself, what he was last
+    told (game.on_objective_taken), and failing those his side's reports."""
+    p = game.player
+    m = game.map
+    if p is not None and m.in_bounds(ob.x, ob.y) and m.visible[ob.x, ob.y] and \
+            math.hypot(ob.x - p.x, ob.y - p.y) <= ob.radius + 12:
+        return ob.owner
+    if "player_knows" in ob.__dict__:
+        return ob.__dict__["player_knows"]
+    rep = ob.__dict__.get("reported_owners") or {}
+    return rep[p.side] if p is not None and rep.get(p.side) is not None else ob.owner if game.turn < 30 else None
+
+
+def objective_stake(game, ob):
+    """Why the player would hear of this objective changing hands: "here" (his section's objective, his
+    sector's fight, or in sight), a sector's name (heard over a radio or as a commander), or None."""
+    p = game.player
+    if p is None or game.map is None:
+        return None
+    from .plan import ob_sector, sector_key
+    sq = p.squad
+    if sq is not None:
+        o = sq.order
+        it = sq.rep.get("intent") or {}
+        objs = game.map.objectives
+        if (o.obj is not None and 0 <= o.obj < len(objs) and objs[o.obj] is ob) or \
+                (it.get("target") is not None and tuple(it["target"]) == ob.pos):
+            return "here"
+        if sq.rep.get("plan_key") is not None and tuple(sq.rep["plan_key"]) == ob_sector(game, ob):
+            return "here"
+    key = ob_sector(game, ob)
+    if key == sector_key(game, p.x, p.y):
+        return "here"
+    d = math.hypot(ob.x - p.x, ob.y - p.y)
+    if d <= ob.radius + 30 or (game.map.in_bounds(ob.x, ob.y) and game.map.visible[ob.x, ob.y]):
+        return "here"
+    if game.command.billet is not None or p.has_tool("radio") or p.has_tool("handradio"):
+        sec = game.strategic.at(*key) if game.strategic is not None else None
+        return sec.name if sec is not None else "the next sector"
+    return None
+
+
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+HELD_COL = {"ours": (140, 200, 255), "theirs": (255, 140, 120), None: (230, 220, 120)}
+
+
+def legend(game) -> list:
+    """The objectives as the map sheet, the minimap and the pencil marks on the view all letter them:
+    [dict(letter, ob, held ("ours"/"theirs"/None for not known), mine (your orders name it), here (in
+    your own sector))]. Your sector's ground comes first and keeps its letters while you're in it; the
+    neighbours' follows, nearest first. One letter each: the window on the moving world holds several
+    sectors' ground, and they used to be A to H over and over on one sheet, 1 to 54 on another."""
+    p, m = game.player, game.map
+    if p is None or m is None or not m.objectives:
+        return []
+    px, py = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
+    c = game.__dict__.get("_legend")
+    key = (game.turn, px, py, id(m), len(m.objectives))
+    if c is not None and c[0] == key:
+        return c[1]
+    from .plan import ob_sector, sector_key
+    here = sector_key(game, px, py)
+    mine = ordered_objective(game)
+    local = [o for o in m.objectives if ob_sector(game, o) == here]
+    local.sort(key=lambda o: (o.__dict__.get("_world_pos") or o.pos)[::-1])     # (north to south, then west to east)
+    rest = sorted((o for o in m.objectives if ob_sector(game, o) != here),
+                  key=lambda o: max(abs(o.x - px), abs(o.y - py)))
+    out = []
+    for k, o in enumerate(local + rest):
+        who = believed_owner(game, o)
+        out.append(dict(letter=LETTERS[k] if k < len(LETTERS) else "+", ob=o,
+                        held="ours" if who == p.side else None if who is None else "theirs",
+                        mine=o is mine, here=k < len(local)))
+    game.__dict__["_legend"] = (key, out)
+    return out
+
+
+def ordered_objective(game):
+    """The objective the player's orders are about: the one the arrow names, or (held in reserve, round
+    a flank, back at the dump) the one his company's plan is going for."""
+    nav = navigation(game)
+    ob = place_at(game, nav[:2], 0) if nav is not None else None
+    if ob is None:
+        from .plan import main_objective
+        ob = main_objective(game)
+    return ob
+
+
+def ground_line(game):
+    """Standing on an objective: what's happening to it, as a man there can tell. (Taking ground was
+    invisible until the shout that it was ours.)"""
+    p, m = game.player, game.map
+    if p is None or m is None or not p.alive or p.state != "ok":
+        return None
+    for ob in m.objectives:
+        if (ob.x - p.x) ** 2 + (ob.y - p.y) ** 2 > ob.radius * ob.radius:
+            continue
+        name = ob.name[:1].upper() + ob.name[1:]
+        if ob.contested:
+            return f"{name}: fought over - they're still in here."
+        if ob.owner == p.side:
+            return f"{name}: ours."
+        if getattr(ob, "capturing_side", None) == p.side:
+            left = max(1, 20 - int(ob.hold_time))
+            return f"{name}: clear of them. Ours in " + (f"{left} s." if _watch(game) else "a moment.")
+        return f"{name}: theirs."
+    return None
+
+
+def squad_words(game, sq) -> dict:
+    """The section's order as its leader would give it to one of his men.
+
+    goal is the standing task (what the section was sent to do); now is the manoeuvre of the moment on
+    the way to it (round a flank, back for ammunition, halted to reorganise).  Only a new goal is a new
+    order: the rest is how the sergeant is going about it, and changes the panel without being announced.
+    """
+    from .ai import order_target
+    m = game.map
+    p = game.player
+    o = sq.order
+    it = sq.rep.get("intent") or {}
+    objs = m.objectives
+    ordered = objs[o.obj] if o.obj is not None and 0 <= o.obj < len(objs) else None
+    target = order_target(game, sq)
+    mission = it.get("mission") if it and it.get("target") is not None else None
+    goal_ob = None
+    if mission is not None:
+        goal_ob = next((b for b in objs if b.pos == tuple(it["target"])), None)
+    if goal_ob is None and ordered is not None:
+        goal_ob = ordered
+        mission = {"attack": "seize", "assault": "seize", "defend": "defend"}.get(o.kind, mission)
+    lead = sq.leader
+    lname = f"{lead.rank_short} {lead.last_name}" if lead is not None else "the leader"
+    goal, now = None, None
+    point, label = target, None
+    issued = it.get("issued", o.issued) if mission is not None else o.issued
+    role_line = True
+    if o.kind == "retreat" or sq.rep.get("withdrawing", 0) > game.turn:
+        goal, label, issued, role_line = "We're pulling out. Fall back.", "Fall back", o.issued, False
+    elif o.kind == "move" and sq.rep.get("relieved", 0) > game.turn:
+        goal, label, issued, role_line = "Relieved. Fall back and rest.", "Fall back and rest", o.issued, False
+    elif o.kind in ("follow", "regroup"):
+        goal, label, issued = f"Stay on {lname}.", f"Stay on {lname}", o.issued
+    elif mission == "reserve":
+        goal, label = "In reserve. Wait here for the word.", "Wait in reserve"
+        if place_at(game, target, 0) is not None and o.kind == "defend" and target != tuple(it["target"]):
+            now = f"up to {place_at(game, target, 0).name} in support"
+            label = f"Support at {place_at(game, target, 0).name}"
+    elif goal_ob is not None:
+        name = goal_ob.name
+        ours = goal_ob.owner == sq.side and (it.get("completed") or o.kind == "defend" or
+                                             believed_owner(game, goal_ob) == sq.side)
+        if mission == "screen":
+            goal, label = f"Outpost at {name}: report, delay, fall back.", f"Outpost at {name}"
+        elif mission == "seize" and not ours:
+            goal, label = f"Take {name}.", f"Take {name}"
+        else:
+            goal, label = f"Hold {name}.", f"Hold {name}"
+        if it.get("halted"):
+            now, label = "hold here while the section reorganises", "Hold here"
+        elif o.drill and ordered is goal_ob:
+            from .doctrine import DRILLS
+            head, _, gloss = DRILLS[o.drill]["label"].partition(":")
+            # ("Stosstrupp: storm party" is said as the gloss; "Deep echelon: first and second" as its name)
+            now = (gloss.strip() if gloss and " " not in head else head).lower()
+        elif ordered is not goal_ob and not (target is not None and place_at(game, target, 0) is goal_ob):
+            now = NOW_WORDS.get(o.kind) or ("hold here for now" if o.kind in ("defend", "hold") else
+                                            "move up" if o.kind == "move" else None)
+            label = (now or label)
+            label = label[:1].upper() + label[1:]
+    else:
+        near = place_at(game, target, 0)
+        where = near.name if near is not None else None
+        goal = {"attack": f"Take {where or 'their position'}.", "assault": f"Assault {where or 'their position'}.",
+                "defend": f"Hold {where or 'this ground'}.", "move": f"Move up to {where}." if where else "Move up.",
+                "hold": "Hold here and keep your eyes open.", "dig": "Dig in here.",
+                "suppress": f"Covering fire on {where or 'their position'}.",
+                "flank": f"Round the flank of {where or 'their position'}.",
+                "ambush": "Ambush: hold your fire until they're close.", "resupply": "Draw ammunition.",
+                "mount": "Mount up.", "dismount": "Dismount.", "rally": f"Rally on {lname}."}.get(o.kind)
+        if goal is None:
+            goal = o.describe(game) + "."
+        label = goal.split(":")[0].rstrip(".")
+    text = goal + (f" Now: {now}." if now else "")
+    detail = None
+    from .plan import for_squad, brief, role_sentence
+    pl, role = for_squad(game, sq)
+    if pl is not None and role is not None and pl.get("main") is not None and plan_current(game, pl):
+        detail = brief(game, pl, sq)
+        if role_line and mission != "reserve":
+            text += " " + role_sentence(game, pl, sq)
+    # as he says it: the place pointed out, the way a sergeant gives it to a man who has no map
+    where = ""
+    if point is not None and p is not None:
+        d = math.hypot(point[0] - p.x, point[1] - p.y)
+        if d >= 8:
+            from .senses import direction_word
+            yd = int(round(d * 2.2 / 50.0) * 50) or 50
+            where = f" That way: {direction_word(point[0] - p.x, point[1] - p.y)}, {yd} yards."
+    say = f"{lname}: '{goal}{where}'"
+    if point is not None:
+        point = (int(point[0]), int(point[1]), label or goal.rstrip("."))
+    return dict(goal=goal, now=now, text=text, detail=detail, say=say, point=point, issued=issued, label=label)
+
+
+def plan_current(game, pl) -> bool:
+    """Whether a plan's ground is still on the map it was made for (a plan made before the window moved
+    names objectives by keys that are gone: it's remade at the commander's next round)."""
+    from .plan import _index
+    return pl.get("main") in _index(game)
+
+
 def book(game) -> list:
     """Received instructions, with authority, governing/active status and reasons; governing order first."""
     from .duty import REWARD, TASK_TEXT
@@ -198,33 +444,31 @@ def book(game) -> list:
     sq = p.squad
     if sq is not None and not sq.player_led and sq.leader is not None and not sq.leader.is_player and \
             game.sector is not None:
-        o = sq.order
-        from .ai import order_target
-        text = o.describe(game)
-        from .plan import for_squad, brief
-        pl, role = for_squad(game, sq)
-        if text and pl is not None and role is not None:
-            text = f"{text}. {brief(game, pl, sq)}"
-        if text:
+        w = squad_words(game, sq)
+        if w["text"]:
             out.append(dict(key="squad", who=f"{sq.leader.full_name}, your {sq.leader.role_name.lower()}",
-                            how=_route(game, sq.leader), text=text, issued=o.issued, due=None,
+                            how=_route(game, sq.leader), text=w["text"], gist=w["goal"], detail=w["detail"],
+                            say=w["say"], issued=w["issued"], due=None,
                             reward="the section's opinion of you; merit for ground taken",
                             penalty="leave the fight without authority and it's desertion", urgent=False,
-                            point=order_target(game, sq), authority=sq.leader.rank))
+                            point=w["point"], authority=sq.leader.rank))
     cmd = game.command
     if cmd.billet is not None or (sq is not None and sq.player_led):
         from . import plan as _plan
-        objs = [o for o in game.map.objectives if o.owner != p.side] if game.map is not None else []
-        ob = min(objs, key=lambda o: abs(o.x - p.x) + abs(o.y - p.y)) if objs else None
-        text = f"Take {ob.name}." if ob is not None else None
-        point = (ob.x, ob.y) if ob is not None else None
-        pl = _plan.for_player(game)
+        text = point = detail = None
+        pl = _plan.for_player(game, whole=True)
         if pl is not None:
-            text, point = pl[0], pl[1] or point
+            text, point, detail = pl
+        else:
+            # no plan has come down: the nearest ground your own side knows the enemy to hold
+            ob = known_enemy_objective(game)
+            if ob is not None:
+                text, point = f"Take {ob.name}.", (ob.x, ob.y, f"Take {ob.name}")
         if text:
             out.append(dict(key="command", who="battalion" if cmd.billet is not None else "company",
                             how="the battalion net" if p.has_tool("radio") else "a runner",
-                            text=text, issued=None, due=None, reward="a reported contribution to the operation",
+                            text=text, detail=detail, gist=text.split(". ")[0],
+                            issued=None, due=None, reward="a reported contribution to the operation",
                             penalty="relieved of your command if it goes badly enough", urgent=False,
                             point=point, authority=12 if cmd.billet is not None else 10))
     field = game.__dict__.get("field_order")
@@ -291,9 +535,11 @@ def _supports(game, order, primary):
         sq = game.player.squad
         if k not in ("take", "hold", "rearguard") or not order["point"]:
             return False
-        if order["key"] == "squad" and sq.order.kind not in (("attack", "assault", "move") if k == "take" else
-                                                            ("defend", "hold", "dig")):
-            return False
+        if order["key"] == "squad":
+            # The section is how a man in the ranks carries out the briefing: its objective, its flank,
+            # its reserve position all support it (scenarios.mission_point sends him there). Only its
+            # running away doesn't.
+            return sq.order.kind != "retreat" and sq.rep.get("withdrawing", 0) <= game.turn
         return any(max(abs(ob.x - order["point"][0]), abs(ob.y - order["point"][1])) <= ob.radius
                    for ob in game.map.objectives if k != "take" or ob.owner != game.player.side)
     if t:
@@ -399,12 +645,63 @@ def summary(game, entries=None):
     return text
 
 
+def panel_text(game, entries=None):
+    """The same order for the side panel, which is narrow and already headed 'Orders': the words only."""
+    entries = book(game) if entries is None else entries
+    primary = next((o for o in entries if o["governing"]), None)
+    if primary is None:
+        return None
+    text = primary["text"]
+    chosen = next((o for o in entries if o["active"]), None)
+    if chosen is not None and chosen["key"] != primary["key"]:
+        text += f" Local action: {chosen['text']}"
+    return text
+
+
+def announcement(game, entries=None):
+    """(what's said when the governing order changes, the part of it whose change makes it a new order).
+
+    A section's order is announced in its leader's voice, and only when the task itself changes: his
+    manoeuvres on the way to it show in the panel without the whole order being read out again.
+    """
+    entries = book(game) if entries is None else entries
+    primary = next((o for o in entries if o["governing"]), None)
+    if primary is None:
+        return None, None
+    chosen = next((o for o in entries if o["active"]), None)
+    local = f" Local action: {chosen['text']}" if chosen is not None and chosen["key"] != primary["key"] else ""
+    task = (primary["key"], primary.get("gist") or primary["text"], local)
+    if primary["key"].startswith("duty:") and not local:
+        return False, task             # (the man shouted it at you himself a moment ago: duty.give)
+    said = primary.get("say") or f"ORDERS ({primary['authority_name']}): {primary['text']}"
+    return said + local, task
+
+
+# the first word of a destination's label that is already an instruction ("Take the church"): Enter says
+# it as it stands; anything else is a place, and Enter says "move to" it
+_VERBS = ("take", "hold", "report", "return", "search", "collect", "stay", "fall", "draw", "round", "wait",
+          "covering", "support", "outpost", "move", "go", "dig", "close", "rally", "relieved", "assault")
+
+
+def instruction(label) -> str:
+    """What Enter will do about a destination, from its label (names keep their capitals)."""
+    label = (label or "").strip().rstrip(".")
+    if not label:
+        return "move toward your objective"
+    low = label[:1].lower() + label[1:]
+    if low.split(" ")[0].lower() in _VERBS:
+        return low
+    if low.startswith("the "):
+        return "move to " + low
+    return "move to the " + low
+
+
 def navigation(game):
     o = active(game)
     if o is None or o["point"] is None:
         return None
     pt = o["point"]
-    label = pt[2] if len(pt) > 2 else o["text"].split("!")[0].split(".")[0]
+    label = pt[2] if len(pt) > 2 else (o.get("gist") or o["text"]).split("!")[0].split(".")[0]
     return int(pt[0]), int(pt[1]), label
 
 
@@ -415,7 +712,12 @@ def execution_signature(game):
         return None
     key = o["key"]
     detail = o["text"]
-    if key == "base":
+    if key in ("squad", "command"):
+        # (the task and where it sends you: the sergeant's change of manoeuvre moves the point, and that
+        # stops a walk; a reworded plan doesn't)
+        point = o["point"]
+        detail = (o.get("gist"), point[2] if point is not None and len(point) > 2 else None)
+    elif key == "base":
         bo = game.base_order
         detail = (bo.get("kind"), bo.get("stage"), bo.get("sector"))
     elif key == "mission":
@@ -521,13 +823,15 @@ def pause_deadline(game, task, blocked):
     task["_priority_paused"] = blocked
 
 
-def compliance_pause(game, task, blocked=False, *, working=False, point=None):
+def compliance_pause(game, task, blocked=False, *, working=False, point=None, excuse=None):
     """A deadline measures neglect, not time spent obeying or surviving an interruption."""
     p = game.player
     reason = "higher-priority orders" if blocked else None
     safety = None
     if not p.body.conscious or p.downed:
         safety = "incapacitated"
+    elif excuse:
+        safety = excuse
     elif p.suppression > 8 or game.turn - p.hit_turn < 30:
         safety = "taking cover under fire"
     else:

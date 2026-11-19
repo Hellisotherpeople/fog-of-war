@@ -3,7 +3,8 @@
 A company cannot fight for ever.  The field kitchen at the dump is a real cook with real rations, and men
 down from the line get a hot meal and their canteens filled before they go back.  A section that has been
 in it too long, is blown, and is down to a handful is relieved by a fresh one when there is a fresh one to
-spare - the fresh men take over the ground and the fought-out men walk back.
+spare - the fresh men take over the ground and the fought-out men walk back.  It is done in a lull: nobody
+changes over in the open with the enemy shooting, so the ground has to have been quiet a quarter of an hour.
 
 Everything is counted: the rations come off the sector's food, the relieving section has to exist and be
 nearby.  Relief is for AI-led sections on both sides; the player's own section is relieved by its chain of
@@ -15,7 +16,7 @@ from .constants import SIDES
 
 FEED_RADIUS = 9
 FED_TURNS = 3600
-ROTATE_CONTACT = 900          # a quarter of an hour under fire
+ROTATE_LULL = 900             # a quarter of an hour since they were last shot at: a relief is not made under fire
 ROTATE_REST = 1800            # and the relief holds for half an hour before it can be swapped again
 
 
@@ -52,9 +53,15 @@ def feed(game) -> None:
                 sec = game.sector_for(m)
                 if stores(sec, side)["food"] < 0.1 or not take(sec, side, "food", 0.1):
                     break
-                need = m.ai.setdefault("needs", dict(hunger=0., thirst=0., infection=0.))
+                from .needs import of as _needs_of, tally as _tally
+                need = _needs_of(m)
                 need["hunger"] = max(0.0, need["hunger"] - 30)
                 need["thirst"] = max(0.0, need["thirst"] - 15)
+                can = m.find(lambda i: i.t.tool == "canteen")
+                if can is not None:
+                    can.uses = max(can.uses, can.t.uses)      # (and the canteens are really filled)
+                if not m.is_player:
+                    _tally(game, "kitchen")
                 m.morale = min(100.0, m.morale + 1.5)
                 m.fatigue = max(0.0, m.fatigue - 0.5)
                 m.ai["fed_turn"] = game.turn
@@ -67,27 +74,45 @@ def feed(game) -> None:
                              f"'Get it down you. You've got ten minutes.'", "good")
 
 
+def _resting(game, sq) -> bool:
+    """Swapped within the last half hour (rep["relieved"] is the turn the rest ends)."""
+    return sq.rep.get("relieved", 0) > game.turn
+
+
+def _line(sq) -> bool:
+    """A section of the line: not the aid post, the staff or the stores (three men at full strength look
+    fought out to a count, and a surgeon sent up to hold a hedge is no relief), and not a crew with its gun."""
+    return sq.kind not in ("staff", "rear", "aid", "supply", "hq") and not sq.vehicles and \
+        not sq.__dict__.get("convoy") and not sq.__dict__.get("no_count")
+
+
 def rotate(game) -> None:
     """A section that has had enough is relieved by a fresh one, if there is one."""
     for side in SIDES:
         idle = [q for q in game.squads if q.side == side and q.members and not q.gone and not q.player_led and
+                _line(q) and
                 q.order.kind in ("hold", "defend", "idle") and q.anchor() is not None and
                 q.strength() >= 5 and q.__dict__.get("initial", 0) and q.morale > 35 and
-                game.turn - q.last_contact > 120 and not q.rep.get("relieved")]
+                game.turn - q.last_contact > 120 and not _resting(game, q)]
         if not idle:
             continue
         for sq in list(game.squads):
-            if sq.side != side or not sq.members or sq.gone or sq.player_led or sq.rep.get("relieved"):
+            if sq.side != side or not sq.members or sq.gone or sq.player_led or _resting(game, sq) or \
+                    not _line(sq):
                 continue
-            if game.turn - sq.last_contact < ROTATE_CONTACT:
-                continue
+            if game.turn - sq.last_contact < ROTATE_LULL:
+                continue                              # (still in it, or only just out: they hold till it is quiet)
             if sq.strength() > max(3, sq.__dict__.get("initial", 9) * 0.5):
                 continue
             anc = sq.anchor()
             if anc is None:
                 continue
-            fresh = min(idle, key=lambda q: max(abs(q.anchor()[0] - anc[0]), abs(q.anchor()[1] - anc[1])))
-            if max(abs(fresh.anchor()[0] - anc[0]), abs(fresh.anchor()[1] - anc[1])) > 45:
+            others = [q for q in idle if q is not sq and q.kind == sq.kind]   # (its own kind, and not itself)
+            if not others:
+                continue
+            fresh = min(others, key=lambda q: max(abs(q.anchor()[0] - anc[0]), abs(q.anchor()[1] - anc[1])))
+            back = fresh.anchor()
+            if max(abs(back[0] - anc[0]), abs(back[1] - anc[1])) > 45:
                 continue
             # swap them over: the fresh section takes the ground and the order
             from .ai import Order
@@ -95,7 +120,7 @@ def rotate(game) -> None:
                                 radius=sq.order.radius, issued=game.turn, roe=sq.order.roe)
             fresh.arrived = False
             fresh.rep["relieved"] = game.turn + ROTATE_REST
-            sq.order = Order("move", target=anc, radius=8, issued=game.turn)
+            sq.order = Order("move", target=back, radius=8, issued=game.turn)     # (back to where the fresh men were)
             sq.arrived = False
             sq.rep["relieved"] = game.turn + ROTATE_REST
             sq.rep["relieved_by"] = fresh.id

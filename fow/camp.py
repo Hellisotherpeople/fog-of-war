@@ -15,7 +15,6 @@ Nothing here is numbered from a single camp.
 """
 from __future__ import annotations
 
-import math
 
 from . import tiles as T
 
@@ -28,7 +27,6 @@ def _t(game, key):
 
 def build(game, kind="pow"):
     """A compound in the rear: wire on a rectangle, a gate, huts, a tower, and a road out."""
-    from . import mapgen
     m = game.map
     rng = game.rng
     p = game.player
@@ -97,7 +95,17 @@ def populate(game, n):
         a.ai["camp_prisoner"] = True
         a.ai["camp_role"] = "labour"
         a.role = "prisoner"
+        # A man behind the wire is a prisoner in the game's one sense of the word: hands up, disarmed,
+        # searched and under guard.  (As an armed-looking enemy "ok" in the compound he was a target for
+        # every rifle on the guards' side, a contact, and a man standing on the objective.)
+        a.state = "surrendered"
+        a.stance = 0
         a.weapon = None
+        for it in list(a.inv):
+            if it.t.kind in ("gun", "grenade", "mag", "ammo", "clip", "explosive"):
+                a.remove_item(it)
+        a.ai["pw_order"] = "stay"
+        a.ai["guarded"] = a.ai["searched"] = True
         x, y = rng.randint(x0 + 2, x0 + w - 2), rng.randint(y0 + 2, y0 + h - 2)
         if place(game, a, x, y, 3):
             c["prisoners"] += 1
@@ -106,6 +114,10 @@ def populate(game, n):
         a = make_soldier(game, game.player.nation, "rifleman", rank=1)
         a.ai["camp_guard"] = True
         a.role = "guard"
+        if i == 0:
+            for o in game.actors:
+                if o.ai.get("camp_prisoner"):
+                    o.ai["captor"] = a.id             # (the camp holds them; nobody need be sent to collect them)
         place(game, a, rng.choice((x0 + 2, x1 - 2)), rng.randint(y0 + 2, y1 - 2), 3)
     c["next"] = game.turn + 90
 

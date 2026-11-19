@@ -98,7 +98,6 @@ def _ring(con, cam, c, r, col):
 
 
 def _line(con, cam, a, b, col, stale):
-    import math
     d = max(abs(b[0] - a[0]), abs(b[1] - a[1]))
     for i in range(1, d, 2):
         x = int(round(a[0] + (b[0] - a[0]) * i / d))

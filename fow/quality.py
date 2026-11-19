@@ -70,10 +70,6 @@ def color(t) -> tuple:
     return COLOR[tier(t)]
 
 
-def rarity_color(t) -> tuple:
-    return RARE_COLOR[rarity(t)]
-
-
 def better(a, b) -> int:
     """-1 if gun a is worse than b, 1 if better (by a useful margin), else 0."""
     if a is None:

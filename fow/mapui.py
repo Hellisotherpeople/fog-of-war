@@ -11,7 +11,7 @@ import tcod.event as E
 
 from . import marks as MK
 from . import tiles as T
-from .constants import SCREEN_H, SCREEN_W, UI_DIM, UI_HI, UI_SEL_BG, UI_TEXT
+from .constants import SCREEN_H, SCREEN_W, UI_DIM, UI_HI, UI_TEXT
 from .senses import player_can_see_actor
 
 
@@ -112,11 +112,12 @@ class MapState:
                 continue
             con.print(ox + x - self.vx0, oy + y - self.vy0, "▮",
                       fg=(120, 190, 255) if v.side == p.side else (255, 95, 75))
-        if p.has_tool("map") is not None:
-            for i, o in enumerate(m.objectives):
-                if not (self.vx0 <= o.x < self.vx0 + vw and self.vy0 <= o.y < self.vy0 + vh):
-                    continue
-                con.print(ox + o.x - self.vx0, oy + o.y - self.vy0, "ABCDEFGH"[i % 8], fg=(250, 220, 120))
+        legend = self._objectives() if p.has_tool("map") is not None else []
+        for letter, o, who, mine in legend:
+            if not (self.vx0 <= o.x < self.vx0 + vw and self.vy0 <= o.y < self.vy0 + vh):
+                continue
+            con.print(ox + o.x - self.vx0, oy + o.y - self.vy0, letter, fg=(20, 20, 20) if mine else self._held_col(who),
+                      bg=(250, 220, 120) if mine else None)
         for x, y, mk in MK.on_map(g, p.side):
             if not (self.vx0 <= x < self.vx0 + vw and self.vy0 <= y < self.vy0 + vh):
                 continue
@@ -144,16 +145,22 @@ class MapState:
             glyph, name, _c = MK.KINDS[mk["kind"]]
             label = f"{name} '{mk['note']}'" if mk.get("note") else name
             con.print(sx, 2 + i, f"{glyph} {label[:14]}  {d * 2}m ({x},{y})"[:29], fg=MK.color(mk, g.turn))
-        y = 2 + min(len(rows), room)
-        if p.has_tool("map") is not None and m.objectives and y < SCREEN_H - 7:
+        y = 2 + max(1, min(len(rows), room)) + 1      # (below the marks, or below "None yet", with a gap)
+        if legend and y < SCREEN_H - 7:
             con.print(sx, y, "OBJECTIVES", fg=UI_HI)
+            con.print(sx + 11, y, "ours", fg=self._held_col(p.side))
+            con.print(sx + 16, y, "theirs", fg=self._held_col("x"))
+            con.print(sx + 23, y, "?", fg=self._held_col(None))
             y += 1
-            for i, o in enumerate(m.objectives):
+            for letter, o, who, mine in legend:
                 if y >= SCREEN_H - 4:
                     break
                 d = max(abs(o.x - px), abs(o.y - py))
-                col = (140, 200, 255) if o.owner == p.side else (255, 140, 120) if o.owner else (230, 220, 120)
-                con.print(sx, y, f"{'ABCDEFGH'[i % 8]} {o.name[:18]}  {d * 2}m"[:29], fg=col)
+                tail = f" {d * 2}m"
+                name = o.name[4:] if o.name.startswith("the ") else o.name
+                room = 29 - 2 - len(tail) - (2 if mine else 0)
+                con.print(sx, y, f"{letter} {name[:room]}{tail}" + (" <" if mine else ""),
+                          fg=self._held_col(who), bg=(60, 52, 24) if mine else None)
                 y += 1
         # the edge of the sheet
         con.print(1, SCREEN_H - 4, MK.LINE + "  × / ▮ last seen", fg=UI_DIM)
@@ -169,6 +176,22 @@ class MapState:
             con.print(2, SCREEN_H - 5, self.note[:SCREEN_W - 4], fg=(240, 190, 120))
 
     # ---------------------------------------------------------------- input
+    @staticmethod
+    def _held_col(who, side=None):
+        return (230, 220, 120) if who is None else (255, 140, 120) if who == "x" else (140, 200, 255)
+
+    def _objectives(self):
+        """[(letter, objective, 'ours'-side / "x" for theirs / None for not known, whether your orders name it)],
+        nearest first. The moving window holds several sectors' ground (and several churches): each gets
+        its own letter, the nearest A, and the one your orders send you to is picked out. Who holds what is
+        what you've seen, been told or had reported, not the truth of it. (orders.legend: the same letters
+        as the minimap and the pencil marks on the view.)"""
+        g = self.game
+        p = g.player
+        from .orders import legend
+        return [(e["letter"], e["ob"], p.side if e["held"] == "ours" else None if e["held"] is None else "x",
+                 e["mine"]) for e in legend(g)]
+
     def _speak(self):
         """For a screen reader: the cursor's ground and the marks on it, nothing more."""
         if not (getattr(self.app, "settings", None) or {}).get("screen_reader"):
@@ -200,8 +223,10 @@ class MapState:
         for label, x, y in m.labels:
             if m.in_bounds(x, y) and m.explored[x, y]:
                 out.append((label, (x, y), "on the ground", UI_TEXT))
-        for i, o in enumerate(m.objectives):
-            out.append((f"Objective {'ABCDEFGH'[i % 8]}", (o.x, o.y), "objective", (250, 220, 120)))
+        if g.player.has_tool("map") is not None:
+            for letter, o, who, mine in self._objectives():
+                out.append((f"{letter} {o.name}", (o.x, o.y), "your orders" if mine else "objective",
+                            (250, 220, 120)))
         for x, y, mk in MK.on_map(g, g.player.side):
             out.append((MK.KINDS[mk["kind"]][1].title(), (x, y), "your mark", MK.KINDS[mk["kind"]][2]))
 
@@ -287,8 +312,8 @@ class MapState:
 
     def _proposals(self):
         """The obvious places: objectives, then your rally points."""
-        m = self.game.map
-        out = [(f"Objective {'ABCDEFGH'[i % 8]}", (o.x, o.y)) for i, o in enumerate(m.objectives)]
+        out = [(f"{letter} {o.name}", (o.x, o.y)) for letter, o, _w, _m in self._objectives()] \
+            if self.game.player.has_tool("map") is not None else []
         out += [("Rally point", (x, y)) for x, y, mk in MK.on_map(self.game, self.game.player.side)
                 if mk["kind"] == "rally"]
         return out

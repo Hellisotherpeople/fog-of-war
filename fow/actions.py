@@ -49,34 +49,45 @@ def climb(game, a, dz: int) -> int | None:
     m = game.map
     t = m.tile(a.x, a.y).key
     z = a.z
-    b = m.building_at(a.x, a.y)
+    b = m.building_at(a.x, a.y, a.z)
     from . import floors as FLOORS
     if a.vehicle is not None or a.carrying is not None:
         return None
     here = FLOORS.tile_at(m, a.x, a.y, z)
     at_stair = t == "stairs" or (here is not None and here.key == "stairwell")
+    nz = None
+    dug = False
     if dz > 0:
         if z < 0 and t == "trapdoor":
-            a.z = 0
+            nz = 0
+        elif z < 0 and m.walk[a.x, a.y] and FLOORS.trapdoor_in(m, b[0] if b is not None else None) is None:
+            nz, dug = 0, True                     # the trapdoor went with the house: out where the floor has fallen in
         elif z >= 0 and at_stair and b is not None and z < b[1] - 1:
-            a.z = z + 1
+            nz = z + 1
         elif z == 0 and t in ("window_broken", "window") and b is not None and b[1] > 1 and \
                 FLOORS.walkable(m, a.x, a.y, 1):
-            a.z = 1
-        else:
-            return None
+            nz = 1
     else:
         if z > 0 and at_stair:
-            a.z = z - 1
+            nz = z - 1
         elif z > 0 and here is not None and here.key in ("upper_window_broken", "upper_window"):
-            a.z = 0
-            a.stance = 2
-            if a.is_player:
-                game.msg("You get out over the sill and drop.", "info")
-        elif z == 0 and t == "trapdoor":
-            a.z = -1
-        else:
-            return None
+            nz = 0
+        elif z == 0 and t == "trapdoor" and FLOORS.tile_at(m, a.x, a.y, -1) is not None:
+            nz = -1                               # (only where there is a cellar under it)
+    if nz is None:
+        return None
+    o = game.actor_at(a.x, a.y, nz)
+    if o is not None and o is not a:
+        if a.is_player:
+            game.msg("Somebody is standing in the way.", "info")
+        return None                               # (one man to a tile, on every storey)
+    a.z = nz
+    if z > 0 and nz == 0 and not at_stair:
+        a.stance = 2
+        if a.is_player:
+            game.msg("You get out over the sill and drop.", "info")
+    if dug and a.is_player:
+        game.msg("The trapdoor is gone. You haul yourself out through the fallen floor.", "info")
     game.pop_actor_at(a, a.x, a.y, z)
     game.set_actor_at(a, a.x, a.y, a.z)
     a.stance = min(a.stance, 1)
@@ -84,7 +95,7 @@ def climb(game, a, dz: int) -> int | None:
     if a.is_player:
         game.msg(f"You {'climb' if a.z > z else 'go down'} to {floor_word(game, a)}.", "info")
         game.player_fov()
-    return 400 if abs(a.z - z) else 100
+    return (900 if dug else 400) if abs(a.z - z) else 100
 
 
 def move(game, a, dx: int, dy: int, allow_swap=True):
@@ -97,8 +108,12 @@ def move(game, a, dx: int, dy: int, allow_swap=True):
     z = a.z
     from . import floors as FLOORS
     if z != 0:
-        b0 = m.building_at(a.x, a.y)
-        if b0 is None or m.building_at(nx, ny) is None or m.building_at(nx, ny)[0] != b0[0]:
+        b0 = m.building_at(a.x, a.y, a.z)
+        b1 = m.building_at(nx, ny, z)
+        # (the same house - or the next one where the two share the tile: a party wall belongs to both)
+        if b0 is None or b1 is None or (b1[0] != b0[0] and FLOORS.plan(m, b0[0], z) is not None and not (
+                b0[0][0] <= nx < b0[0][0] + b0[0][2] and b0[0][1] <= ny < b0[0][1] + b0[0][3]
+                and FLOORS.plan(m, b0[0], z)[nx - b0[0][0], ny - b0[0][1]])):
             if a.is_player:
                 game.msg("You're upstairs: the stairwell or the stairs are the way back down (>).", "info")
             return None
@@ -114,21 +129,26 @@ def move(game, a, dx: int, dy: int, allow_swap=True):
         m.refresh()
         game.emit_sound(nx, ny, 20, "door", "a door creaking open", a.side, a)
         return 100
-    if not T.WALK[tid]:
-        return None
+    if not (FLOORS.walkable(m, nx, ny, z) if z != 0 else T.WALK[tid]):
+        return None                               # (upstairs the sill and the parapet are places to stand)
     if game.vehicle_at.get((nx, ny)) is not None:
         return None
     other = game.actor_at(nx, ny, z)
     if other is not None and other is not a:
-        own_pw = a.is_player and other.state == "surrendered" and other.ai.get("captor") == a.id and not other.downed
+        # (a prisoner on his feet makes way: for you if he is yours, and for any armed man of the side that
+        # holds him - an escort boxed in by its own column of prisoners stood there till the war ended)
+        own_pw = other.state == "surrendered" and not other.downed and \
+            (other.ai.get("captor") == a.id if a.is_player else other.side != a.side and a.state == "ok")
         if not own_pw and (not allow_swap or (other.side != a.side and not other.ai.get("civilian")) or other.is_player or (
                 not other.active and not other.downed)):
             return None
         # swap places with a friendly (but not back and forth)
         if other.downed and not a.is_player:
             return None
-        if not a.is_player and (other.ai.get("swapped", -9) >= game.turn - 2 or a.ai.get("swapped", -9) >= game.turn - 2):
-            return None
+        lead = a.squad is not None and a.squad.leader is a and other.squad is a.squad
+        if not a.is_player and not lead and (other.ai.get("swapped", -9) >= game.turn - 2 or
+                                             a.ai.get("swapped", -9) >= game.turn - 2):
+            return None                           # (his own men make way for a section leader, every time)
         a.ai["swapped"] = game.turn
         other.ai["swapped"] = game.turn
         game.set_actor_at(other, a.x, a.y, z)
@@ -136,6 +156,9 @@ def move(game, a, dx: int, dy: int, allow_swap=True):
         other.x, other.y = a.x, a.y
         a.x, a.y = nx, ny
         a.moved_turn = game.turn
+        for o in (a, other):                      # (neither of them is still laid on anything, or on his bipod)
+            o.deployed = False
+            o.aim_turns = 0
         game.note_move(a)
         game.note_move(other)
         return int(150 * STANCE_MOVE[a.stance])
@@ -175,14 +198,7 @@ def move(game, a, dx: int, dy: int, allow_swap=True):
     a.aim_turns = 0
     if z != 0 and T.DEFS[tid].key == "floor_hole":
         FLOORS.fall(game, a)
-    elif z != 0 and T.DEFS[tid].key == "upper_window_broken" and game.rng.random() < 0.12:
-        game.pop_actor_at(a, nx, ny, z)
-        a.z = 0
-        a.stance = 2
-        game.set_actor_at(a, nx, ny, 0)
-        game.note_move(a)
-        if a.is_player:
-            game.msg("You swing out of the window and drop to the street.", "info")
+    # (a man who steps up to a smashed window stays in the room: going out over the sill is `climb`, and his choice)
     a.stats["distance"] += 1
     if a.carrying is not None:
         c = a.carrying
@@ -298,6 +314,8 @@ def reload(game, a, weapon=None, speed=False) -> int | None:
                 game.msg(f"You fumble with the {w.t.name}'s unfamiliar catch before it gives.", "info")
             cost = int(cost * slow(a, w.t))
             learn(game, a, w.t, 0.025)
+        from .skills import handling_mult
+        cost = int(cost * handling_mult(a))        # drilled hands, or cold and clumsy ones
     return cost
 
 
@@ -319,7 +337,9 @@ def unjam(game, a) -> int:
     from .familiar import learn, level, slow
     f = level(a, w.t)
     learn(game, a, w.t, 0.03)
-    if game.rng.random() < 0.7 * (0.5 + 0.5 * f):
+    from .skills import handling_mult
+    hm = handling_mult(a)                          # (immediate action is a drill: the trained clear it first time)
+    if game.rng.random() < min(0.95, 0.7 * (0.5 + 0.5 * f) / hm):
         w.jammed = False
         if a.is_player:
             game.msg(f"You clear the jam in your {w.t.name}.", "info")
@@ -328,7 +348,7 @@ def unjam(game, a) -> int:
     elif a.is_player:
         game.msg("You work the action. Still stuck." if f > 0.5 else
                  "You work the action - or what you think is the action. Still stuck.", "warn")
-    return int(game.rng.randint(120, 260) * slow(a, w.t))
+    return int(game.rng.randint(120, 260) * slow(a, w.t) * hm)
 
 
 def cycle_mode(a) -> str:
@@ -399,6 +419,8 @@ def _throw(game, a, item, tx, ty, cook=0):
     # scatter
     sig = 0.35 + dist * 0.06 + (8 - a.skill) * 0.09 + a.suppression / 45 if launch else \
         0.5 + dist * 0.09 + (8 - a.skill) * 0.12 + a.suppression / 35
+    from .skills import throw_mult
+    sig *= throw_mult(a)                           # a practised arm; a shaking one
     if a.stance == 2:
         sig += 0.6
     lx = int(round(tx + rng.gauss(0, sig)))
@@ -442,8 +464,8 @@ def _throw(game, a, item, tx, ty, cook=0):
     thrown = a.remove_item(item, 1) if item.count > 1 else a.remove_item(item)
     thrown.count = 1
     lz = 0
-    if a.z and m.building_at(a.x, a.y) is not None and m.building_at(*land) is not None and \
-            m.building_at(*land)[0] == m.building_at(a.x, a.y)[0]:
+    if a.z and m.building_at(a.x, a.y, a.z) is not None and m.building_at(*land) is not None and \
+            m.building_at(*land)[0] == m.building_at(a.x, a.y, a.z)[0]:
         from . import floors
         if floors.tile_at(m, land[0], land[1], a.z) is not None:
             lz = a.z
@@ -485,6 +507,8 @@ def place_charge(game, a, item, x, y) -> int | None:
         return None
     placed = a.remove_item(item, 1) if item.count > 1 else a.remove_item(item)
     placed.count = 1
+    from .anim import note
+    note(game, "charge", x, y, a.id)              # (for the screen only: anim.py)
     if a.is_player:
         a.ai["last_charge"] = game.turn
     if a.z and game.map.building_at(a.x, a.y) is not None:
@@ -566,7 +590,7 @@ def pick_up(game, a, patient) -> int | None:
     """Take a casualty over your shoulder (or by the webbing) to drag him out."""
     if a.carrying is not None or patient is a or patient.vehicle is not None or a.vehicle is not None:
         return None
-    if max(abs(a.x - patient.x), abs(a.y - patient.y)) > 1 or not patient.alive:
+    if max(abs(a.x - patient.x), abs(a.y - patient.y)) > 1 or not patient.alive or patient.z != a.z:
         return None
     if patient.ai.get("carried_by") is not None or patient.ai.get("surgery") is not None:
         return None
@@ -948,6 +972,8 @@ def cut_wire(game, a, x, y) -> int | None:
         return None
     m.set(x, y, "dirt")
     m.refresh()
+    from .anim import note
+    note(game, "wire", x, y, a.id)                # (for the screen only: anim.py)
     game.emit_sound(x, y, 18, "wire", "the snip of wire cutters", a.side, a)
     return int(300 / max(.15, a.has_tool("wirecutters").condition))
 
@@ -1040,6 +1066,8 @@ def enter_vehicle(game, a, v) -> int | None:
         return None
     if v.near(a.x, a.y) > 1:
         return None
+    if a.z or a.carrying is not None:
+        return None                              # (not from an upper window or a cellar, nor with a man on his back)
     cap = v.vt.seats
     if a.role == "tank_crew" or v.crew == 0 or v.abandoned:
         # crew position

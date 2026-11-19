@@ -14,6 +14,7 @@ def cemetery():
     g = scene()
     ob = Objective("the cemetery", 30, 30, radius=10)
     ob.owner = g.player.side
+    ob.__dict__["changed_turn"] = g.turn       # (it has changed hands since the start-line briefing, unreported)
     g.map.objectives = [ob]
     g.map.__dict__.pop("objective_reports", None)
     move(g, g.player, (30, 34))
@@ -45,7 +46,7 @@ def test_section_recognizes_capture_outside_five_tiles_without_radio_or_duplicat
     ai.squad_update(g, sq)
     assert sq.order.kind == "defend" and sq.order.obj == 0 and sq.arrived
     assert sq.order.roe == "return" and sq.rep["intent"]["completed"]
-    assert [(o["key"], o["text"]) for o in orders.book(g)] == [("squad", "Hold the cemetery")]
+    assert [(o["key"], o["text"]) for o in orders.book(g)] == [("squad", "Hold the cemetery.")]
     assert intelligence.objective_owner(g, sq.side, 0) is None
     for _ in range(3):
         intent.update(g, sq)

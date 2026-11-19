@@ -32,8 +32,13 @@ COMMANDO_NAME = {"uk": "Commando", "usa": "Ranger", "ussr": "razvedchiki", "aust
 def _state(game):
     st = game.__dict__.get("threat")
     if st is None or st.get("sector") != (game.sector.x, game.sector.y):
+        old = st
         st = game.threat = dict(sector=(game.sector.x, game.sector.y), since=game.turn, last=game.turn,
                                 events=[], retire=[], warned=None)
+        landscape = game.__dict__.get("landscape")
+        if old is not None and landscape is not None and landscape.frame is game.map:
+            st["retire"] = old["retire"]      # (walked over a boundary: the raiders out there are the same men)
+            st["last"] = old["last"]          # (and the same enemy: a step over a line on the map buys no quiet)
     return st
 
 
@@ -181,7 +186,7 @@ def update(game):
 def fire(game, ev, side, enemy, edge, nb):
     """Make it happen."""
     from .ai import Order
-    from .spawn import edge_band_point, make_squad, pick_nation
+    from .spawn import arrival_point, make_squad, pick_nation
     rng = game.rng
     st = game.strategic
     T = _state(game)
@@ -190,11 +195,13 @@ def fire(game, ev, side, enemy, edge, nb):
     m = game.map
 
     def edge_pt(depth=(1, 4)):
-        return edge_band_point(game, edge, rng, depth=depth) if edge else (rng.randint(5, m.w - 5), 2)
+        return arrival_point(game, edge, rng, depth=depth) if edge else (rng.randint(5, m.w - 5), 2)
 
     if ev in ("assault", "counterattack"):
         units = Counter()
-        if nb is not None:
+        # (a neighbour on the loaded ground is its men, counted every tick: taking counters off it would leave
+        # them all where they stand and march a second copy in)
+        if nb is not None and not st.tactical(nb):
             units = st._detach(nb.units[enemy], 0.45 if ev == "assault" else 0.35)
         if sum(units.values()) < 3 * game.__dict__.get("troop_scale", 1.0):
             units.update({"inf": st.sc(rng.randint(3, 6)), "mg": st.sc(1)})

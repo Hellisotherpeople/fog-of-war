@@ -111,5 +111,7 @@ def test_autopilot_gets_his_head_down_at_night():
     p = g.player
     p.fatigue = 92
     g.map.pos_cover[p.x, p.y] = 60
-    c = jobs._survival(g, p, [], 999)
+    sq = p.squad
+    sq.state, sq.order.kind, sq.last_contact = "hold", "hold", -999       # (the section at rest: nobody beds
+    c = jobs._survival(g, p, [], 999)                                     # down in the middle of an advance)
     assert c and sleep.asleep(p) and g.__dict__["player_job"]["kind"] == "sleep"

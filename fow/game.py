@@ -19,6 +19,7 @@ from . import tiles as T
 from .ai import Order, Squad
 from .brain import SideBrain
 from .combat import explode, hit_actor, ignite, settle_recoil
+from .judgement import steady as _steady
 from .command import CommandState
 from .commander import commander_update, update_objectives
 from .constants import (ALLIES, AXIS, MAP_H, MAP_W, SIDES, STRATEGIC_TICK, other_side)
@@ -35,7 +36,7 @@ from .support import Support
 
 # saves, the memorial and the error log (FOW_HOME moves them: the tests and tools use a scratch folder)
 SAVE_DIR = os.environ.get("FOW_HOME") or os.path.join(os.path.expanduser("~"), ".fogofwar")
-SAVE_VERSION = 4          # bump when a load migration is needed; old saves are brought forward, never rejected
+SAVE_VERSION = 5          # bump when a load migration is needed; old saves are brought forward, never rejected
 _NATIVE = {}
 
 
@@ -51,6 +52,13 @@ def native_lines(nation):
                 s.add(x)
         _NATIVE[nation] = s
     return s
+
+
+# how far each way of speaking carries (dB at a yard; a shout is 66)
+_SPEECH_LOUD = {"whisper": 45, "mutter": 45, "weary": 48, "calm": 50, "pain": 62, "urgent": 64, "hoarse": 62,
+                "panic": 68, "yell": 71, "scream": 73}
+_VOC_LOUD = {"scream": 73, "shriek": 73, "yell": 71, "groan": 56, "moan": 48, "whimper": 40, "gasp": 44, "grunt": 50,
+             "pant": 44, "cough": 54, "retch": 50, "sob": 44, "laugh": 54, "rattle": 40, "hum": 40, "whistle": 46}
 
 
 def is_native(nation, line):
@@ -350,6 +358,8 @@ class Game:
         self.first_battle = False
         self.initial_strength = {s: self.side_strength(s) for s in SIDES}
         self.command.organise(self)
+        from .commander import replan_opening
+        replan_opening(self)                 # (the opening plan again, now there are platoons to give parts to)
         notes += self._command_notes()
         if self.scenario == "pow":
             from .pow import start_in_camp
@@ -506,23 +516,45 @@ class Game:
         if p.traits:
             from .spawn import TRAITS
             lines.append("You are: " + ", ".join(TRAITS[t] for t in sorted(p.traits)) + ".")
-        kit = []
-        if p.weapon is not None:
-            kit.append(p.weapon.t.name)
-        for i in p.inv:
-            if i is p.weapon:
-                continue
-            kit.append(i.name)
+        from . import kitstrip
         lines.append("")
-        lines.append("You carry: " + ", ".join(kit[:14]) + ("..." if len(kit) > 14 else "") + ".")
+        lines.append(kitstrip.KIT_LINE)      # (the briefing shows the kit itself under this: ui.BriefingState)
+        if p.weapon is not None and p.weapon.t.kind == "gun" and p.ammo_count(p.weapon) <= 0:
+            lines.append("Your pouches are empty. Draw rounds at the stores before you go up.")
         lines.append("")
         lines.append(f"Sector: {self.sector.name} ({self.sector_desc()}).")
+        lines += self._briefing_orders()
+        if self.__dict__.get("landing") is not None:
+            from .landing import briefing as _landing_briefing
+            lines += _landing_briefing(self)      # the landing table, your beach, the fire plan
         if self.scenario not in ("pow",) and not self.scenario.startswith(("air:", "sea:")):
             from . import scenarios as _SC
             lines.append("")
             lines += _SC.briefing_help(self)
         lines += notes
         return lines
+
+    def _briefing_orders(self):
+        """What you've been told to do, as it stands in the orders book when the battle opens, and the
+        company's plan behind it. (The briefing gave the war, the kit and the way to the aid post, and
+        never the order.)"""
+        if self.map is None or self.__dict__.get("domain", "land") != "land" or self.scenario in ("pow", "drill"):
+            return []
+        try:
+            from .orders import book, announcement
+            entries = book(self)
+            said, _task = announcement(self, entries)
+        except Exception:
+            if os.environ.get("FOW_DEBUG"):
+                raise
+            return []
+        if not said:
+            return []
+        gov = next(o for o in entries if o["governing"])
+        out = ["", "Your orders. " + (said[said.index("): ") + 3:] if said.startswith("ORDERS (") else said)]
+        if gov.get("detail"):
+            out.append(f"The plan. {gov['detail']}")
+        return out
 
     def _command_notes(self):
         cmd = self.command
@@ -698,9 +730,18 @@ class Game:
         if self.turn - sal.get(dst_key, -99999) < 1800:
             return                                         # the last lot is still on its way
         p = self.player
+        # In the moving world the sector next door is the same ground a little further on.  Nobody marches to
+        # a map edge to be turned into a counter there (that ground is counted from its men, and the counter
+        # was gone by the next tick while the men stood at the buffer's edge outside the war): the units in the
+        # sector the attack starts from are ordered into it, and walk.
+        land = self.__dict__.get("landscape")
+        land = land if land is not None and land.frame is self.map else None
+        src_key = (dst_key[0] - EDGE_VEC[edge][0], dst_key[1] - EDGE_VEC[edge][1])
         cands = []
         for sq in self.squads:
             if sq.side != side or sq.gone or sq is p.squad or sq.player_led or sq.__dict__.get("sally"):
+                continue
+            if land is not None and land.squad_key(sq) != src_key:
                 continue
             if getattr(sq, "no_count", False) or sq.kind in ("hq",) or sq.order.kind == "retreat":
                 continue
@@ -719,6 +760,11 @@ class Game:
         from .ai import Order
         for sq in go:
             anc = sq.anchor() or (self.map.w // 2, self.map.h // 2)
+            if land is not None:
+                sq.order = Order("attack", target=self._sally_target(land, dst_key, side, anc), radius=10,
+                                 issued=self.turn, src="player")
+                sq.arrived = False
+                continue
             tgt = self._edge_exit_point(edge, anc)
             sq.sally = dict(dst=dst_key, edge=edge, turn=self.turn, out=0, tgt=tgt,
                             ht=any(v.vt.vtype == "halftrack" for v in sq.vehicles))
@@ -730,6 +776,22 @@ class Game:
         self.msg(f"Orders come down: {len(go)} of the units here form up and move out to the "
                  f"{COMPASS_WORD.get(edge, edge)} - {n} men" + (f" and {nv} vehicles" if nv else "") +
                  f" - for the attack on {dst.name}.", "radio")
+
+    def _sally_target(self, land, dst_key, side, near):
+        """Where an attack into the next sector of the moving world is going: the nearest ground there that
+        isn't ours yet, else a little way over the boundary straight ahead."""
+        m = self.map
+        ox, oy = land.origin
+        x0, y0 = dst_key[0] * land.w - ox, dst_key[1] * land.h - oy
+        objs = [o for o in m.objectives if o.owner != side and x0 <= o.x < x0 + land.w and y0 <= o.y < y0 + land.h]
+        if objs:
+            o = min(objs, key=lambda o: (o.x - near[0]) ** 2 + (o.y - near[1]) ** 2)
+            return o.x, o.y
+        x = max(x0 + 20, min(x0 + land.w - 21, near[0]))
+        y = max(y0 + 20, min(y0 + land.h - 21, near[1]))
+        x, y = max(2, min(m.w - 3, x)), max(2, min(m.h - 3, y))
+        from .spawn import free_tile_near
+        return free_tile_near(self, x, y, 10) or (x, y)
 
     def _edge_exit_point(self, edge, near, radius=10, rng=None):
         landscape = self.__dict__.get('landscape')
@@ -993,6 +1055,7 @@ class Game:
         d.pop("_play", None)                # the current interface state, not simulation
         d.pop("_speech_captions", None)     # screen-time captions are not simulation/save state
         d.pop("_order_hint", None)
+        d.pop("_legend", None)              # this turn's objective letters (orders.legend)
         d.pop("_vis_mat", None)             # this turn's distance matrix
         d.pop("_native_near", None)
         d.pop("_native_enemy", None)
@@ -1085,6 +1148,7 @@ class Game:
                        name=m.name, biome=m.biome, climate=m.climate, buildings=m.buildings, var=m.var,
                        weather_ground=m.__dict__.get("weather_ground"), positions=recs, parked=list(m.__dict__.get("parked") or []),
                        storeys=dict(m.__dict__.get("storeys") or {}),
+                       storey_plan=m.__dict__.get("storey_plan"),     # (the upper floors and cellars, holes and all)
                        elev=pk(m.elev) if m.__dict__.get("elev") is not None else None)
 
     def _load_map(self, sector):
@@ -1127,6 +1191,17 @@ class Game:
             m.parked = list(sv["parked"])
         if sv.get("storeys"):
             m.storeys = dict(sv["storeys"])
+        if sv.get("storey_plan"):
+            m.storey_plan = sv["storey_plan"]
+        elif "storey_plan" not in sv:
+            # a sector saved before the plans were kept: lay the floors out again, as _migrate_save does
+            import random as _random
+            from . import floors as _floors
+            rr = _random.Random(sector.seed)
+            for b in list(m.buildings):
+                rect = tuple(b[:4])
+                _floors.build(m, rect, b[4] if len(b) > 4 else "house", 0.15, rr,
+                              storeys=m.__dict__.get("storeys", {}).get(rect, 1))
         if sv.get("elev") is not None:
             m.elev = up(sv["elev"])
         if sv.get("weather_ground") is not None:
@@ -1236,6 +1311,8 @@ class Game:
             a.x = a.y = -1
         if vehicle is not None:
             vehicle.x = vehicle.y = -1
+        for a in [p] + comp + riders + civilians + pows + ([carried] if carried is not None else []):
+            a.z = 0                                # (the storey he stood on stays with the house he left)
         self.enter_sector(n, entry_edge=OPP[edge])
         # rebuild the player's squad in the new sector
         sq = Squad(p.side, p.nation, old_sq.kind if old_sq else "rifle", old_sq.name if old_sq else "squad")
@@ -1420,7 +1497,8 @@ class Game:
         self.pop_actor_at(a)
         self._arr_turn = -1
         landscape = self.__dict__.get('landscape')
-        if landscape is not None and landscape.frame is self.map:
+        if landscape is not None and (landscape.frame is self.map or not a.alive):
+            # (a dead man is dead whichever piece of ground was loaded when it happened)
             landscape.actors.pop(a.id, None)
             landscape.active_actors.discard(a.id)
 
@@ -1749,18 +1827,25 @@ class Game:
             a.spoken = None
             line, turn, tone = sp[:3]
             english = len(sp) > 3 and sp[3]
+            voc = sp[4] if len(sp) > 4 else None             # (a sound that isn't a word: voice.vocalise makes it)
             if not a.alive or (a.vehicle is not None and a is not self.player and
                                            (self.player is None or self.player.vehicle is not a.vehicle)):
                 continue
             from .prosody import style_for
             emotion = style_for(a, tone)
-            loud = 40 if emotion == "whisper" else 50 if tone == "talk" else 66
+            loud = _SPEECH_LOUD.get(emotion) or (50 if tone == "talk" else 66)
             info = dict(text=line, caption=a.shout[0] if a.shout else line, nation=a.nation,
                         sid=a.id, female=a.female, role=a.role, style=tone, emotion=emotion, own=a.is_player,
                         english=english)
+            if voc:
+                info["voc"] = voc
+                info["voc_n"] = self.turn + a.id                 # (never quite the same sound twice)
+                loud = _VOC_LOUD.get(voc, 50)
+            if (voc or emotion in ("scream", "pain")) and not a.is_player and not self.can_see(a.x, a.y):
+                loud -= 8                                        # (a wall, a hedge, a fold in the ground: thinner)
             from .speech import remember
             remember(self, a.x, a.y, loud, info, a)
-            if line:
+            if line or voc:
                 self.audio("voice", a.x, a.y, loud, extra=info)
 
     def msg_near(self, x, y, text, cat="info"):
@@ -1823,9 +1908,40 @@ class Game:
         sh = NATIONS[a.nation]["shouts"].get(key)
         if not sh:
             return "!"
-        return self.rng.choice(sh)
+        text = self.rng.choice(sh)          # (the simulation's own draw; the director has more to say, with its own dice)
+        from . import speechdir
+        return speechdir.pick(self, a, "s_" + key, text) or text
 
-    def report_hit(self, a, attacker, pname, res, kind, source):
+    def _situation_line(self, a, attacker, from_pos):
+        """What a man takes in as the hit lands: from where, how he stood, what his mates are doing.
+
+        Sparse, and only what he could actually know - it is there to connect the wound to the decision."""
+        from .senses import direction_word
+        m = self.map
+        state = "standing" if a.stance == 0 else "crouched" if a.stance == 1 else "prone"
+        if m is None:
+            return f"You were {state} in the open."
+        bits = []
+        src = from_pos or getattr(attacker, "pos", None)
+        if src is not None and (src[0], src[1]) != (a.x, a.y):
+            d = int(round(max(abs(src[0] - a.x), abs(src[1] - a.y)) * 2.2 / 10) * 10) or 10
+            bits.append(f"it came from the {direction_word(src[0] - a.x, src[1] - a.y)}, about {d} yards")
+        cov = m.cover_toward(a.x, a.y, *(src or (a.x, a.y - 1)))
+        bits.append(f"you were {state} " + ("behind good cover" if cov >= 50 else
+                                             "partly behind cover" if cov >= 20 else "in the open"))
+        mates = [o for o in self.near(a.x, a.y, 12, a.side) if o is not a and o.active and not o.downed]
+        firing = [o for o in mates if o.fired_turn >= self.turn - 3]
+        down = [o for o in self.near(a.x, a.y, 12, a.side) if o is not a and o.downed]
+        if firing:
+            bits.append(f"{self.name_of(firing[0])} is still returning fire")
+        elif down:
+            bits.append(f"{self.name_of(down[0])} is down")
+        elif mates:
+            bits.append(f"{self.name_of(mates[0])} is close by")
+        line = "; ".join(bits)
+        return line[0].upper() + line[1:] + "."
+
+    def report_hit(self, a, attacker, pname, res, kind, source, from_pos=None):
         p = self.player
         if a.is_player:
             self.audio("thud", a.x, a.y, 70)
@@ -1840,6 +1956,9 @@ class Game:
                 self.msg(f"Your {pname} won't work anymore.", "hurt")
             if res.get("knocked_out"):
                 self.msg("The world goes white...", "hurt")
+            if self.turn - self.__dict__.get("_situation_at", -999) >= 4 or res.get("disabled"):
+                self.__dict__["_situation_at"] = self.turn
+                self.msg(self._situation_line(a, attacker, from_pos), "info")
             return
         seen = self.can_see(a.x, a.y)
         if attacker is p or (p is not None and p.vehicle is not None and attacker is p.vehicle):
@@ -1882,10 +2001,13 @@ class Game:
         seen = self.can_see(a.x, a.y) or a.is_player
         from .squadcare import witnessed_kill
         witnessed_kill(self, killer, a)
-        if killer is not None and getattr(killer, "vt", None) is None and hasattr(killer, "kills") and killer is not a:
+        if killer is not None and hasattr(killer, "kills") and killer is not a:
             killer.kills += 1
+            from .skills import killed as _killed
+            _killed(self, killer, a)               # (what it teaches him: skills.learn)
             from .heroism import brave
-            if max(abs(killer.x - a.x), abs(killer.y - a.y)) <= 8 and \
+            # (a tank's kills are counted like a man's - yours, if it is your tank - but only a man is brave)
+            if getattr(killer, "vt", None) is None and max(abs(killer.x - a.x), abs(killer.y - a.y)) <= 8 and \
                     (killer.suppression > 10 or killer.body.blood < 4000 or killer.downed is False and
                      killer.body.effective_pain() > 30):
                 brave(self, killer, "kill_close")
@@ -1997,6 +2119,7 @@ class Game:
         b = p.body
         if (self.__dict__.get("_prefs") or {}).get("god_mode"):
             b.dead = False
+            p._killed = False                     # (or the next death would find him already counted, and stick)
             b.unconscious = 0
             for k in b.hp:
                 b.hp[k] = max(1, b.hp[k])
@@ -2070,6 +2193,12 @@ class Game:
         if a.state != "ok":
             return
         a.state = "surrendered"
+        # (whoever stood nearest with a weapon on him took him: that is a thing learned, too)
+        taker = min((o for o in self.near(a.x, a.y, 7) if o.side != a.side and o.active and not o.downed),
+                    key=lambda o: abs(o.x - a.x) + abs(o.y - a.y), default=None)
+        if taker is not None:
+            from .skills import learn
+            learn(self, taker, "prisoner", 1.0)
         from .heroism import officer_surrenders, cowardly
         if a.command_grade >= 8 or a.rank >= 8:
             officer_surrenders(self, a)
@@ -2089,6 +2218,17 @@ class Game:
     def exit_map(self, a, how):
         if a.is_player:
             return
+        # he lets go of whoever he was carrying, and whoever was carrying him lets go (as when a man dies)
+        from .actions import put_down, unpeek
+        if a.carrying is not None:
+            put_down(self, a)
+        cb = a.ai.pop("carried_by", None)
+        if cb is not None:
+            for o in self.actors:
+                if o.id == cb and o.carrying is a:
+                    o.carrying = None
+        if a.peek:
+            unpeek(self, a)
         self.remove_actor(a)
         a.state = "fled" if how != "captured" else "captured"
         if how == "captured":
@@ -2124,8 +2264,25 @@ class Game:
             self.place_on_map(p)
             p.stance = 2
             p.suppression = 80
-        # the player inside
+        # the men who climbed into her seats (not the crew she came with) are men on the map again, or dead
         pl = self.player
+        for c in [c for c in v.crew_actors if c is not pl]:
+            v.crew_actors.remove(c)
+            if c.vehicle is not v or not c.alive:
+                continue
+            c.vehicle = None
+            spot = self.free_around(v, self.brain_enemy_center(v.side)) if survivors > 0 and not catastrophic else None
+            if spot is None:
+                c.body.dead = True
+                c.body.cause = c.body.cause or f"the destruction of {an(v.vt.name)}"
+                self.kill(c, None)
+                continue
+            survivors -= 1
+            c.x, c.y = spot
+            self.place_on_map(c)
+            c.stance = 2
+            c.suppression = 80
+        # the player inside
         if pl is not None and pl.vehicle is v:
             spot = self.free_around(v, self.brain_enemy_center(v.side))
             if catastrophic or spot is None or rng.random() < 0.15:
@@ -2279,6 +2436,9 @@ class Game:
                 self.msg("The engine stops: the fuel tank is dry. Bring a jerrycan or reach a workshop.", "warn")
                 v.ai["dry_reported"] = True
             return None
+        from .vdamage import stalls
+        if stalls(self, v):
+            return 150                    # (a damaged engine dies under load: the time it takes to start her again)
         from .gamemap import octant
         m = self.map
         nx, ny = v.x + dx, v.y + dy
@@ -2763,7 +2923,8 @@ class Game:
                  "digging": "digging", "wire": "someone on the wire", "glass": "breaking glass",
                  "ricochet": "ricochets", "penetration": "armour being hit", "ping": "a Garand clip",
                  "melee": "hand-to-hand fighting", "door": "a door", "flare": "a flare pistol",
-                 "smoke": "a smoke grenade", "aircraft": "aircraft", "click": "a click", "ramp": "a ramp"}
+                 "smoke": "a smoke grenade", "aircraft": "aircraft", "click": "a click", "ramp": "a ramp",
+                 "shout": "shouting"}
 
     def _flush_sound_msgs(self):
         if not self._sound_msgs:
@@ -2873,9 +3034,9 @@ class Game:
                 elif a.body.drown == 3:
                     self.msg("You're drowning! Drop your heavy gear!", "death")
             if a.body.drown >= 5:
+                # (hit_actor names the cause if this is what kills him; a man who gets out died of something else)
                 hit_actor(self, a, self.rng.uniform(4, 10), "blunt", None, "drowning", part="torso", silent=True)
-                a.body.cause = "drowning"
-            if a.body.drown >= 12:
+            if a.body.drown >= 12 and a.alive:
                 a.body.dead = True
                 a.body.cause = "drowning"
                 self.kill(a, None)
@@ -3124,18 +3285,36 @@ class Game:
         for a in self.actors:
             if a.active:
                 a.morale += 5 if a.side == side else -5
+        # Whose business it is. A window on the moving world holds several sectors' ground (and several
+        # churches): a man hears about his own section's objective, his own sector's fight and what
+        # happens within sight of him. The rest reaches him only over a radio or as a commander.
+        from .orders import objective_stake
+        stake = objective_stake(self, o)
+        if stake is None:
+            return
+        o.__dict__["player_knows"] = side           # (orders.believed_owner: he was told)
+        where = "" if stake == "here" else f" ({stake})"
         if mine:
-            self.msg(f"{cap(o.name)} is ours!", "good")
-            self.stats["objectives"] += 1 if p.squad is not None and p.squad.order.obj == i else 0
-            from . import diary
-            diary.entry(self, "ground", f"{cap(o.name)} taken. We are digging in on it.")
+            self.msg(f"{cap(o.name)} is ours!" if not where else f"Radio: {o.name}{where} is taken.",
+                     "good" if not where else "radio")
+            # (the section's objective, whatever manoeuvre its order of the moment is: taken round a flank,
+            # with the order pointing at a spot and no objective index, it used not to be counted at all)
+            it = (p.squad.rep.get("intent") or {}) if p.squad is not None else {}
+            ours_to_take = p.squad is not None and (
+                p.squad.order.obj == i or (it.get("target") is not None and tuple(it["target"]) == o.pos))
+            self.stats["objectives"] += 1 if ours_to_take else 0
+            if not where:
+                from . import diary
+                diary.entry(self, "ground", f"{cap(o.name)} taken. We are digging in on it.")
             from . import renown
-            if p.squad is not None and p.squad.order.obj == i:
+            if ours_to_take:
                 renown.event(self, "objective", text=o.name)
         else:
-            self.msg(f"We've lost {o.name}!", "warn")
-            from . import diary
-            diary.entry(self, "ground", f"{cap(o.name)} lost.")
+            self.msg(f"We've lost {o.name}!" if not where else f"Radio: {o.name}{where} is lost.",
+                     "warn" if not where else "radio")
+            if not where:
+                from . import diary
+                diary.entry(self, "ground", f"{cap(o.name)} lost.")
         self.update_orders(force=True)
 
     def on_withdrawal(self, side):
@@ -3213,6 +3392,9 @@ class Game:
                 self.player_orders = ((f"{job} " if job else "") + (port or "") + f"{cond}. "
                                       f"On {DECK_NAME.get(ab['deck'], ab['deck'])}. "
                                       + _SB.station_words(self) + ("" if port else f" {mis}"))
+                if self.__dict__.get("landing") is not None:
+                    from .landing import sea_line as _landing_sea
+                    self.player_orders += _landing_sea(self)        # (the landing she is firing for)
                 return
             self.player_orders = f"{mis} {where} ({_AB.status_line(self) or ''})"
             return
@@ -3235,25 +3417,25 @@ class Game:
                     f"({pb.ammo} rounds left with the {'platoon' if pb.kind == 'mortar' else 'battery'}.)")
         elif cmd.billet is not None:
             text = f"You command {cmd.billet_title(self)}. C for command, m for the front."
-            enemy_obj = [o for o in m.objectives if o.owner != p.side]
             from .plan import for_player
+            from .orders import known_enemy_objective
             pl = for_player(self)
+            o = known_enemy_objective(self)        # (what our side knows he holds, on this sector's ground)
             if pl is not None and cmd.billet.echelon in ("platoon", "company"):
                 text = f"You command {cmd.billet_title(self)}. Battalion: {pl[0]} (C: command)"
                 self._command_order_text = pl[0]
-            elif enemy_obj and cmd.billet.echelon in ("platoon", "company"):
-                o = min(enemy_obj, key=lambda o: abs(o.x - p.x) + abs(o.y - p.y))
+            elif o is not None and cmd.billet.echelon in ("platoon", "company"):
                 text = f"You command {cmd.billet_title(self)}. Battalion wants {o.name} taken. (C: command)"
                 self._command_order_text = f"Take {o.name}."
         elif sq.player_led:
             text = "You lead. Press O to give your men orders."
-            enemy_obj = [o for o in m.objectives if o.owner != p.side]
             from .plan import for_player
+            from .orders import known_enemy_objective
             pl = for_player(self)
+            o = known_enemy_objective(self)
             if pl is not None:
                 text = f"Company: {pl[0]} You lead."
-            elif enemy_obj:
-                o = min(enemy_obj, key=lambda o: abs(o.x - p.x) + abs(o.y - p.y))
+            elif o is not None:
                 text = f"Company wants {o.name} taken. You lead."
         else:
             o = sq.order
@@ -3299,19 +3481,29 @@ class Game:
             text = "Own side hostile. Fight the enemy or rescue comrades to restore trust. T: details."
         if self.sector.control != p.side and not any(a.side == p.side and a.active and not a.is_player for a in self.actors):
             text = f"You're alone behind enemy lines. Get back to friendly territory ({self.home_edge(p.side) or '?'})."
-        from .orders import summary
-        resolved = summary(self)
+        from .orders import book, summary, announcement
+        entries = book(self)
+        resolved = summary(self, entries)
+        said, task = None, None
         if resolved is not None and not getattr(self, "renegade", False):
             text = resolved
+            said, task = announcement(self, entries)
         if text != self.player_orders:
             self.player_orders = text
             it = p.find(lambda i: i.tid == "orders")
             if it is not None:
                 it.data = {"text": text}
-            # a clock ticking down in the orders isn't a new order: say it again only when the words change
-            gist = re.sub(r"\d+ h \d+ min|\d+ min", "#", text)
-            if gist != self.__dict__.get("_orders_gist") and (not force or self.turn > 0):
-                self.msg(text, "radio" if "HQ" in text else "shout")
+        if self.__dict__.get("landing") is not None:
+            from .landing import orders_line as _landing_line
+            self.player_orders = _landing_line(self, text)      # (H-hour, the next wave, your beach)
+        # a clock ticking down in the orders isn't a new order, and nor is the sergeant's manoeuvre on the
+        # way to the same objective: say it again only when the task itself changes
+        gist = task if task is not None else re.sub(r"\d+ h \d+ min|\d+ min", "#", text)
+        if isinstance(gist, tuple):
+            gist = tuple(re.sub(r"\d+ h \d+ min|\d+ min|\d+ s\b", "#", g) if isinstance(g, str) else g for g in gist)
+        if gist != self.__dict__.get("_orders_gist"):
+            if (not force or self.turn > 0) and said is not False and (said or text):
+                self.msg(said or text, "radio" if "HQ" in text else "shout")
             self._orders_gist = gist
 
     def _pointing(self, o):
@@ -3364,6 +3556,8 @@ class Game:
         return n
 
     def world_turn(self):
+        from . import speechdir
+        speechdir.CURRENT = self            # (whose men are speaking: Actor.say asks the director)
         landscape = self.__dict__.get('landscape')
         if landscape is not None and landscape.frame is self.map:
             landscape.refresh(self)
@@ -3474,7 +3668,7 @@ class Game:
                         self.msg("The infection finally stops your heart.", "hurt")
             if a.suppression > 0:
                 decay = 3.0 + m.pos_cover[a.x, a.y] / 25 if a.vehicle is None else 5
-                a.suppression = max(0.0, a.suppression - decay)
+                a.suppression = max(0.0, a.suppression - decay * _steady(a))    # (old hands get their heads up sooner)
             base = NATIONS[a.nation]["doctrine"]["morale"]
             if a.morale < base:
                 a.morale += 0.05 + self._leadership(a, officers)
@@ -3499,9 +3693,19 @@ class Game:
             if a is not p and (self.turn + a.id) % 30 == 0:
                 from . import thermal
                 thermal.update(self, a)
-            w = a.weapon
-            if w is not None and w.heat > 0:
+        # A barrel cools whether or not anyone is holding it.  (Only the weapon in a man's hands used to: a
+        # machine gun slung hot, or dropped, was as hot an hour later.)  The hot ones are few, and listed.
+        hot = self.__dict__.get("hot_guns")
+        if hot:
+            keep, seen = [], set()
+            for w in hot:
+                if id(w) in seen:
+                    continue
+                seen.add(id(w))
                 w.heat = max(0.0, w.heat - 1.5)
+                if w.heat > 0:
+                    keep.append(w)
+            self.hot_guns = keep
         self.noise *= 0.93
         if self.turn % 2 == 0 and self.domain == "land":
             from .sleep import tick as _sleep_tick
@@ -3625,6 +3829,9 @@ class Game:
             self.terrain_dirty = False
         if not aboard:
             self._tick_waves()
+            if self.__dict__.get("landing") is not None:
+                from .landing import tick as _landing_tick
+                _landing_tick(self)               # the landing table: boats, the ships' fire, the beach
             if self.turn % 3 == 1 and self.__dict__.get("sallies"):
                 self._sally_tick()
             if self.turn % 2 == 0 and getattr(self.strategic, "attacks", None):
@@ -3669,6 +3876,8 @@ class Game:
             b = rng.choice(near)
             lines = BANTER.get(lang(a.nation)) or BANTER["en"]
             line, reply = rng.choice(lines)
+            from . import speechdir
+            line, reply = speechdir.banter_pair(self, a, (line, reply))     # (one they haven't had lately)
             a.say(line, self.turn, 4, tone="talk")
             self._banter_replies.append((self.turn + rng.randint(4, 7), b.id, reply))
             sq.rep["banter"] = self.turn
@@ -3812,8 +4021,8 @@ class Game:
         from .duty import EXECUTES
         rng = self.rng
         for a in self.actors:
-            if a.state != "surrendered" or not a.alive or a.is_player:
-                continue
+            if a.state != "surrendered" or not a.alive or a.is_player or a.ai.get("camp_prisoner"):
+                continue                              # (what happens behind the wire is the camp's own business)
             cap_side = other_side(a.side)
             guards = [o for o in self.actors if o.side == cap_side and o.active and not o.is_player and
                       o.weapon is not None and o.weapon.t.kind == "gun" and o.weapon.loaded > 0 and
@@ -3857,7 +4066,8 @@ class Game:
                 continue
             MED.recover(self, a, 30)
             if (a.is_player and not self.__dict__.get("autopilot")) or a.role in ("surgeon",) or \
-                    a.ai.get("to_aid") is not None or a.vehicle is not None:
+                    a.ai.get("to_aid") is not None or a.vehicle is not None or \
+                    a.ai.get("aid_wait", 0) > self.turn:      # (he tried: there was no way back - jobs.py)
                 continue
             if MED.should_evacuate(a.body) and not a.downed and a.body.bleed_rate() < 0.3 and \
                     MED.nearest_aid(self, a) is not None:
@@ -3921,11 +4131,14 @@ class Game:
         tmp = path + ".tmp"
         self.save_version = SAVE_VERSION
         lvl = int((self.__dict__.get("_prefs") or {}).get("save_compression", 1) or 0)
-        with gzip.open(tmp, "wb", compresslevel=max(0, min(9, lvl))) as f:   # (a long campaign pickles to 150 MB:
-                                                                             # compression trades that for a pause)
-            pickle.dump(self, f, protocol=pickle.HIGHEST_PROTOCOL)
-            f.flush()
-            os.fsync(f.fileno())
+        with open(tmp, "wb") as raw:
+            # (a long campaign pickles to 150 MB: compression trades that for a pause)
+            with gzip.GzipFile(filename="", fileobj=raw, mode="wb", compresslevel=max(0, min(9, lvl))) as f:
+                pickle.dump(self, f, protocol=pickle.HIGHEST_PROTOCOL)
+            # the gzip trailer (the checksum and the length) is written as it closes: only now is the whole
+            # save in the file, and only now is it worth forcing to the disk
+            raw.flush()
+            os.fsync(raw.fileno())
         if os.path.exists(path) and not self.ironman:
             try:
                 os.replace(path, path + ".bak")              # (a broken new save can never be the only copy)
@@ -3968,6 +4181,13 @@ class Game:
                 self.__dict__[name] = default() if callable(default) else default
         if not hasattr(self, "save_version"):
             self.save_version = ver
+        if "hot_guns" not in self.__dict__:
+            # (a save from before the list of cooling barrels: found once, in everyone's hands and packs)
+            land = self.__dict__.get("landscape")
+            everyone = {id(a): a for a in self.actors}
+            if land is not None:
+                everyone.update((id(a), a) for a in land.actors.values())
+            self.hot_guns = [i for a in everyone.values() for i in a.inv if getattr(i, "heat", 0) > 0]
         if ver < 2:
             for a in self.actors:
                 a.ai.setdefault("sleep_debt", 0.0)
@@ -3988,6 +4208,10 @@ class Game:
                     rect = tuple(b[:4])
                     _floors.build(self.map, rect, b[4] if len(b) > 4 else "house", 0.15, rr,
                                   storeys=self.map.__dict__.get("storeys", {}).get(rect, 1))
+        if ver < 5:
+            from .skills import settle_old
+            for a in self.actors:
+                settle_old(a)              # (the men of an older save stay who they were: skills.endow)
         self.save_version = SAVE_VERSION
 
     @staticmethod
@@ -4002,7 +4226,12 @@ class Game:
         try:
             with gzip.open(path, "rb") as f:
                 g = pickle.load(f)
-        except (OSError, EOFError, pickle.UnpicklingError, ValueError):
+            if not isinstance(g, Game):
+                raise pickle.UnpicklingError("not a saved game")
+        except Exception:
+            # (A damaged save fails in whatever way the damage happens to read: a short stream, a bad checksum,
+            # a pickle that asks for a class that isn't there, an index off the end of a memo.  Any of them
+            # means the same thing - this copy is no good, try the one behind it.)
             bak = path + ".bak"
             if not os.path.exists(bak):
                 raise
@@ -4038,7 +4267,7 @@ class Game:
             g.command = CommandState()
             g.command.organise(g)
         for a in g.actors:
-            if "recoil" not in a.__dict__:
+            if not hasattr(a, "recoil"):                 # (a slot, not a __dict__ entry)
                 a.recoil = 0.0
         if "domain" not in g.__dict__:
             g.domain, g.skysea = "land", None

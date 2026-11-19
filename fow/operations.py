@@ -69,19 +69,34 @@ def strength(units: Counter, nation="usa", installs=(), staff=False) -> dict:
 def live_strength(game, side) -> dict:
     """Counted, not estimated: the men, tanks and guns of ours on this battlefield right now (and the
     waves still on their way in)."""
-    men = sum(1 for a in game.actors if a.side == side and a.alive and a.state == "ok")
-    men += sum(v.crew for v in game.vehicles if v.side == side and not v.dead)
-    tanks = sum(1 for v in game.vehicles if v.side == side and not v.dead and v.vt.vtype in ("tank", "ltank", "td", "spg"))
-    guns = sum(1 for v in game.vehicles if v.side == side and not v.dead and v.vt.vtype in ("atgun", "fieldgun", "aagun"))
-    guns += sum(1 for a in game.actors if a.side == side and a.alive and
+    actors, vehicles, waves = game.actors, game.vehicles, game.waves
+    landscape = game.__dict__.get("landscape")
+    if landscape is not None and landscape.frame is game.map:
+        # the moving world holds the neighbouring sectors' men too (they are counted with their own sectors),
+        # and keeps the waves for this one
+        here = game.sector
+        actors = [a for a in actors if landscape.sector_at(game, a.x, a.y) is here]
+        vehicles = [v for v in vehicles if landscape.sector_at(game, v.x, v.y) is here]
+        waves = landscape.reserves.get((here.x, here.y), ())
+    men = sum(1 for a in actors if a.side == side and a.alive and a.state == "ok")
+    men += sum(v.crew for v in vehicles if v.side == side and not v.dead)
+    tanks = sum(1 for v in vehicles if v.side == side and not v.dead and v.vt.vtype in ("tank", "ltank", "td", "spg"))
+    guns = sum(1 for v in vehicles if v.side == side and not v.dead and v.vt.vtype in ("atgun", "fieldgun", "aagun"))
+    guns += sum(1 for a in actors if a.side == side and a.alive and
                 any(it.t.kind == "gun" and it.t.get("cat") == "mortar" for it in a.inv))
-    ht = sum(1 for v in game.vehicles if v.side == side and not v.dead and v.vt.vtype == "halftrack")
-    for w in game.waves:
+    ht = sum(1 for v in vehicles if v.side == side and not v.dead and v.vt.vtype == "halftrack")
+    for w in waves:
         if w["side"] == side:
             s = strength(w["units"], game.side_nation(side))
             men += s["men"]
             tanks += s["tanks"]
             guns += s["guns"]
+    if game.__dict__.get("landing") is not None:
+        from .landing import afloat_units
+        s = strength(afloat_units(game, side), game.side_nation(side))     # (still in the ships: it will land)
+        men += s["men"]
+        tanks += s["tanks"]
+        guns += s["guns"]
     return dict(men=men, tanks=tanks, guns=guns, halftracks=ht)
 
 
@@ -209,8 +224,8 @@ class Operations:
             got = Counter()
             for k in d["sectors"]:
                 c = st.at(*k)
-                if c is None or c is game.sector:
-                    continue
+                if c is None or c is game.sector or st.tactical(c):
+                    continue          # (men on the loaded ground are people, not counters: they stay where they stand)
                 got.update(st._detach(c.units[side], 0.5))
             self.reserve.update(got)
             d["status"] = "half pulled back into reserve"
@@ -262,6 +277,11 @@ class Operations:
                 if c is not None and c.control == side:
                     if c is game.sector:
                         game.schedule_wave(side, u, game.home_edge(side) or "S", delay=rng.randint(20, 90))
+                    elif st.tactical(c) and game.__dict__.get("landscape") is not None:
+                        # loaded ground is counted from its people every tick: they march in, like any wave
+                        game.landscape.reserves.setdefault(k, []).append(dict(
+                            side=side, units=Counter(u), edge=game.home_edge(side) or "S",
+                            turn=game.turn + rng.randint(20, 90), landing=False))
                     else:
                         c.units[side].update(u)
                     self.reports.append(f"Reserves have arrived at {c.name}.")

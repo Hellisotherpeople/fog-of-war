@@ -41,8 +41,12 @@ BALK = {
 
 
 def _skill(game, ld) -> float:
-    from .skills import level
-    return min(5.0, (getattr(ld, "command_grade", 2) * 0.45) + level(ld, "leadership") * 0.55)
+    """What he brings to an order: his rank's authority and his head for it, as he is today."""
+    from .skills import now
+    return min(5.0, (getattr(ld, "command_grade", 2) * 0.45) + now(ld, "leadership") * 0.55)
+
+
+HALF = ["We'll try it. If we must.", "Yes, sir. ...When you say now, you mean now?", "We'll go. Don't expect much."]
 
 
 def _near_enemy(game, sq):
@@ -107,6 +111,9 @@ def receive(game, sq, job) -> bool:
     # 1. it comes through wrong
     garb = 0.02 + (0.10 if ch in ("radio", "signal", "runner") else 0.0) + noise * 0.10 + \
         (0.10 if dist > 30 else 0.0)
+    from .skills import effective
+    head = effective(ld, "tactics")
+    garb += max(0.0, 4.5 - head) * 0.05          # a leader who can't read a map, or is too tired to listen
     if kind in ("move", "attack", "assault", "flank") and job.get("order") is not None and \
             job["order"].target is not None and rng.random() < garb:
         ox, oy = job["order"].target
@@ -158,6 +165,15 @@ def receive(game, sq, job) -> bool:
                 rng.choice(SUGGEST.get(ld.nation, SUGGEST["usa"]))
             job["improvised"] = True
         return True
+    # 3b. yes, sir - and no heart in it: a leader with no nerve left goes through the motions
+    if "friction" not in job and kind in ("attack", "assault", "flank") and not job.get("_insisted") and \
+            effective(ld, "nerve") < 3.4 and rng.random() < 0.45:
+        job["order"].mod = dict(getattr(job["order"], "mod", None) or {}, fire=0.75, exposure=1.35)
+        job["order"].roe = "return"
+        from .data.phrases import P
+        job["friction"] = phrase(rng, ld.nation, "o_halfhearted") if "o_halfhearted" in P else rng.choice(HALF)
+        job["halfhearted"] = True
+        return True
     # 4. a question, when it's vague and they're not sure of you
     if "friction" not in job and kind in ("attack", "assault") and job["order"].target is None and \
             rng.random() < 0.3 + (1 - trust) * 0.2:
@@ -165,7 +181,3 @@ def receive(game, sq, job) -> bool:
                                       "Confirm the reference?"])
     return True
 
-
-def reply_key(game, job) -> str | None:
-    """Whether the reception replaced the ordinary acknowledgement."""
-    return job.get("friction")

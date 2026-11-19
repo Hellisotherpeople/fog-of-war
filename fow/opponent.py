@@ -58,7 +58,71 @@ def state(game, side):
                              relief=jitter(base[3]), patience=jitter(base[4]), probes=0, losses=[],
                              probe_turn=-999, relief_turn=-999, fire_turn=-999, net_turn=-999, told=False)
         st["word"] = SCHOOL_WORD.get(nat, ("a competent, ordinary commander", "ordinary"))[0]
+    if "ability" not in st:
+        _draw(game, side, st)                      # (and a save from before commanders differed in ability)
     return st
+
+
+FLAWS = ("overpromoted", "appointee", "coward", "drunk", "martinet", "glory")
+FLAW_WORD = {
+    "overpromoted": "a good battalion commander who was given a regiment",
+    "appointee": "a man with friends at headquarters and no feel for a battle",
+    "coward": "a commander who has not been forward of his own headquarters",
+    "drunk": "a commander his staff cover for after dinner",
+    "martinet": "a parade-ground soldier who fights by the timetable",
+    "glory": "a man who wants his name in the communiqué and will pay for it in other men",
+}
+
+
+def _draw(game, side, st, n=0):
+    """How good he is at it, 0-1.  Most are competent; one in ten should never have had the command, and
+    one in twelve is the real thing.  The same roll for both sides; the preset then weighs the enemy's."""
+    rng = random.Random(f"{side}:{st.get('nation')}:{game.seed}:ability:{n}")
+    u = rng.random()
+    st["flaw"] = None
+    if u < 0.10:
+        st["ability"] = rng.uniform(0.08, 0.26)
+        st["flaw"] = rng.choice(FLAWS)
+    elif u > 0.92:
+        st["ability"] = rng.uniform(0.82, 0.96)
+    else:
+        st["ability"] = max(0.3, min(0.8, rng.gauss(0.56, 0.11)))
+    if side != getattr(game, "player_side", None):
+        from . import difficulty
+        st["ability"] = max(0.05, min(0.98, st["ability"] * difficulty.get(game, "enemy_skill")))
+    st.setdefault("record", dict(won=0, lost=0))
+    st.pop("_mind", None)
+    if st["flaw"]:
+        st["word"] = FLAW_WORD[st["flaw"]]
+    elif st["ability"] > 0.8:
+        st["word"] = "a commander who reads a battle and is usually a move ahead of it"
+    elif n:
+        st["word"] = "a new man, sent up to put it right"
+
+
+def note(game, side, what):
+    """An attack thrown back, ground lost, ground taken: it goes on the commander's account - and a man who
+    keeps failing is relieved by the people above him, as his own sergeants are by him."""
+    st = state(game, side)
+    rec = st.setdefault("record", dict(won=0, lost=0))
+    rec["won" if what == "win" else "lost"] += 1
+    p = game.player
+    cmd = getattr(game, "command", None)
+    if p is not None and side == p.side and cmd is not None and cmd.is_top_commander(game):
+        return                                     # (the player's own battle: politics.py is who relieves him)
+    if rec["lost"] - rec["won"] >= 4 and game.turn - st.get("sacked_turn", -99999) > 1800:
+        from .judgement import side_commander
+        if side_commander(game, side) is not None:
+            return                                 # (he's on the field: his fate is the battle's, or yours)
+        st["sacked_turn"] = game.turn
+        st["sacked"] = st.get("sacked", 0) + 1
+        st["record"] = dict(won=0, lost=0)
+        _draw(game, side, st, st["sacked"])
+        if p is not None and p.alive and side == p.side:
+            game.msg("Word comes down: the old man has been relieved. There's a new commander at the "
+                     "headquarters tonight.", "radio")
+        else:
+            net(game, side, "all stations: change of command. Wait for orders.", important=True)
 
 
 def net(game, side, text, important=False):
@@ -140,6 +204,11 @@ def prepare(game, side, squads, owners):
     at = min(aims, key=lambda o: min((q.anchor() is not None and
                                       math.hypot(q.anchor()[0] - o.x, q.anchor()[1] - o.y) or 999)
                                      for q in squads) if squads else 999)
+    from .judgement import fire_plan
+    at = fire_plan(game, side, aims, at)           # (on the place the assault is going - if he's thought of it)
+    if at is None:
+        st["fire_turn"] = game.turn                # the shoot that was never laid on
+        return
     support = getattr(game, "support", None)
     if support is None:
         return
@@ -154,7 +223,9 @@ def relieve(game, side, squads):
     st = state(game, side)
     if game.turn - st["relief_turn"] < 600 or st["relief"] < 0.35:
         return
+    # (a company of the line: an aid post down to its surgeon isn't "a company that has come apart")
     broken = [q for q in squads if q.members and q.anchor() is not None and not q.player_led and
+              q.kind not in ("hq", "staff", "rear", "aid", "supply") and not q.__dict__.get("no_count") and
               q.order.kind not in ("retreat", "resupply") and
               q.strength() < max(2, q.__dict__.get("initial", 9) * 0.35)]
     if not broken:
@@ -178,11 +249,9 @@ def relieve(game, side, squads):
 def counter_need(game, side) -> float:
     """How much superiority a defender wants before counter-attacking into lost ground."""
     st = state(game, side)
-    if st["push"] > 0.7:
-        return 1.05
-    if st["push"] < 0.3:
-        return 1.5
-    return 1.25
+    need = 1.05 if st["push"] > 0.7 else 1.5 if st["push"] < 0.3 else 1.25
+    from .judgement import counter_odds
+    return counter_odds(game, side, need)          # (a man who can't judge it throws it away, or never moves)
 
 
 def tick(game, side, squads, owners):

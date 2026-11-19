@@ -91,15 +91,15 @@ def event(game, kind: str, n: int = 1, text: str | None = None) -> None:
     elif kind == "objective":
         st["objectives"] += 1
     st["score"] += weight * n
-    for threshold, word in THRESHOLDS:
-        if before != word and st["score"] >= threshold and st.get("stage") != word:
-            st["stage"] = word
-            if word == "named":
-                st["nick"] = game.rng.choice(NAMES.get(p.nation, NAMES["usa"]))
-            game.msg(WORDS[word].format(nick=st.get("nick") or "the new man"), "good")
-            from . import diary
-            diary.entry(game, "name", WORDS[word].format(nick=st.get("nick") or "the new man"))
-            break
+    word = stage(game)
+    if word and word != before and st.get("stage") != word:
+        # (the stage just reached, once: the lowest one was being said again after every later feat)
+        st["stage"] = word
+        if word != "noticed" and not st.get("nick"):
+            st["nick"] = game.rng.choice(NAMES.get(p.nation, NAMES["usa"]))
+        game.msg(WORDS[word].format(nick=st.get("nick") or "the new man"), "good")
+        from . import diary
+        diary.entry(game, "name", WORDS[word].format(nick=st.get("nick") or "the new man"))
 
 
 def title(game) -> str | None:

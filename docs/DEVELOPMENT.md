@@ -38,7 +38,9 @@ for m in list(g.messages)[-5:]: print(' ', m.text)
 
 `Game(theatre, nation, role=None, seed=None, setup={...})` takes the same choices as the
 creator: `service` (army/navy/air), `scenario` (`front`, `armour`, `raid`, `sea:carrier`,
-`air:strategic`...), `rank` (a grade or national rank identity), `reality_radius`, `battlefield` (`standard`/`large`/`huge`) and so on. To drive the
+`air:strategic`...), `ship` / `aircraft` (a type id from `data/ships.py` / `data/vehicles.py`), `ship_name`,
+`station` (a ship's post such as `gun` or `bridge`, an aircraft seat such as `tail gunner`, or a vehicle seat; the
+lists are `fow/berths.py`), `rank` (a grade or national rank identity), `reality_radius`, `battlefield` (`standard`/`large`/`huge`) and so on. To drive the
 real interface, build a `PlayState` around it with a stand-in app (see `FakeApp` in
 `tests/test_smoke.py`) and call `on_key`. `PlayState` initializes seamless streaming; direct headless games must call
 `streaming.ensure(g)` to opt into the same moving world. `setup={"seamless": False}` retains an

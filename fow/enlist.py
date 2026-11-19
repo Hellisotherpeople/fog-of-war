@@ -6,11 +6,10 @@ is not.
 """
 from __future__ import annotations
 
-from . import tiles as T
 
 
 def setup(game, notes):
-    from .spawn import edge_band_point, make_soldier, place
+    from .spawn import make_soldier, place
     p = game.player
     m = game.map
     rng = game.rng

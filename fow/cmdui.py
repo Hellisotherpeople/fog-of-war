@@ -380,17 +380,28 @@ def proposals(game, kind, squads, origin) -> list:
         d = dist(x, y)
         return "right here" if d < 4 else f"{direction_word(x - ox, y - oy)}, about {int(round(d * 2.2 / 10.0) * 10)} yards"
 
+    # Who holds what is what the player has seen, been told or had reported: not the truth of it.
+    # (This list used to say "enemy-held" of ground taken out of everyone's sight, and its "next
+    # objective" was the nearest such, whatever the orders in the panel said.)
+    from .orders import believed_owner, ordered_objective
+    held = {id(o): believed_owner(game, o) for o in m.objectives}
+
     def state(o):
-        return "ours" if o.owner == side else "no one's" if o.owner is None else "enemy-held"
+        who = held[id(o)]
+        return "ours" if who == side else "not known" if who is None else "enemy-held"
     objs = list(m.objectives)
-    theirs = sorted([o for o in objs if o.owner != side], key=lambda o: dist(o.x, o.y))
-    ours = sorted([o for o in objs if o.owner == side], key=lambda o: dist(o.x, o.y))
-    # the next objective: the one higher command has given this unit, or the nearest that isn't ours
+    theirs = sorted([o for o in objs if held[id(o)] != side], key=lambda o: dist(o.x, o.y))
+    ours = sorted([o for o in objs if held[id(o)] == side], key=lambda o: dist(o.x, o.y))
+    # the next objective: the one higher command has given this unit or you (the one your orders and the
+    # arrow name), or the nearest that isn't ours
     nxt = None
     sq0 = squads[0] if squads else None
     oi = getattr(getattr(sq0, "order", None), "obj", None)
-    if oi is not None and 0 <= oi < len(objs) and objs[oi].owner != side:
+    mine = ordered_objective(game)
+    if oi is not None and 0 <= oi < len(objs) and held[id(objs[oi])] != side:
         nxt = objs[oi]
+    elif mine is not None and held[id(mine)] != side:
+        nxt = mine
     elif theirs:
         nxt = theirs[0]
     brain = game.brains[side]

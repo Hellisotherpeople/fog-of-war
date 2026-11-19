@@ -191,7 +191,8 @@ def turn_in_papers(game, player, it):
             info.append("names their commanders" + (" all the way up" if level >= 4 else ""))
     if level >= 2 and enemy:
         from .brain import Contact
-        positions = data.get("positions", [])
+        from .intelligence import paper_positions
+        positions = paper_positions(game, data)       # (pencilled on the map of their day: the window has moved)
         for aid, x, y in positions:
             game.brains[player.side].contacts[aid] = Contact(aid, x, y, data.get("written", game.turn), "inf")
         info.append(f"{len(positions)} positions in the written report; they may have moved")

@@ -88,7 +88,11 @@ def assign_player(game, ship, role_station=None):
                 return (name, s["x"], s["y"], kind)
         return None
 
-    if role in ("ship_captain", "sub_commander", "admiral", "deck_officer"):
+    asked = find((role_station,)) if role_station else None
+    if asked is not None:
+        # the post he asked for when he joined: his battle station, and where his watch is stood
+        ab["battle_station"] = ab["watch_station"] = asked
+    elif role in ("ship_captain", "sub_commander", "admiral", "deck_officer"):
         for name in ab["order"]:
             st = decks[name].stations
             if "bridge" in st:
@@ -99,8 +103,9 @@ def assign_player(game, ship, role_station=None):
             ab["battle_station"] = find(("bridge",))
     else:
         ab["battle_station"] = find(BATTLE_PREF.get(role, BATTLE_PREF["sailor"]))
-    ab["watch_station"] = find(WATCH_PREF.get(role, WATCH_PREF["sailor"])) \
-        if role not in ("ship_captain", "admiral") else ab["battle_station"]
+    if asked is None:
+        ab["watch_station"] = find(WATCH_PREF.get(role, WATCH_PREF["sailor"])) \
+            if role not in ("ship_captain", "admiral") else ab["battle_station"]
     if ab["battle_station"] is None:
         name = ab["order"][0]
         c = sorted(decks[name].cells)[len(decks[name].cells) // 2]
@@ -216,7 +221,9 @@ def station_words(game):
     wn, wx, wy, wk = ab["watch_station"]
     word = {"gun": "an AA mount", "plane_handler": "the flight deck crew", "dc": "a repair party",
             "magazine": "a magazine", "torpedo": "the torpedo mounts", "bridge": "the bridge",
-            "lookout": "a lookout post", "medical": "the sickbay"}
+            "lookout": "a lookout post", "medical": "the sickbay", "engine": "the engine room",
+            "cic": "combat information", "radio": "the radio room", "depth_charge": "the depth charge racks",
+            "hangar_crew": "the hangar crew", "air_ops": "air operations"}
     return (f"Battle station: {word.get(bk, bk)} on {DECK_NAME.get(bn, bn)}. "
             f"Watch: {word.get(wk, wk)}, section {ab['section']}.")
 

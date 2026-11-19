@@ -92,11 +92,10 @@ def _source(game, side):
     e = game.home_edge(side)
     if e is None:
         return None, None
-    from .spawn import edge_band_point
-    landscape = game.__dict__.get('landscape')
-    if landscape is not None and landscape.frame is game.map:
-        return landscape.arrival_point(game,game.sector,e), 'the rear'
-    return edge_band_point(game, e, game.rng, depth=(1, 3)), "the rear"
+    from .spawn import arrival_point
+    # (from the rear side of the ground that is being lived: bearers put down on the sector's far edge stood
+    # outside the simulated circle and never came)
+    return arrival_point(game, e, game.rng, depth=(1, 3)), "the rear"
 
 
 def call(ps):
@@ -299,6 +298,8 @@ def hospital(game) -> int | None:
     if amputated & {"l_leg", "r_leg", "l_arm", "r_arm"}:
         return _sent_home(game, days)
     _heal(p)
+    from .skills import laid_up
+    laid_up(p, days)                       # (weeks on his back: his wind and his hands go a little)
     _back_to_duty(game, days)
     return None
 
