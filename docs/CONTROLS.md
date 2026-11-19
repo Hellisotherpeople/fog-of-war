@@ -395,6 +395,12 @@ The sheet in your hand: every yard you've walked in this sector, the marks you'v
 objectives and what you've been told about the place. Unexplored ground stays blank; an enemy is
 on it only while you can see him, and for a few minutes after as a faded `×` where he went to ground.
 
+`z` changes the scale: a character a tile (the near ground), two, or four (the whole fight on one sheet). On
+the wider scales each character shows what a map-maker would keep of its ground - a house before a road, a
+road before a hedge - and, if you carry a map, the company's plan is pencilled on it: the main effort and the
+supporting attack as arrows, the guns' line of fire, the reserve, the bound each objective falls in and the
+line the attack stops on.
+
 | key | |
 |---|---|
 | direction keys | move the cursor (Shift: five tiles; PgUp / PgDn: ten) |
