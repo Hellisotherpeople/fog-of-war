@@ -138,15 +138,36 @@ class Grid:
         _VER[0] += 1
 
     def find_spot(self, item):
+        """The first place the thing goes (as it lies, then turned): the same answer as trying `fits` at every
+        spot, worked out without asking each cell the same three questions (an army's kit is packed here)."""
         if not self.allows(item):
             return None
+        owner = getattr(self, "owner", None)
+        W, H = self.w, self.h
+        limit = W * H if owner is None else int(W * H * owner.condition + .0001)     # (see `usable`)
+        cells = self.cells
+        iw, ih = item_size(item.t)
         for rot in (False, True):
-            w, h = item.dims(rot)
-            if w > self.w or h > self.h:
+            w, h = (ih, iw) if rot else (iw, ih)
+            if w > W or h > H:
                 continue
-            for y in range(self.h - h + 1):
-                for x in range(self.w - w + 1):
-                    if self.fits(item, x, y, rot):
+            for y in range(H - h + 1):
+                last = (y + h - 1) * W + w - 1          # the highest-numbered cell it would cover, at x = 0
+                for x in range(W - w + 1):
+                    if last + x >= limit:
+                        break
+                    if cells[x][y] is not None:
+                        continue
+                    free = True
+                    for i in range(x, x + w):
+                        col = cells[i]
+                        for j in range(y, y + h):
+                            if col[j] is not None:
+                                free = False
+                                break
+                        if not free:
+                            break
+                    if free:
                         return x, y, rot
         return None
 
