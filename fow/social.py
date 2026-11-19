@@ -370,7 +370,8 @@ class _Q:
     def photo(game, a, mates, cig):
         lf = life(a)
         sweet = lf["partner"] or "girl"
-        say(game, a, "photo", "talk", gap=3, sweet=sweet)
+        if not a.female:                              # ("That's my girl": his line, not hers)
+            say(game, a, "photo", "talk", gap=3, sweet=sweet)
         for o in mates[:1]:
             o.morale = min(100.0, o.morale + 1)
 

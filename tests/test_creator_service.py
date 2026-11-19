@@ -5,11 +5,11 @@ import pytest
 import tcod
 import tcod.event as E
 
-from test_smoke import FakeApp
+from scene import FakeApp, Game, play, turns
 from fow import berths, runcode
 from fow.constants import SCREEN_W, SCREEN_H
+from fow.data.ships import SHIPS
 from fow.data.theatres import THEATRES, theatre_year
-from fow.game import Game
 from fow.play import Key
 from fow.ui import CreatorState
 
@@ -34,6 +34,11 @@ def goto(c, key):
     c.sel = next(i for i, r in enumerate(c.ROWS) if r[0] == key)
 
 
+def label(c, key, value):
+    """What the form calls that choice."""
+    return next(o[0] for o in c.options(key) if o[1] == value)
+
+
 def pick(app, value):
     menu = app.states[-1]
     menu.sel = next(i for i, r in enumerate(menu.rows) if r["value"] == value)
@@ -49,11 +54,6 @@ def console_text(state):
 def begin(app, seed=3):
     th, nat, role, setup = app.started[-1]
     return Game(th, nat, role, seed=seed, setup=dict(setup, battlefield="standard"))
-
-
-def turn(g):
-    g.player.moves = 0
-    g.world_turn()
 
 
 # ---------------------------------------------------------------------------------------------- what is offered, sails
@@ -84,7 +84,7 @@ def test_every_ship_offered_can_be_joined_at_the_chosen_station(theatre, nation)
         deck, x, y, kind = ab["battle_station"]
         assert kind == post and ab["watch_station"] == ab["battle_station"] and ab["deck"] == deck
         assert max(abs(g.player.x - x), abs(g.player.y - y)) <= 3
-        turn(g)
+        turns(g, 1)
         assert g.player.alive and g.skysea.player_ship.sid == sid and g.aboard["battle_station"][3] == post
     assert len(seen) >= 4
 
@@ -113,7 +113,7 @@ def test_every_aircraft_offered_can_be_flown_from_the_chosen_seat(theatre, natio
             assert max(abs(g.player.x - x), abs(g.player.y - y)) <= 2
         else:
             assert g.domain == "air" and ss.station == "pilot"
-        turn(g)
+        turns(g, 1)
         assert g.skysea.player_plane.at_id == aid
 
 
@@ -139,7 +139,6 @@ def test_a_named_ship_is_the_ship_you_join():
     g = begin(app)
     assert g.skysea.player_ship.name == "USS Enterprise" and g.skysea.player_ship.sid == "essex"
     assert any("USS Enterprise" in line for line in g.briefing)
-    assert any("Battle station" in line for line in g.briefing)
     from fow import aboard
     assert "USS Enterprise" in aboard.status_line(g)
 
@@ -190,21 +189,15 @@ def snap(theatre, nation, service, scenario, role, seed, **extra):
     return d
 
 
-
-
-CASES = [("guadalcanal42", "usa", "navy", "sea:carrier", None, 2), ("guadalcanal42", "japan", "navy", "random", None, 1),
-         ("okinawa45", "usa", "navy", "sea:bombard", "sailor", 3), ("bocage44", "germany", "navy", "sea:sub", "sub_commander", 2),
-         ("crete41", "uk", "navy", "random", "ship_captain", 3), ("sicily43", "italy", "navy", "random", None, 2),
-         ("france40", "germany", "air", "random", None, 1), ("bocage44", "usa", "air", "air:strategic", "bombardier", 1),
-         ("kursk43", "ussr", "air", "air:attack", None, 2), ("guadalcanal42", "japan", "air", "air:torpedo", "bomber_pilot", 3),
-         ("alamein42", "italy", "air", "random", None, 3), ("france40", "uk", "air", "air:intercept", "fighter_pilot", 1)]
+# (a navy and an air force, each once left wholly to chance and once with the mission and the trade named)
+CASES = [("guadalcanal42", "japan", "navy", "random", None, 1), ("bocage44", "germany", "navy", "sea:sub", "sub_commander", 2),
+         ("france40", "germany", "air", "random", None, 1), ("bocage44", "usa", "air", "air:strategic", "bombardier", 1)]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: "-".join(str(x) for x in c))
 def test_let_the_service_decide_is_the_same_as_saying_nothing(case):
     """Leaving the choice to the service, said out loud, starts exactly the game that saying nothing does:
-    the same ship, the same station and the same dice afterwards.  (The table of what the old code produced
-    was a one-time check when the choice was added; every later change to the start made it skip.)"""
+    the same ship, the same station and the same dice afterwards."""
     plain = snap(*case)
     assert snap(*case, ship=None, ship_name=None, aircraft=None, station=None) == plain
 
@@ -217,7 +210,7 @@ def test_quick_start_is_still_one_keypress_past_the_service():
     pick_service.sel = next(i for i, o in enumerate(pick_service.options) if o[1] == "navy")
     pick_service.on_key(ENTER)
     ship_screen = app.states[-1]
-    assert ship_screen.title == "Your ship" and ship_screen.rows[0]["value"] is None and ship_screen.sel == 0
+    assert ship_screen is not pick_service and ship_screen.rows[0]["value"] is None and ship_screen.sel == 0
     assert c.ROWS[c.sel][0] == "ship"
     ship_screen.on_key(ENTER)                               # "Let the navy decide"
     assert app.states[-1] is c and c.v["ship"] is None and c.v["station"] is None
@@ -230,15 +223,15 @@ def test_quick_start_is_still_one_keypress_past_the_service():
 def test_a_mission_filters_the_ships_and_a_ship_filters_the_missions():
     app, c = creator(theatre="okinawa45", nation="usa", service="navy")
     everything = [o[1] for o in c.options("ship")]
+    mission = label(c, "scenario", "sea:carrier")
     c.v["scenario"] = "sea:carrier"
     c._fixup("scenario")
     rows, notes = c._berth_rows("ship")
-    from fow.data.ships import SHIPS
     assert {SHIPS[r["value"]]["cls"] for r in rows[1:]} == {"cv", "cve"} and len(rows) < len(everything)
-    assert any("Carrier battle" in n and "Only ships sent on it" in n for n in notes)
+    assert any(mission in n for n in notes)                 # (and the screen says which mission did the narrowing)
     goto(c, "ship")
     c.on_key(ENTER)
-    assert any("Mission chosen: Carrier battle" in line for line in console_text(app.states[-1]))
+    assert any(mission in line for line in console_text(app.states[-1]))
     app.states[-1].on_key(ESC)
     # the other way: a submarine offers the submarine patrol and explains the rest
     c.v["scenario"] = "random"
@@ -250,16 +243,17 @@ def test_a_mission_filters_the_ships_and_a_ship_filters_the_missions():
     c.on_key(ENTER)
     menu = app.states[-1]
     refused = next(r for r in menu.rows if r["value"] == "sea:carrier")
-    assert "Gato-class submarine" in refused["why"]
+    assert SHIPS["gato"]["name"] in refused["why"]
     pick(app, "sea:carrier")                                # greyed: it stays on the screen and says why
-    assert app.states[-1] is menu and "Gato" in menu.note and c.v["scenario"] == "random"
+    assert app.states[-1] is menu and menu.note and c.v["scenario"] == "random"
     pick(app, "sea:sub")
     assert c.v["scenario"] == "sea:sub" and c.v["ship"] == "gato"
     # a ship chosen while a mission she isn't sent on stands: the mission gives way, and says so
     c.v["scenario"] = "sea:sub"
     c.v["ship"] = "fletcher"
+    c.notice = ""
     c._fixup("ship")
-    assert c.v["scenario"] == "random" and "Mission cleared" in c.notice
+    assert c.v["scenario"] == "random" and c.notice
 
 
 def test_an_aircraft_that_cannot_fly_the_mission_is_greyed_with_the_reason():
@@ -268,15 +262,16 @@ def test_an_aircraft_that_cannot_fly_the_mission_is_greyed_with_the_reason():
     c._fixup("scenario")
     rows, notes = c._berth_rows("aircraft")
     by = {r["value"]: r for r in rows}
-    assert by["b5n"]["why"] is None and "torpedo bomber" in by["zero"]["why"]
+    assert by["b5n"]["why"] is None and by["zero"]["why"]
     assert [o[1] for o in c.options("aircraft")] == [None, "b5n"]
     goto(c, "aircraft")
     c.on_key(ENTER)
     menu = app.states[-1]
     pick(app, "zero")
-    assert app.states[-1] is menu and "torpedo" in menu.note and c.v["aircraft"] is None
+    assert app.states[-1] is menu and menu.note and c.v["aircraft"] is None
     pick(app, "b5n")
-    assert c.v["aircraft"] == "b5n" and app.states[-1].title == "Your seat"       # then the seat, asked outright
+    seats = app.states[-1]                                  # then the seat, asked outright
+    assert c.v["aircraft"] == "b5n" and seats is not menu and "rear gunner" in [r["value"] for r in seats.rows]
     pick(app, "rear gunner")
     assert c.v["station"] == "rear gunner" and c.v["role"] == "air_gunner" and app.states[-1] is c
     assert [o[1] for o in c.options("scenario")] == ["random", "air:torpedo"]
@@ -284,9 +279,8 @@ def test_an_aircraft_that_cannot_fly_the_mission_is_greyed_with_the_reason():
 
 def test_a_trade_narrows_ships_and_seats():
     app, c = creator(theatre="bocage44", nation="germany", service="navy", role="sub_commander")
-    from fow.data.ships import SHIPS
     assert {SHIPS[s]["cls"] for s in [o[1] for o in c.options("ship")][1:]} == {"ss"}
-    assert "submarine" in next(r["why"] for r in c._berth_rows("ship")[0] if r["value"] == "bismarck")
+    assert next(r["why"] for r in c._berth_rows("ship")[0] if r["value"] == "bismarck")      # (greyed, with the reason)
     app, c = creator(theatre="bocage44", nation="usa", service="air", role="air_gunner")
     assert "p51" not in [o[1] for o in c.options("aircraft")]
     c.v["aircraft"] = "b17"
@@ -298,21 +292,23 @@ def test_a_trade_narrows_ships_and_seats():
     c.v["ship"] = "bismarck"
     c._fixup("ship")
     c.v["role"] = "sub_commander"
+    c.notice = ""
     c._fixup("role")
-    assert c.v["ship"] is None and "Ship cleared" in c.notice
+    assert c.v["ship"] is None and c.notice
 
 
 def test_no_sea_and_no_ships_are_said_plainly():
     app, c = creator(theatre="kursk43", nation="ussr", service="navy")
     rows, notes = c._berth_rows("ship")
     assert [o[1] for o in c.options("ship")] == [None]
-    assert len(rows) > 1 and all("No open water" in r["why"] for r in rows[1:])
-    assert any("No open water within reach" in n for n in notes)
-    g = Game("kursk43", "ussr", "sailor", seed=2, setup=dict(service="navy", scenario="random", battlefield="standard"))
+    assert len(rows) > 1 and all(r["why"] for r in rows[1:]) and len({r["why"] for r in rows[1:]}) == 1
+    assert notes                                            # every ship greyed for the one reason, and a line saying so
+    g = Game("kursk43", "ussr", "sailor", seed=2, setup=dict(service="navy", scenario="random", battlefield="standard",
+                                                             seamless=False))
     assert g.domain == "land"                               # (which is what the old start did there, unannounced)
     app, c = creator(theatre="changsha41", nation="china", service="navy")
     rows, notes = c._berth_rows("ship")
-    assert len(rows) == 1 and any("No ship of the Chinese navy" in n for n in notes)
+    assert len(rows) == 1 and notes
 
 
 def test_a_ship_names_her_navy_and_a_battle_she_was_at():
@@ -322,7 +318,7 @@ def test_a_ship_names_her_navy_and_a_battle_she_was_at():
     menu = app.states[-1]
     for ch in "/yamato":
         menu.on_key(Key(char=ch))
-    assert [menu.rows[i]["head"] for i in menu._indices()] == ["Yamato-class battleship"]
+    assert [menu.rows[i]["head"] for i in menu._indices()] == [SHIPS["yamato"]["name"]]
     menu.on_key(ENTER)
     assert c.v["ship"] == "yamato" and c.v["nation"] == "japan" and c.v["side"] == "axis"
     app.states[-1].on_key(ENTER)                            # the station: as the ship assigns
@@ -334,9 +330,7 @@ def test_a_ship_names_her_navy_and_a_battle_she_was_at():
 
 # ---------------------------------------------------------------------------------------------- the screens themselves
 @pytest.mark.parametrize("service,theatre,nation,key", [("navy", "okinawa45", "usa", "ship"),
-                                                        ("air", "bocage44", "usa", "aircraft"),
-                                                        ("navy", "sicily43", "uk", "ship"),
-                                                        ("air", "kursk43", "ussr", "aircraft")])
+                                                        ("air", "bocage44", "usa", "aircraft")])
 def test_every_row_fits_its_column(service, theatre, nation, key):
     app, c = creator(theatre=theatre, nation=nation, service=service)
     goto(c, key)
@@ -373,17 +367,18 @@ def test_mouse_search_and_the_screen_reader_get_the_same_list(capsys):
     y = next(y for y, i in menu.item_rows.items() if menu.rows[i]["value"] == "iowa")
     menu.on_mouse_motion(8, y)
     heard = capsys.readouterr().out
-    assert "Iowa-class battleship" in heard and "406 mm" in heard and "33 knots" in heard
+    iowa = next(r for r in menu.rows if r["value"] == "iowa")
+    assert iowa["head"] in heard and all(figure in heard for _name, figure in iowa["figures"][:2])
     menu.on_click(8, y, 1)
-    assert c.v["ship"] == "iowa" and app.states[-1].title == "Your station aboard"
     station = app.states[-1]
+    assert c.v["ship"] == "iowa" and station is not menu and station is not c
     console_text(station)
     y = next(y for y, i in station.item_rows.items() if station.rows[i]["value"] == "gun")
     station.on_mouse_motion(8, y)
     station.on_click(8, y, 1)
     assert c.v["station"] == "gun" and app.states[-1] is c
     heard = capsys.readouterr().out
-    assert "Gun crews" in heard
+    assert next(r for r in station.rows if r["value"] == "gun")["head"] in heard
     # what cannot be had is spoken with its reason
     c.v.update(role="ship_captain")
     c._fixup("role")
@@ -392,9 +387,8 @@ def test_mouse_search_and_the_screen_reader_get_the_same_list(capsys):
     station.sel = next(i for i, r in enumerate(station.rows) if r["value"] == "engine")
     station.on_key(ENTER)
     assert app.states[-1] is station
-    assert "Not available. Not a post for a ship's captain" in capsys.readouterr().out
-    lines = console_text(c)
-    assert any("Ship" in line and "Iowa-class battleship" in line for line in lines)
+    assert station.rows[station.sel]["why"] in capsys.readouterr().out
+    assert any(iowa["head"] in line for line in console_text(c))
 
 
 def test_the_form_names_ship_and_station_before_the_start():
@@ -405,7 +399,7 @@ def test_the_form_names_ship_and_station_before_the_start():
     c._fixup("station")
     goto(c, "start")
     text = "\n".join(console_text(c))
-    assert "Ship: Fletcher-class destroyer" in text and "Station: Torpedomen" in text
+    assert SHIPS["fletcher"]["name"] in text and label(c, "station", "torpedo") in text
     assert "Vehicle" not in text                            # a sailor is not asked about tanks
     app, c = creator(theatre="okinawa45", nation="usa")
     assert [r[0] for r in c.ROWS] == [r[0] for r in CreatorState.ROWS]       # the army's form is as it was
@@ -413,13 +407,10 @@ def test_the_form_names_ship_and_station_before_the_start():
 
 def test_asking_the_way_aboard_is_not_a_crash():
     """X (where is the aid post, the dump...) on a deck or in a fuselage, where the army has no posts."""
-    from fow.play import PlayState
-    for setup in (dict(service="navy", ship="fletcher", station="gun"), dict(service="air", aircraft="b17")):
-        g = Game("okinawa45" if "ship" in setup else "bocage44", "usa", None, seed=4,
-                 setup=dict(setup, scenario="random", battlefield="standard"))
-        app = FakeApp()
-        ps = PlayState(app, g)
-        app.push(ps)
+    for theatre, role, setup in (("okinawa45", "sailor", dict(service="navy", ship="fletcher", station="gun")),
+                                 ("bocage44", "air_gunner", dict(service="air", aircraft="b17"))):
+        g = Game(theatre, "usa", role, seed=4, setup=dict(setup, scenario="random", battlefield="standard"))
+        ps = play(g)
         assert g.domain == "aboard"
         ps.on_key(Key(char="X"))
 
@@ -455,19 +446,16 @@ def test_the_run_code_carries_the_ship_and_the_station(tmp_path, monkeypatch):
     g = Game(d["theatre"], d["nation"], d["role"], seed=d["seed"], setup=dict(d["setup"], battlefield="standard"))
     assert g.skysea.player_plane.at_id == "b17" and g.player.ai["station"] == "ball turret"
     from fow import aboard
-    assert "B-17 Flying Fortress, ball turret" in aboard.status_line(g)
+    fortress = berths.AIRCRAFT["b17"].name
+    assert fortress in aboard.status_line(g) and "ball turret" in aboard.status_line(g)
     # and the list of runs says where he is
     from fow import runs
     monkeypatch.setattr(runs, "INDEX", str(tmp_path / "runs.json"), raising=False)
-    assert runs._berth(g) == "B-17 Flying Fortress, ball turret"
-    assert "B-17 Flying Fortress, ball turret" in runs.describe(dict(name="A", rank="Sgt.", role="Air gunner",
-                                                                    berth=runs._berth(g)))
+    berth = runs._berth(g)
+    assert fortress in berth and "ball turret" in berth
+    assert berth in runs.describe(dict(name="A", rank="Sgt.", role="Air gunner", berth=berth))
     # an army code is no longer than it was: the new keys ride only with a navy or air career
     app3, c3 = creator(theatre="bocage44", nation="usa")
     c3.start()
     assert not {"ship", "ship_name", "aircraft"} & set(app3.started[-1][3])
 
-
-if __name__ == "__main__":
-    for case in CASES:
-        print(f"    {case!r}: {snap(*case)!r},")

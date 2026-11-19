@@ -14,9 +14,6 @@ from . import translate
 
 _ids = itertools.count(1)
 
-FEMALE_NAMES = {"Lyudmila", "Roza", "Nina", "Maria", "Natalya", "Klavdiya", "Mariya", "Yevdokiya",
-                "Olga", "Tatiana", "Valentina", "Irina"}
-
 # where an item can be carried, and how long it takes to get it out (moves)
 LOCATIONS = ("hands", "sling", "belt", "pockets", "pack", "worn", "carried")
 from .inventory import ACCESS as ACCESS_COST, _VER as INV_VERSION  # noqa: E402,F401  (actions imports it from here)
@@ -327,14 +324,27 @@ class Actor:
         self.carrying = None            # wounded comrade being dragged
         self.stats = dict(shots=0, hits=0, distance=0, grenades=0, bandaged=0)
         self.orders_text = ""
-        self.female = name.split()[0] in FEMALE_NAMES
+        self.female = False             # (set where a person is made - women.py - never read off the name)
         self.stamina = 100.0            # breath: spent moving (crawling, heavy loads), regained at rest
         self.fatigue = 0.0              # the long account: hours of exertion; caps breath until you rest
         self.pace = "walk"              # walk / run / sprint (the player's choice; the AI picks its own)
 
+    # ------------------------------------------------------------ he or she (for the text that speaks of one person)
+    @property
+    def he(self) -> str:
+        return "she" if self.female else "he"
+
+    @property
+    def He(self) -> str:
+        return "She" if self.female else "He"
+
     @property
     def his(self) -> str:
         return "her" if self.female else "his"
+
+    @property
+    def His(self) -> str:
+        return "Her" if self.female else "His"
 
     @property
     def him(self) -> str:
@@ -343,6 +353,23 @@ class Actor:
     @property
     def himself(self) -> str:
         return "herself" if self.female else "himself"
+
+    @property
+    def man(self) -> str:
+        return "woman" if self.female else "man"
+
+    @property
+    def physique(self) -> dict:
+        """Height, weight and strength (physique.py): drawn the first time it's asked, then kept."""
+        ph = self.__dict__.get("physique")
+        if ph is None:
+            from .physique import draw
+            ph = self.__dict__["physique"] = draw(self)
+        return ph
+
+    @physique.setter
+    def physique(self, ph):
+        self.__dict__["physique"] = ph
 
     @property
     def command_grade(self):
@@ -365,13 +392,13 @@ class Actor:
 
     @property
     def full_name(self) -> str:
-        if self.ai.get("civilian"):
+        if self.ai.get("civilian") or self.ai.get("auxiliary"):
             return self.name
         return f"{self.rank_short} {self.name}"
 
     @property
     def role_name(self) -> str:
-        return ROLES.get(self.role, {}).get("name", self.role)
+        return self.ai.get("title") or ROLES.get(self.role, {}).get("name", self.role)
 
     @property
     def last_name(self) -> str:
@@ -561,7 +588,7 @@ class Actor:
     # ------------------------------------------------------------ physical
     def encumbrance(self, turn: int | None = None) -> float:
         w = self.carried_weight() if turn is None else self.weight_now(turn)
-        cap = 26.0
+        cap = self.physique["carry"]                  # (26 kg for an average man: his legs, his frame)
         if w <= cap:
             return 1.0
         return max(0.35, 1.0 - (w - cap) * 0.02)
@@ -629,6 +656,9 @@ class Actor:
         """A speech bubble - and, for the sound system, the line as it's actually spoken."""
         english = False
         voc = write = None
+        if self.female and text:
+            from .women import spoken
+            text, voice = spoken(self, text), spoken(self, voice)      # (Ranen! - Ranena!)
         game = _SD.CURRENT
         if game is not None and text:
             # (the speech director: who else is talking, how loud he says it - or that he keeps it to himself)

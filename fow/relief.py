@@ -1,4 +1,4 @@
-"""The lie of the land: every sector has a real surface, and height matters.
+"""The lie of the land: the ground has a real surface, and height matters.
 
 A heightmap in metres (GameMap.elev) under every tile - gentle in Normandy's farmland, rolling on the
 steppe and cut by balkas (the dry ravines men lived in at Kursk and Stalingrad), steep in the Italian
@@ -52,78 +52,93 @@ def _blur(a, r):
     return c.astype(np.float32)
 
 
-def make(gen):
-    """The heightmap for a freshly generated sector (mapgen.Gen.run calls this at the end, when the rivers,
-    the cliffs and the named hills are all known)."""
-    from . import tiles as T
-    m = gen.m
-    w, h = m.w, m.h
-    rng = gen.rng
-    b = m.biome
-    spec = gen.spec
-    sea = spec.get("sea_edge")
-    amp, scale, rough = PROFILE.get(spec.get("inland", b) if sea else b, PROFILE["farmland"])
+def _lie(gen, c, xs, ys):
+    """The lie of the land as one cell's country would have it, over the whole sheet (world coordinates)."""
+    b = c.country
+    if c.sea:
+        return np.zeros(xs.shape, np.float32)
+    wd = gen.world
+    amp, scale, rough = PROFILE.get(b, PROFILE["farmland"])
     n1 = gen.noise(scale, octaves=3, salt=901)
     n2 = gen.noise(scale * 3, octaves=1, salt=902)
     elev = amp * 0.5 * (n1 + 1.0) + rough * 0.5 * n2        # (the small bumps gentle: fields, not moonscape)
-    xs = np.arange(w, dtype=np.float32)[:, None]
-    ys = np.arange(h, dtype=np.float32)[None, :]
-    if b == "steppe" or (b in ("farmland", "farmland_light") and gen.m.climate in ("winter", "steppe")):
+    if b == "steppe" or (b in ("farmland", "farmland_light") and c.climate in ("winter", "steppe")):
         # the balkas: dry, steep-sided ravines, the only cover on the open steppe
         ridge = np.abs(gen.noise(0.018, octaves=3, salt=903))
-        elev -= 9.0 * np.clip(1.0 - ridge / 0.07, 0.0, 1.0) ** 1.5
+        elev = elev + 9.0 - 9.0 * np.clip(1.0 - ridge / 0.07, 0.0, 1.0) ** 1.5
+    r = c.rng("relief")
+    cw, ch = wd.cw, wd.ch
     if b == "volcanic":
         # a cone at one end (Suribachi stands 169 m over Iwo Jima's southern tip)
-        cx = rng.choice([w * 0.12, w * 0.88])
-        cy = rng.uniform(h * 0.25, h * 0.75)
+        cx = c.x0 + r.choice([cw * 0.12, cw * 0.88])
+        cy = c.y0 + r.uniform(ch * 0.25, ch * 0.75)
         d = np.hypot(xs - cx, ys - cy)
-        elev += 85.0 * np.clip(1.0 - d / (0.55 * w), 0.0, 1.0) ** 1.7
+        elev = elev + 85.0 * np.clip(1.0 - d / (0.55 * cw), 0.0, 1.0) ** 1.7
     if b in ("mountain", "abbey"):
-        cx, cy = w / 2 + rng.uniform(-w * 0.2, w * 0.2), h / 2 + rng.uniform(-h * 0.2, h * 0.2)
+        cx, cy = c.x0 + cw / 2 + r.uniform(-cw * 0.2, cw * 0.2), c.y0 + ch / 2 + r.uniform(-ch * 0.2, ch * 0.2)
         if b == "abbey":
-            cx, cy = w / 2, h / 2
+            cx, cy = c.x0 + cw / 2, c.y0 + ch / 2
         d = np.hypot(xs - cx, ys - cy)
-        elev += 45.0 * np.exp(-(d / (0.35 * w)) ** 2)
+        elev = elev + 45.0 * np.exp(-(d / (0.35 * cw)) ** 2)
     if b == "jungle":
         ridge = np.abs(gen.noise(0.02, octaves=2, salt=904))
-        elev += 22.0 * np.clip(1.0 - ridge / 0.12, 0.0, 1.0)
+        elev = elev + 22.0 * np.clip(1.0 - ridge / 0.12, 0.0, 1.0)
     if b == "desert":
-        # a long low ridge across the field (Ruweisat, Miteirya, Alam Halfa)
-        a = rng.uniform(0, math.pi)
-        c0 = rng.uniform(0.3, 0.7)
-        dist = np.abs((xs - w * c0) * math.sin(a) - (ys - h * 0.5) * math.cos(a))
-        elev += 14.0 * np.exp(-(dist / (0.07 * w)) ** 2)
+        # a long low ridge across the country (Ruweisat, Miteirya, Alam Halfa)
+        a = r.uniform(0, math.pi)
+        c0 = r.uniform(0.3, 0.7)
+        dist = np.abs((xs - c.x0 - cw * c0) * math.sin(a) - (ys - c.y0 - ch * 0.5) * math.cos(a))
+        elev = elev + 14.0 * np.exp(-(dist / (0.07 * cw)) ** 2)
+    return elev
+
+
+def make(gen):
+    """The heightmap for a freshly made piece of ground (mapgen.Gen.run calls this at the end, when the rivers,
+    the cliffs and the named hills are all known).
+
+    The land is the world's, not the sheet's: each tile's height is read off where it lies, and a country
+    hands over to the next across the ground between them.  Nothing is levelled at the sheet's edge, and a
+    hill that stands across two pieces of ground is one hill."""
+    from . import tiles as T
+    m = gen.m
+    w, h = m.w, m.h
+    spec = gen.spec
+    sea = spec.get("sea_edge")
+    xs, ys = gen.gx.astype(np.float32), gen.gy.astype(np.float32)
+    elev = np.zeros((w, h), np.float32)
+    amp = low = 0.0
+    for c, wgt in gen.world.weights(gen.ox, gen.oy, w, h):
+        elev += wgt * _lie(gen, c, xs, ys)
+        a = 0.0 if c.sea else PROFILE.get(c.country, PROFILE["farmland"])[0]
+        amp = amp + wgt * a
+        low = low + wgt * a * 0.15                 # where a country's still water lies
+    lx = np.arange(w, dtype=np.float32)[:, None]
+    ly = np.arange(h, dtype=np.float32)[None, :]
+    # (what stands on this sheet alone is gone by its edge, so the ground next door needn't know of it)
+    inside = np.clip(np.minimum(np.minimum(lx, w - 1 - lx), np.minimum(ly, h - 1 - ly)) / 18.0, 0.0, 1.0)
     # the hills the maps named
     for o in getattr(m, "objectives", []) or []:
         if any(k in o.name.lower() for k in HILL_NAMES):
-            d = np.hypot(xs - o.x, ys - o.y)
-            elev += max(12.0, amp * 0.6) * np.exp(-(d / (0.12 * w)) ** 2)
+            d = np.hypot(lx - o.x, ly - o.y)
+            elev += inside * max(12.0, float(amp[o.x, o.y]) * 0.6) * np.exp(-(d / (0.12 * w)) ** 2)
     # the landmarks that stand on a rise (a windmill, a castle, a slag heap) or in a hole (a quarry)
     for (rx, ry, hgt, rad) in gen.__dict__.get("rises", ()):
-        d = np.hypot(xs - rx, ys - ry)
-        elev += hgt * np.exp(-(d / max(2.0, rad)) ** 2)
-    # rivers and lakes lie in their valleys; the cliffs stand up
-    water = T.WATER[m.t] >= 1
-    if water.any():
-        valley = _blur(water.astype(np.float32), 10)
-        elev -= 6.0 * np.clip(valley * 3.0, 0.0, 1.0)
-        low = float(np.percentile(elev[water], 20)) if water.sum() > 4 else float(elev.min())
-        elev[water] = np.minimum(elev[water], low)
+        d = np.hypot(lx - rx, ly - ry)
+        elev += inside * hgt * np.exp(-(d / max(2.0, rad)) ** 2)
+    # rivers, lakes and marshes lie in their hollows: the land comes down to the water, and the water is level
+    for deep, level in gen.wet:
+        elev = elev * (1.0 - deep) + (low if level is None else level) * deep
     cliff = m.t == T.ID.get("cliff", -1)
     if cliff.any():
         elev += 7.0 * _blur(cliff.astype(np.float32), 1) * 1.5
     # a beach runs up from the sea
     if sea:
-        d = {"N": ys + 0 * xs, "S": (h - 1 - ys) + 0 * xs, "W": xs + 0 * ys, "E": (w - 1 - xs) + 0 * ys}[sea]
+        d = {"N": ly + 0 * lx, "S": (h - 1 - ly) + 0 * lx, "W": lx + 0 * ly, "E": (w - 1 - lx) + 0 * ly}[sea]
         elev = np.minimum(elev, 0.25 * np.maximum(0.0, d - 6.0))
-        elev[T.WATER[m.t] >= 2] = 0.0
-    # the edges settle to a middle height, so the sector next door meets this one
-    base = float(np.median(elev))
-    taper = np.clip(np.minimum(np.minimum(xs, w - 1 - xs), np.minimum(ys, h - 1 - ys)) / 18.0, 0.0, 1.0)
-    if not sea:
-        elev = base + (elev - base) * taper
-    elev -= float(elev.min())
-    m.elev = elev.astype(np.float32)
+    elev[T.WATER[m.t] >= 2] = np.minimum(elev[T.WATER[m.t] >= 2], low[T.WATER[m.t] >= 2] if not sea else 0.0)
+    if gen.home.sea:
+        elev[:] = 0.0
+    m.elev = np.maximum(elev, 0.0).astype(np.float32)
     m.__dict__.pop("_shade", None)
 
 
@@ -390,7 +405,7 @@ def words(game, x, y) -> str:
     p = game.player
     here = float(e[p.x, p.y]) if m.in_bounds(p.x, p.y) else float(e[x, y])
     dz = float(e[x, y]) - here
-    base = sector_alt(game)
+    base = ground_alt(game, x, y)
     if p.has_tool("map"):
         return f"{int(round(base + float(e[x, y])))} m on the map" + (f", {abs(int(round(dz)))} m {'above' if dz > 0 else 'below'} you"
                                                                      if abs(dz) >= 2 else "")
@@ -405,15 +420,20 @@ ALT = {"mountain": (380, 900), "abbey": (380, 520), "hills": (90, 320), "forest"
        "town": (20, 200), "factory": (20, 150), "bocage": (30, 140), "farmland": (20, 180), "village": (20, 200)}
 
 
-def sector_alt(game) -> int:
-    """The height above the sea of this sector's lowest ground: a property of the world (the same every time you
-    come back), by the kind of country it is."""
-    s = game.sector
-    a = s.__dict__.get("alt")
-    if a is None:
-        import random
-        lo, hi = ALT.get(getattr(game.map, "biome", "farmland"), (20, 180))
-        if getattr(s, "sea_edge", None):
-            lo, hi = 0, 8
-        a = s.alt = random.Random(hash((s.x, s.y, game.theatre_id)) & 0xFFFFFF).randint(lo, hi)
-    return a
+def ground_alt(game, x, y) -> int:
+    """The height above the sea of the low ground about a spot: a property of the world (the same every time
+    you come back), by the kind of country it is, and rising and falling across the country in one slow swell -
+    so the map's heights never jump as you walk."""
+    from . import terrain
+    from .spawn import map_origin
+    wd = game.world()
+    ox, oy = map_origin(game)
+    wx, wy = int(x + ox), int(y + oy)
+    swell = 0.5 + 0.5 * float(terrain.at(wd.seed, 911, [wx], [wy], 1 / 2600.0)[0])
+    alt = 0.0
+    for c, wgt in wd.weights(wx, wy, 1, 1):
+        if c.sea:
+            continue
+        lo, hi = (0, 8) if c.sea_edge else ALT.get(c.country, (20, 180))
+        alt += float(wgt[0, 0]) * (lo + (hi - lo) * swell)
+    return int(round(alt))

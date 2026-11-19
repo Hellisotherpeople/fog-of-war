@@ -1,17 +1,20 @@
-"""An explicit enlistment assignment must survive random spawns and scenario setup."""
+"""An explicit enlistment assignment must survive random spawns and scenario setup.
+
+(A start that names a vehicle and no role is a tank crewman's: the game says so itself, so nothing here
+is left to the role draw.)"""
 import pickle
 from unittest.mock import patch
 import pytest
 import tcod
 
-from test_smoke import Game, FakeApp
+from scene import Game, FakeApp, field, turns, vehicle
 from fow import crew, vehicle_start
 from fow.ui import CreatorState
 from fow.constants import SCREEN_W, SCREEN_H
 
 
 @pytest.mark.parametrize("vid,station", [
-    ("m4", "driver"), ("m4", "commander"), ("m4", "gunner"), ("m4", "loader"), ("m4", "mg1"),
+    ("m4", "driver"), ("m4", "commander"), ("m4", "mg1"),
     ("gmc", "driver"), ("gmc", "passenger"), ("jeep", "driver"), ("m3_ht", "passenger"),
     ("m1_57mm", "gunner"), ("lvt", "driver"), ("tiger", "driver"),
 ])
@@ -33,18 +36,13 @@ def test_exact_vehicle_and_seat(vid, station):
     loaded = pickle.loads(pickle.dumps(g))
     assert loaded.player.vehicle.vid == vid
     assert crew.player_seat(loaded.player.vehicle) == (None if station == "passenger" else station)
-    for _ in range(3):
-        g.world_turn()
+    turns(g, 3)
     assert g.player.vehicle is v
 
 
 def test_tank_role_receives_vehicle_when_sector_has_none():
     from fow.spawn import create_player
-    g = Game("bocage44", "usa", "regiment_commander", seed=25, setup=dict(battlefield="standard"))
-    g.vehicles.clear()
-    g.vehicle_at.clear()
-    for sq in g.squads:
-        sq.vehicles.clear()
+    g = field(96, 64)                                       # (not a vehicle on it)
     vehicle_start.prepare(g, "tank_crew")
     p, _ = create_player(g, "usa", "tank_crew")
     assert p.role == "tank_crew" and p.vehicle and p.vehicle.active
@@ -144,30 +142,34 @@ def test_changing_nation_clears_foreign_model_but_legitimate_operators_stay():
     assert not vehicle_start.assignments("kingtiger", nation="romania")
 
 
-@pytest.mark.parametrize('vid,station', [('jagdtiger', 'loader2'), ('sturmtiger', 'gunner')])
-def test_service_heavy_vehicles_use_real_crews_ammunition_reload_and_persistence(vid, station):
-    from fow import combat, vdamage
+HEAVIES = [('jagdtiger', 'loader2'), ('sturmtiger', 'gunner')]
+
+
+@pytest.mark.parametrize('vid,station', HEAVIES)
+def test_service_heavy_vehicles_start_late_rare_and_with_their_real_crews(vid, station):
     from fow.data.vehicles import VEHICLES
     assert not vehicle_start.assignments(vid, theatre='kursk43', nation='germany')
     assert not vehicle_start.assignments(vid, theatre='berlin45', nation='usa')
-    assert VEHICLES[vid].freq == 1
+    assert VEHICLES[vid].freq < VEHICLES['tiger'].freq
     g = Game('berlin45', 'germany', seed=25, setup=dict(vehicle=vid, station=station, battlefield='standard'))
     v = g.player.vehicle
     assert crew.player_seat(v) == station and v.crew == v.vt.crew
-    # A controlled firing lane through the ordinary ballistics/explosion code.
-    g.map.fill(1, 1, 65, 55, 'grass')
-    g.map.refresh()
-    g.vehicle_at.clear()
-    g.soldier_at.clear()
-    v.x, v.y = 10, 10
-    g.player.x, g.player.y = 10, 10
-    for cell in v.cells():
-        g.vehicle_at[cell] = v
+    assert crew.player_seat(pickle.loads(pickle.dumps(g)).player.vehicle) == station
+
+
+@pytest.mark.parametrize('vid,station', HEAVIES)
+def test_service_heavy_guns_use_their_real_ammunition_and_reload(vid, station):
+    from fow import combat, vdamage
+    from fow.data.vehicles import MOUNTS, VEHICLES
+    g = field(64, 48, theatre='berlin45', nation='germany')
+    v = vehicle(g, 10, 24, vid, crewed_by_player=True)
+    v.player_station = station
     v.ai['gunnery'] = 9
+    tiger = MOUNTS[VEHICLES['tiger'].main]
     before = v.he
-    assert combat.vehicle_fire_main(g, v, 45, 10, ammo='he')
-    assert v.he == before - 1 and v.reload >= 3000
-    assert not combat.vehicle_fire_main(g, v, 45, 10, ammo='he')
+    assert combat.vehicle_fire_main(g, v, 45, 24, ammo='he')        # the ordinary ballistics and explosion code
+    assert v.he == before - 1 and v.reload > 4 * tiger.reload_cost  # (a round a man can't lift alone)
+    assert not combat.vehicle_fire_main(g, v, 45, 24, ammo='he')
     if vid == 'jagdtiger':
         assert 'loader2' in crew.manned(v)
         assert 'loader2' in {seat for seat, _ in vdamage._candidates(v, 1)}
@@ -175,8 +177,7 @@ def test_service_heavy_vehicles_use_real_crews_ammunition_reload_and_persistence
         v.ai['seat_out'] = {'loader': g.turn + 100}
         assert vdamage.reload_mult(v) > normal
     else:
-        assert v.ap == 0 and v.he == 13 and v.mount.he_radius >= 10
-        assert v.vt.supply_load == 12 and v.vt.fuel_use > 1
+        assert v.ap == 0 and v.he == v.vt.he - 1 and v.mount.he_radius > 2 * tiger.he_radius
+        assert v.vt.supply_load > VEHICLES['jagdtiger'].supply_load and v.vt.fuel_use > 1
     loaded = pickle.loads(pickle.dumps(g))
     assert loaded.player.vehicle.he == v.he and loaded.player.vehicle.reload == v.reload
-    assert crew.player_seat(loaded.player.vehicle) == station

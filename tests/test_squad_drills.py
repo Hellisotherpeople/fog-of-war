@@ -1,25 +1,14 @@
 """Cover me and break contact are one key, no menu - and they reach the section."""
-import os
-import sys
-import tempfile
-
-os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
-os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
-os.environ.setdefault("FOW_HOME", tempfile.mkdtemp(prefix="fow_home_"))
-
-from test_smoke import FakeApp, Game  # noqa: E402
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from fow.play import PlayState  # noqa: E402
+from scene import field, man, play
 
 
-def _led(seed=3):
-    g = Game("bocage44", "usa", "rifleman", seed=seed, setup={"battlefield": "standard"})
+def _led():
+    """You with three men of your own on open ground, and the interface round it; (game, you, play)."""
+    g = field()
     p = g.player
-    p.squad.player_led = True
-    p.squad.leader = p
-    return g, p, PlayState(FakeApp(), g)
+    for i in range(3):
+        man(g, p.x + 1 + i, p.y + 1, squad=p.squad)
+    return g, p, play(g)
 
 
 def test_cover_me_holds_the_section_and_puts_them_on_watch():
@@ -27,28 +16,33 @@ def test_cover_me_holds_the_section_and_puts_them_on_watch():
     ps.cmd_cover_me()
     sq = p.squad
     assert sq.order.drill == "cover_me" and sq.order.kind == "hold"
-    assert any(m.ai.get("cover_for", 0) > g.turn for m in sq.members if m is not p)
+    assert all(m.ai.get("cover_for", 0) > g.turn for m in sq.members if m is not p)
 
 
 def test_withdraw_breaks_contact_toward_a_cover_point():
     g, p, ps = _led()
-    ps._withdrawal_point = lambda: (p.x, p.y - 5)
+    back = (p.x, p.y + 8)
+    ps._withdrawal_point = lambda: back
     ps.cmd_withdraw_with_me()
     assert p.squad.order.drill == "break_contact" and p.squad.order.kind == "retreat"
-    assert ps.travel_path
+    assert ps.travel_path and tuple(ps.travel_path[-1]) == back
 
 
 def test_the_situation_line_names_the_direction_and_what_was_exposed():
-    g, p, _ps = _led()
     from fow.senses import direction_word
+    g = field()
+    p = g.player
     line = g._situation_line(p, None, (p.x + 8, p.y))
-    assert direction_word(8, 0) in line
-    assert "you were" in line and ("cover" in line or "open" in line)
+    assert direction_word(8, 0) in line and "open" in line
+    g.map.set(p.x + 1, p.y, "wall_stone", refresh=True)         # (the same shot, with a wall in its way)
+    assert "cover" in g._situation_line(p, None, (p.x + 8, p.y))
 
 
-def test_not_leading_says_so(monkeypatch):
+def test_not_leading_says_so():
     g, p, ps = _led()
-    p.squad.player_led = False
-    p.squad = None
+    sq = p.squad
+    sq.player_led = False
+    order, said = sq.order, len(g.messages)
     ps.cmd_cover_me()
-    assert any("not leading" in m.text for m in g.messages)
+    assert len(g.messages) == said + 1                          # (one line, and no shout)
+    assert sq.order is order and not any("cover_for" in m.ai for m in sq.members)

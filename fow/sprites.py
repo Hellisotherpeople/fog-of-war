@@ -1125,11 +1125,10 @@ UNIFORM = {
     "hungary": ((125, 110, 75), (95, 95, 70), "stahlhelm", (70, 55, 40)),
     "romania": ((120, 115, 85), (90, 95, 75), "stahlhelm", (70, 55, 40)),
 }
-SKIN = (205, 165, 130)
-
-
 def paint_soldier(nation: str, role: str, stance: int, state: str = "ok", winter=False) -> np.ndarray:
+    from .looks import typical_skin
     uni, helm, hstyle, web = UNIFORM.get(nation, UNIFORM["usa"])
+    skin = typical_skin(nation)              # (nobody in particular: his army's ordinary colour)
     if winter:
         uni = mix(uni, (225, 228, 235), 0.7)
     c = Canvas(seed=hash((nation, role, stance, state)) & 0xFFFF)
@@ -1172,11 +1171,11 @@ def paint_soldier(nation: str, role: str, stance: int, state: str = "ok", winter
     if state == "surrendered":
         c.line([(cx - 12, cy - 4), (cx - 16, cy - 22)], fill=uni + (255,), width=5)
         c.line([(cx + 12, cy - 4), (cx + 16, cy - 22)], fill=uni + (255,), width=5)
-        c.ellipse((cx - 19, cy - 26, cx - 13, cy - 20), fill=SKIN + (255,))
-        c.ellipse((cx + 13, cy - 26, cx + 19, cy - 20), fill=SKIN + (255,))
+        c.ellipse((cx - 19, cy - 26, cx - 13, cy - 20), fill=skin + (255,))
+        c.ellipse((cx + 13, cy - 26, cx + 19, cy - 20), fill=skin + (255,))
     else:
         _weapon(c, role, cx - 4, cy + 2, cx + 18, cy - 20, gun, wood)
-        c.ellipse((cx + 2, cy - 6, cx + 9, cy + 1), fill=SKIN + (255,))    # hand
+        c.ellipse((cx + 2, cy - 6, cx + 9, cy + 1), fill=skin + (255,))    # hand
     if role == "medic":
         c.rect((cx - 15 * small, cy - 4, cx - 10 * small, cy + 3), fill=(240, 240, 240, 255))
         c.line([(cx - 12.5 * small, cy - 3), (cx - 12.5 * small, cy + 2)], fill=(200, 20, 20, 255), width=2)

@@ -81,12 +81,18 @@ COMMAND_ROLES = {"company_commander": 10, "battalion_commander": 12, "regiment_c
                  "army_commander": 17, "army_group_commander": 18}
 
 
-def make_soldier(game, nation: str, role: str, rank: int | None = None, para=False) -> Actor:
+def make_soldier(game, nation: str, role: str, rank: int | None = None, para=False, post=None,
+                 woman=None) -> Actor:
+    """A soldier of this army in this job.  post: where he is posted, if it isn't the line - an installation's
+    kind, a rear party's name, a special unit - which goes to deciding whether this one is a woman (woman:
+    True or False when that is already known)."""
     rng = game.rng
     doc = NATIONS[nation]["doctrine"]
     if rank is None:
         rank = default_grade(rng, nation, role)
     a = Actor(nation, role, rank, random_name(rng, nation))
+    from . import women
+    women.enlist(a, game.year, post, woman)     # (her own dice, and before anything else is made of her)
     a.skill = max(1.0, min(10.0, rng.gauss(doc["training"], 1.4)))
     a.bravery = max(5.0, min(100.0, rng.gauss(50, 18)))
     a.morale = doc["morale"] + rng.uniform(-10, 10)
@@ -109,6 +115,7 @@ def make_soldier(game, nation: str, role: str, rank: int | None = None, para=Fal
     apply_kit(a, kit, game.year)
     from .skills import roll
     roll(rng, a)                       # his skills: a roll round his training, with his job's floors under it
+    women.schooled(a, game.year)       # (a graduate of the women's sniper school has its floors under hers)
     from .skills import endow
     endow(a)                           # what he was born with and his years in (his own dice, not the battle's)
     from .flavor import stamp
@@ -333,6 +340,39 @@ def edge_band_point(game, edge, rng, depth=(2, 12), lateral=None):
     return m.w - 1 - d, int(lat * (m.h - 1))
 
 
+def map_origin(game):
+    """The world coordinates of this map's corner (a piece of the ground, or the moving frame)."""
+    ls = game.__dict__.get("landscape")
+    if ls is not None and ls.frame is game.map:
+        return ls.origin
+    s = game.sector
+    return s.x * game.map.w, s.y * game.map.h
+
+
+def forming_up_point(game, side, edge, rng, depth=(2, 12)):
+    """Where men who are to go forward form up: just behind their own line, where the front crosses this
+    ground (front.py) - not along the edge of the piece of ground they happen to be counted on.  Where the
+    line is nowhere near, the old way: their own side of the map."""
+    m = game.map
+    x, y = edge_band_point(game, edge, rng, depth)             # (the same draws either way)
+    if game.__dict__.get("strategic") is None or game.sector is None or not hasattr(game, "front"):
+        return x, y
+    import numpy as np
+    ox, oy = map_origin(game)
+    pick = np.random.default_rng(rng.randint(0, 2 ** 31))
+    edge_room = min(14, m.w // 6, m.h // 6)                     # (not on the very edge of a sheet that has one)
+    xs = pick.integers(edge_room, m.w - edge_room, 160)
+    ys = pick.integers(edge_room, m.h - edge_room, 160)
+    d = game.front().depth(xs + ox, ys + oy)
+    if side != "allies":
+        d = -d
+    ok = (d > 6) & (d < 70) & m.walk[xs, ys] & (m.water[xs, ys] < 2)
+    if not ok.any():
+        return x, y
+    i = int(np.flatnonzero(ok)[0])
+    return int(xs[i]), int(ys[i])
+
+
 def arrival_box(game):
     """The square inside the moving world's simulated circle, in map coordinates (None on a bounded map)."""
     landscape = game.__dict__.get("landscape")
@@ -408,17 +448,12 @@ def apply_special(game, a, sid, unit_text=None):
         roll(rng, a)
     for k, floor in UNIT_SKILLS.get(sid, {}).items():
         a.skills[k] = round(min(10.0, max(a.skills.get(k, 0), floor + rng.gauss(0, 0.7))), 1)
-    if "female" in d.get("flags", []):
-        a.female = True
-        if a.nation == "ussr":
-            first = rng.choice(["Lyudmila", "Natalya", "Yevdokiya", "Marina", "Nadezhda", "Olga", "Irina", "Raisa",
-                                "Klavdiya", "Roza", "Tatyana", "Mariya", "Yekaterina", "Polina"])
-            last = a.name.split()[-1]
-            if last.endswith(("ov", "ev", "in", "yn")):
-                last += "a"
-            elif last.endswith("iy"):
-                last = last[:-2] + "aya"
-            a.name = f"{first} {last}"
+    from . import women
+    was = a.female
+    women.posted(a, sid)               # (a women's regiment is all women; a blocking detachment took none)
+    if a.female != was:
+        from .flavor import restamp
+        restamp(game, a)               # (the tags and the letters are this person's, not the last one's)
     guns = [w for w in d.get("weapons", []) if w in ITEMS]
     if guns and a.role not in ("agent", "medic", "radioman", "officer", "hmg_gunner", "hmg_assistant", "mortarman",
                                "at_soldier", "flamethrower") and rng.random() < 0.8:
@@ -442,6 +477,9 @@ def apply_special(game, a, sid, unit_text=None):
         k = rng.randint(1, d.get("k_max", 30))
         unit_text = d["unit"].format(c=rng.randint(1, 9), k=k, ko=ordinal(k), n=rng.choice(["A Squadron",
                                                                                         "B Squadron", "C Squadron"]))
+    for since, text in d.get("renamed", ()):
+        if game.year >= since:
+            unit_text = text                          # (what the regiment was called by then: made Guards)
     a.unit = unit_text
 
 
@@ -741,8 +779,9 @@ def spawn_units(game, side, units: Counter, edge, is_att, positions, paradrop=Fa
                 sq = make_squad(game, side, nat, kind, 0, 0, place_members=False)
                 embark_landing(game, sq, edge)
             elif is_att or (wave and edge is not None):
-                # attackers - and reinforcements for either side - march in from their own edge
-                x, y = edge_band_point(game, edge, rng)
+                # attackers form up behind their own line; reinforcements for either side march in from their rear
+                x, y = forming_up_point(game, side, edge, rng) if is_att and not wave else \
+                    edge_band_point(game, edge, rng)
                 sq = make_squad(game, side, nat, kind, x, y)
                 if not is_att:
                     objs = game.map.objectives
@@ -1051,7 +1090,9 @@ def spawn_installation(game, rec, things=True):
             sq.order = Order("defend", target=(x, y), radius=8)
             sq.arrived = True
         elif kind == "aidstaff":
-            aid_staff(game, side, nat, x, y)
+            # (a hospital has nursing sisters; the battalion's own post, a few hundred yards back, has none)
+            aid_staff(game, side, nat, x, y, post="hospital" if rec.get("kind") == "hospital" else
+                      "aid_post" if rec.get("name") == "the battalion aid post" else "aid")
         elif kind == "qm":
             rear_staff(game, side, nat, x, y, "quartermaster", "supply depot")
         elif kind == "intel":
@@ -1077,14 +1118,16 @@ def rear_staff(game, side, nat, x, y, role, name):
     return a
 
 
-def aid_staff(game, side, nat, x, y):
-    """A surgeon and his orderlies."""
+def aid_staff(game, side, nat, x, y, post="aid"):
+    """A surgeon and his orderlies (post: what kind of place it is, which is who works there)."""
+    from . import women
     sq = Squad(side, nat, "aid", "aid station")
     sq.no_count = True
     sq.order = Order("hold", target=(x, y), radius=6)
     sq.arrived = True
     for role in ("surgeon", "medic", "medic"):
-        a = make_soldier(game, nat, role, rank=11 if role == "surgeon" else None)
+        a = make_soldier(game, nat, role, rank=11 if role == "surgeon" else None, post=post)
+        women.nurse(a)                 # (a woman orderly, where the army had none, is a nursing sister)
         a.squad = sq
         sq.members.append(a)
         place(game, a, x, y, 4)
@@ -1184,7 +1227,8 @@ def create_player(game, nation: str, role: str | None = None) -> tuple[Actor, li
         role = "rifleman"
     special = game.theatre.get("special", set())
     para = f"paradrop_{side}" in special and game.first_battle
-    p = make_soldier(game, nation, role, para=para)
+    from . import women
+    p = make_soldier(game, nation, role, para=para, woman=women.asked(game, nation, role))
     p.is_player = True
     # traits
     pool = list(TRAITS)
@@ -1196,8 +1240,8 @@ def create_player(game, nation: str, role: str | None = None) -> tuple[Actor, li
         for k in p.body.max:
             p.body.max[k] = int(p.body.max[k] * 1.15)
             p.body.hp[k] = p.body.max[k]
-    if "strong" in p.traits:
-        pass
+    from . import physique
+    physique.settle(p)                 # (a strong back is a body's, drawn with it: the load he bears, the blow he lands)
     if "brave" in p.traits:
         p.morale += 15
     p.unit = unit_designation(rng, nation, game.theatre.get("divisions", {}).get(nation))

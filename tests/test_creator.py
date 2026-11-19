@@ -4,7 +4,7 @@ from unittest.mock import patch
 import pytest
 import tcod
 
-from test_smoke import FakeApp
+from scene import FakeApp
 from fow.constants import SCREEN_W, SCREEN_H
 from fow.ui import CreatorState
 

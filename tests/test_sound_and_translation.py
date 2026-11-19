@@ -70,17 +70,30 @@ def test_mixer_stop_fades_everything_and_drops_the_loops():
     assert not m.voices and all(lp.target == 0 for lp in m.loops.values())
 
 
-def test_mixer_drops_the_quietest_sound_when_too_many_play():
+def test_mixer_drops_the_quietest_sound_when_too_many_play_but_never_a_voice():
     from fow.mixer import MAX_VOICES
     m = Mixer(start=False)
     m.set_master(1.0)
     long = np.ones(SR * 2, np.float32) * .01
-    m.play(long, .01, .01)                              # the quietest
+    m.play(long, .005, .005, tag="voices")              # a quiet word: quieter than anything else in the air
+    m.play(long, .01, .01)                              # the quietest of the rest
     drain(m, 1)
     for _ in range(MAX_VOICES):
         m.play(long, .5, .5)
     drain(m, 4)
-    assert all(max(v.gl, v.gr) > .01 for v in m.voices)
+    assert not any(max(v.gl, v.gr) == .01 for v in m.voices)
+    assert [v.fade for v in m.voices if v.tag == "voices"] == [None]      # still being said
+
+
+def test_voice_models_are_kept_under_the_scratch_home(monkeypatch, tmp_path):
+    import importlib
+    from fow import neural_voice
+    monkeypatch.setenv("FOW_HOME", str(tmp_path))
+    try:
+        assert importlib.reload(neural_voice).DIR == os.path.join(str(tmp_path), "piper")
+    finally:
+        monkeypatch.undo()
+        importlib.reload(neural_voice)                  # (a headless run must never fetch into the player's own folder)
 
 
 # ---------------------------------------------------------------- the synthesised bank

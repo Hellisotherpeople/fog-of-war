@@ -399,6 +399,15 @@ class Fires:
                                 f"Aviation Regiment ({at.name})",
                         "japan": f"{_ordinal(num % 100)} Sentai ({at.name})",
                         "italy": f"{num % 400}a Squadriglia ({at.name})"}.get(nat, f"{_ordinal(num)} Squadron ({at.name})")
+            if nat == "ussr":
+                # now and then it is one of Raskova's three (its own dice: the airfield's are left as they fell)
+                import random
+                import zlib
+                from .data.women import regiment
+                u = random.Random(zlib.crc32(f"{game.seed}:{tuple(sec)}:{len(self.squadrons)}".encode())).random()
+                hers = regiment(at.id, game.year, u)
+                if hers and not any(q.name.startswith(hers) for q in self.squadrons):
+                    name = f"{hers} ({at.name})"
             self.squadrons.append(Squadron(self._id(), side, nat, at.id, sec, planes, name))
 
     # ================================================================ distances

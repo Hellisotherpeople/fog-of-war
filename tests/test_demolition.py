@@ -4,9 +4,8 @@ from unittest.mock import patch
 
 import pytest
 
-from test_command_realism import scene, move
+from scene import Game, command_field, move, post
 from test_mission_evidence import mission
-from test_smoke import Game
 from test_streaming import world, reframe
 from fow import actions, agents, demolition, intelligence, scenarios, tiles as T
 from fow.entities import Item, Vehicle
@@ -15,12 +14,23 @@ from fow.mapgen import Gen
 
 
 def hq(g, x=35, y=25):
-    rec = dict(kind='hq', side='axis', x=x, y=y, rect=(x-5, y-5, 11, 11))
-    g.map.gen_positions.append(rec)
+    rec = post(g, 'hq', x, y, side='axis', half=5)
     g.map.set(x, y, 'radio_set')
     g.map.refresh()
-    g.sector.installations.append(['hq', 'axis', True])
     return rec
+
+
+def walk_away(g, land, x, y):
+    """The player goes east until the ground at (x, y) is off the frame and put away; returns that ground's
+    key (asked of the landscape: nothing here knows how big a sector is)."""
+    home = land.sector_at(g, x, y)
+    key = (home.x, home.y)
+    for _ in range(12):
+        if key not in land.tactical_keys:
+            break
+        reframe(g, land, dx=60)
+    assert isinstance(land.maps[key], bytes)
+    return key
 
 
 def charge(g, x, y, pencil=False, tid='pe_808'):
@@ -50,7 +60,7 @@ def detonate(g):
 
 
 def test_contact_demolition_breaches_masonry_and_accumulates_against_concrete():
-    g = scene()
+    g = command_field()
     g.map.set(35, 25, 'wall_brick')
     g.map.set(45, 25, 'wall_concrete')
     g.map.set(46, 25, 'wall_concrete')
@@ -77,7 +87,7 @@ def test_contact_demolition_breaches_masonry_and_accumulates_against_concrete():
 
 
 def test_picking_up_and_throwing_a_restored_charge_removes_contact_and_attachment():
-    g = scene()
+    g = command_field()
     g.map.set(35, 25, 'wall_concrete')
     e = charge(g, 35, 25, pencil=True)
     # Cold terrain deserialization preserves ID, not Python object identity.
@@ -98,7 +108,7 @@ def test_picking_up_and_throwing_a_restored_charge_removes_contact_and_attachmen
 
 
 def test_a_dud_never_causes_contact_damage():
-    g = scene()
+    g = command_field()
     g.map.set(35, 25, 'wall_concrete')
     e = charge(g, 35, 25)
     e['item'].condition = 0
@@ -110,7 +120,7 @@ def test_a_dud_never_causes_contact_damage():
 
 @pytest.mark.parametrize('dud', [False, True])
 def test_attached_charge_and_its_dud_follow_a_vehicle_even_after_it_is_wrecked(dud):
-    g = scene()
+    g = command_field()
     v = Vehicle('m4', 'axis', 'germany', 35, 25)
     g.vehicles.append(v)
     g.place_vehicle(v)
@@ -132,7 +142,7 @@ def test_attached_charge_and_its_dud_follow_a_vehicle_even_after_it_is_wrecked(d
 
 
 def test_hq_without_ammunition_is_achievable_with_one_real_timed_charge():
-    g = scene()
+    g = command_field()
     rec = hq(g)
     ms = mission(g, 'agent', 'plant', task='sabotage', target='rec', rec=rec, base=0)
     plan = demolition.prepare(g, ms)
@@ -155,7 +165,7 @@ def test_hq_without_ammunition_is_achievable_with_one_real_timed_charge():
 
 
 def test_explosion_in_empty_ground_and_a_missing_target_are_not_success():
-    g = scene()
+    g = command_field()
     rec = hq(g)
     ms = mission(g, 'agent', 'plant', task='sabotage', target='rec', rec=rec, base=0)
     demolition.prepare(g, ms)
@@ -169,17 +179,17 @@ def test_explosion_in_empty_ground_and_a_missing_target_are_not_success():
 
 
 def test_empty_depot_is_skipped_for_a_real_headquarters_target():
-    g = scene()
+    g = command_field()
     rec = hq(g)
     g.map.gen_positions.insert(0, dict(kind='depot', side='axis', x=20, y=20, rect=(18, 18, 5, 5)))
     ms = dict(kind='agent', task='sabotage')
     agents._setup_sabotage(g, ms, [])
-    assert ms['rec'] is rec and ms['demolition']['need'] == 1
-    assert 'radio equipment or mast' in ms['text']
+    assert ms['rec'] is rec and ms['demolition']['need'] == 1 and ms['demolition']['disable_hq']
+    assert ms['text'].startswith(demolition.instruction(ms['demolition']))      # (told what to blow there)
 
 
 def test_raid_requires_its_briefed_equipment_not_an_unrelated_dead_guard_gun():
-    g = scene()
+    g = command_field()
     rec = hq(g)
     gun = Vehicle('pak40_gun', 'axis', 'germany', 37, 25)
     g.vehicles.append(gun)
@@ -196,7 +206,7 @@ def test_raid_requires_its_briefed_equipment_not_an_unrelated_dead_guard_gun():
 
 
 def test_gun_only_raid_requires_its_real_guns_and_accepts_capture():
-    g = scene()
+    g = command_field()
     rec = dict(kind='artillery', side='axis', x=35, y=25, rect=(30, 20, 11, 11))
     g.map.gen_positions.append(rec)
     gun = Vehicle('pak40_gun', 'axis', 'germany', 35, 25)
@@ -211,7 +221,7 @@ def test_gun_only_raid_requires_its_real_guns_and_accepts_capture():
 
 
 def test_legacy_store_losses_are_not_forgotten_when_binding_remaining_targets():
-    g = scene()
+    g = command_field()
     rec = dict(kind='depot', side='axis', x=35, y=25, rect=(30, 20, 11, 11))
     g.map.set(35, 25, 'ammo_stack')
     ms = mission(g, 'agent', 'plant', task='sabotage', target='rec', rec=rec, base=4)
@@ -231,7 +241,7 @@ def test_generated_headquarters_contains_real_destructible_communications():
 
 
 def test_legacy_hq_save_gets_a_physical_target_and_clear_briefing(tmp_path):
-    g = scene()
+    g = command_field()
     rec = hq(g)
     # Legacy HQs have a mast, even though the old ammunition count was zero.
     g.map.set(35, 25, 'antenna')
@@ -239,8 +249,9 @@ def test_legacy_hq_save_gets_a_physical_target_and_clear_briefing(tmp_path):
     g.save(str(tmp_path / 'old.pkl'))
     restored = Game.load(str(tmp_path / 'old.pkl'))
     assert ms.get('demolition') is None
-    assert restored.mission['demolition']['need'] == 1
-    assert 'radio equipment or mast' in restored.mission['text']
+    plan = restored.mission['demolition']
+    assert plan['need'] == 1 and plan['disable_hq']
+    assert restored.mission['text'].startswith(demolition.instruction(plan))
     assert scenarios.mission_point(restored)[:2] == (35, 25)
 
 
@@ -258,9 +269,7 @@ def test_long_fuse_reactivates_distant_ground_and_survives_compression_and_save(
     item_id = e['item'].iid
     # Three seconds remain after the withdrawal; the item is now in a cold cell.
     e['fuse'] = 3
-    reframe(g, land, dx=450)
-    key = target[0]//land.w, target[1]//land.h
-    assert isinstance(land.maps[key], bytes)
+    walk_away(g, land, x, y)
     assert not g.map.in_bounds(e['x'], e['y'])
     assert g.sector is not initial_sector
     g.save(str(tmp_path / 'fuse.pkl'))
@@ -290,15 +299,13 @@ def test_vehicle_charge_does_not_leave_a_live_copy_in_its_old_compressed_cell():
     g, ps, land = world()
     x, y = g.player.x+6, g.player.y
     g.map.fill(x-3, y-3, x+4, y+4, 'grass')
-    original = land.world_pos(x, y)
     v = Vehicle('m4', 'axis', 'germany', x, y)
     g.add_vehicle(v)
     e = charge(g, x, y, pencil=True, tid='limpet')
     e['item'].condition = 0  # A physical dud must also be left at the vehicle's new position.
     iid = e['item'].iid
-    reframe(g, land, dx=450)
-    key = original[0]//land.w, original[1]//land.h
-    assert isinstance(land.maps[key], bytes) and v.__dict__.get('_stream_dormant')
+    key = walk_away(g, land, x, y)
+    assert v.__dict__.get('_stream_dormant')
     v.x, v.y = land.world_pos(g.player.x+6, g.player.y)
     v.dead = True
     e['fuse'] = 2

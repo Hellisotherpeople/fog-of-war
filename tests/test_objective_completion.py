@@ -4,14 +4,14 @@ from unittest.mock import patch
 
 import pytest
 
-from test_command_realism import scene, soldier, move, unradio
+from scene import command_field, soldier, move, unradio
 from fow import ai, commander, intelligence, intent, orders
 from fow.constants import other_side
 from fow.gamemap import Objective
 
 
 def cemetery():
-    g = scene()
+    g = command_field()
     ob = Objective("the cemetery", 30, 30, radius=10)
     ob.owner = g.player.side
     ob.__dict__["changed_turn"] = g.turn       # (it has changed hands since the start-line briefing, unreported)
@@ -35,6 +35,11 @@ def cemetery():
     return g, sq, ob
 
 
+def told_secured(g, ob):
+    """How many times the player has had the good news that his section holds that ground."""
+    return sum(m.count for m in g.messages if m.cat == "good" and ob.name in m.text)
+
+
 def test_section_recognizes_capture_outside_five_tiles_without_radio_or_duplicate_credit():
     g, sq, ob = cemetery()
     assert intelligence.distance(sq.leader.pos, ob.pos) == 7
@@ -46,13 +51,14 @@ def test_section_recognizes_capture_outside_five_tiles_without_radio_or_duplicat
     ai.squad_update(g, sq)
     assert sq.order.kind == "defend" and sq.order.obj == 0 and sq.arrived
     assert sq.order.roe == "return" and sq.rep["intent"]["completed"]
-    assert [(o["key"], o["text"]) for o in orders.book(g)] == [("squad", "Hold the cemetery.")]
+    book = orders.book(g)
+    assert [o["key"] for o in book] == ["squad"] and ob.name in book[0]["text"]
     assert intelligence.objective_owner(g, sq.side, 0) is None
     for _ in range(3):
         intent.update(g, sq)
         commander.commander_update(g, sq.side)
     assert sq.order.kind == "defend"
-    assert sum("Your section has secured the cemetery" in m.text for m in g.messages) == 1
+    assert told_secured(g, ob) == 1
     assert (g.stats["objectives"], g.command.merit, list(g.command.medals)) == before
 
 
@@ -76,7 +82,7 @@ def test_unsecured_or_unobserved_ground_does_not_complete(blocked):
         move(g, sq.leader, (6, 5))
     intent.update(g, sq)
     assert sq.order.kind == "attack" and not sq.rep["intent"]["completed"]
-    assert not any("Your section has secured" in m.text for m in g.messages)
+    assert not told_secured(g, ob)
 
 
 def test_capture_still_requires_real_uncontested_hold_and_is_credited_once():
@@ -145,10 +151,10 @@ def test_coordinate_seize_uses_actual_objective_control_and_its_area():
 
 
 def test_objective_reports_survive_reframing_without_revealing_unreported_changes():
-    from test_streaming import world, reframe
-    g, _, landscape = world(radius=96)
+    from test_streaming import an_objective, world, reframe
+    g, _, landscape = world()
     g.turn = 1000
-    ob = min(g.map.objectives, key=lambda o: intelligence.distance(o.pos, g.player.pos))
+    ob = an_objective(g, landscape)
     side, world_pos = g.player.side, ob._world_pos
     ob.owner = side
     i = g.map.objectives.index(ob)

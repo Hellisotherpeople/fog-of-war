@@ -77,6 +77,16 @@ def voice_duck(playing: int, screaming: int, scream: bool) -> float:
     return g
 
 
+def voice_gain(amp: float) -> float:
+    """What a voice is played at, from what physics says reaches you (speech.voice_level).
+
+    Left to the inverse square a remark from the next man came out twenty decibels under a shout, down in
+    the wind and the hedge birds: there was a bubble to read and nothing to hear.  The range is squeezed
+    to six-tenths of itself in decibels, the top where it was: a shout beside you is no louder, talk a few
+    paces off is plainly a voice, and far is still fainter than near."""
+    return min(0.9, 1.6 * max(0.0, amp) ** 0.6)
+
+
 def _env(n, attack=0.001, decay=0.1):
     t = np.arange(n, dtype=np.float32) / SR
     a = np.clip(t / max(attack, 1e-4), 0, 1)
@@ -790,27 +800,37 @@ class Audio:
                     bank.request(spk, ln, "scream" if ln in pain else "shout", warm=True, english=ours)
 
     def _voice_events(self, game, p, events):
-        from .speech import voice_level, event_position
+        from .speech import voice_level, event_position, unvoiced
         # Choose audible lines before limiting concurrency: far-away actors cannot crowd out nearby speech.
         # What matters is heard first: your own voice, an order, a shout close by - before idle talk far off.
         candidates = [(voice_level(p, *event_position(game, ev), ev[4], ev[7])[1], i, ev)
                       for i, ev in enumerate(events)]
-        candidates = sorted((c for c in candidates if c[0] >= .015),
-                            key=lambda c: (-c[0] * voice_weight(c[2][7]), -c[1]))
+        heard = sorted((c for c in candidates if c[0] >= .015),
+                       key=lambda c: (-c[0] * voice_weight(c[2][7]), -c[1]))
         now = time.time()
-        for _gain, _i, ev in candidates[:6]:
-            self.voice_wait.append((now + (2.5 if ev[7].get("style") == "radio" else 1.2), ev))
+        # (six new voices a frame - and your own, and an order, whatever the crowd)
+        taken = heard[:6] + [c for c in heard[6:] if voice_weight(c[2][7]) >= 2.0]
+        for _gain, _i, ev in taken:
+            # (how long a line is worth waiting for - the synthesiser, or a gap in the shouting: the radio
+            # longest, then what matters, and idle talk least)
+            patience = 2.5 if ev[7].get("style") == "radio" else 2.0 if voice_weight(ev[7]) >= 1.2 else 1.2
+            self.voice_wait.append((now + patience, ev))
+        admitted = {id(c[2]) for c in taken}
+        lost = [c[2] for c in candidates if id(c[2]) not in admitted]
         if len(self.voice_wait) > 18:
             # (too much waiting: the least important goes, not simply the oldest)
             ranked = sorted(self.voice_wait, key=lambda w: -voice_weight(w[1][7]))[:18]
+            lost += [w[1] for w in self.voice_wait if w not in ranked]
             self.voice_wait = [w for w in self.voice_wait if w in ranked]
+        for ev in lost:
+            unvoiced(game, ev[7], ev[6])          # (its bubble says so: pale, and soon gone)
         self._retry_voices(game, p)
 
     def _retry_voices(self, game, p):
         if not self.voice_wait:
             return
         now = time.time()
-        from .speech import voice_level, playing, event_position
+        from .speech import voice_level, playing, event_position, unvoiced
         bank = self._bank()
         keep = []
         lx, ly = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
@@ -824,6 +844,7 @@ class Audio:
             style = info.get("style", "shout")
             d, amp = voice_level(p, x, y, loud, info)
             if amp < 0.015:
+                unvoiced(game, info, turn)
                 continue                  # too far to hear a word
             spk = bank.speaker(info["nation"], info["sid"], info.get("female", False), info.get("role", ""))
             voc = info.get("voc")
@@ -832,17 +853,19 @@ class Audio:
             else:
                 clip = bank.request(spk, info["text"], style, emotion=info.get("emotion"),
                                     english=info.get("english", False), idle=voice_weight(info) < 1.2)
-            if clip is None:
-                if now < give_up:
-                    keep.append((give_up, ev))
-                continue              # (a line that is still not ready by then is stale: dropped, not played late)
-            if len(self.voice_until) >= 3 and not own:
-                continue                  # everyone shouting at once: you catch the nearest
             scream = voc in ("scream", "shriek", "yell") or info.get("emotion") in ("scream", "pain") or \
                 style == "scream"
+            order = voice_weight(info) >= 2.0         # (an order is heard over the others, as your own voice is)
             duck = voice_duck(len(self.voice_until), len(self.scream_until), scream)
-            if duck <= 0 and not own:
-                continue                  # one scream at a time is striking; the third on top of it is noise
+            # everyone shouting at once: you catch the nearest three (and an order on top of them, to a point);
+            # one scream at a time is striking, and the third on top of it is noise
+            crowded = not own and (len(self.voice_until) >= (5 if order else 3) or duck <= 0)
+            if clip is None or crowded:
+                if now < give_up:
+                    keep.append((give_up, ev))    # (the synthesiser may finish, a voice may stop: it waits its turn)
+                else:
+                    unvoiced(game, info, turn)    # (stale by now: not played late, and the bubble shows it)
+                continue
             if d > 22 or deaf or p.vehicle is not None:
                 clip = _filter(clip, hi=1100 if not deaf else 500)
             if own or style == "radio":
@@ -851,7 +874,9 @@ class Audio:
                 pan = max(-1.0, min(1.0, (x - lx) / max(6.0, d)))
                 gl = math.cos((pan + 1) * math.pi / 4)
                 gr = math.sin((pan + 1) * math.pi / 4)
-            amp = min(0.9, amp * 1.6) * (duck if not own else max(duck, 0.6))
+            # (your own voice and the set are at fixed levels already; the rest are brought up out of the hedge)
+            amp = (min(0.9, amp * 1.6) if own or style == "radio" else voice_gain(amp)) * \
+                (max(duck, 0.6) if own else max(duck, 0.5) if order else duck)
             self.play(clip, gl * amp, gr * amp, min(0.25, d / 340.0 * 2), cat="voices")
             playing(game, info, turn, len(clip) / SR + min(0.25, d / 340.0 * 2), ev)
             self.voice_until.append(now + len(clip) / SR)

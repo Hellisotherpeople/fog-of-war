@@ -2,34 +2,34 @@
 from copy import deepcopy
 from unittest.mock import patch
 
-from test_command_realism import scene, soldier
+from scene import command_field, objective, soldier
 from fow import ai, commander
 from fow.body import Wound
 
 
 def test_capture_query_matches_full_roster_after_movement_and_casualties():
-    g = scene()
-    o = g.map.objectives[0]
-    o.x,o.y,o.radius,o.owner,o.hold_time = 30,25,6,None,0
-    for x,y,nation in ((31,25,'usa'),(36,25,'usa'),(37,25,'germany'),(34,29,'germany')):
-        soldier(g,x,y,nation=nation)
+    g = command_field()
+    o = objective(g, 30, 25)
+    casualty = soldier(g, 31, 25)
+    soldier(g, 36, 25)
+    soldier(g, 37, 25, nation='germany')
+    leaver = soldier(g, 34, 29, nation='germany')
     g.actor_array()
     # Change position and eligibility after the spatial index already exists.
-    a = g.actors[-1]
-    a.x,a.y = 55,25
-    g.note_move(a)
-    g.actors[1].body.dead = True
+    leaver.x, leaver.y = 55, 25
+    g.note_move(leaver)
+    casualty.body.dead = True
     reference = deepcopy(g)
-    with patch.object(reference,'near',return_value=reference.actors):
-        commander.update_objectives(reference,5)
-    commander.update_objectives(g,5)
-    assert [(o.owner,o.contested,o.hold_time) for o in g.map.objectives] == [
-        (o.owner,o.contested,o.hold_time) for o in reference.map.objectives]
-    assert g.map.objectives[0].hold_time == 5 and not g.map.objectives[0].contested
+    with patch.object(reference, 'near', return_value=reference.actors):
+        commander.update_objectives(reference, 5)
+    commander.update_objectives(g, 5)
+    assert [(ob.owner, ob.contested, ob.hold_time) for ob in g.map.objectives] == [
+        (ob.owner, ob.contested, ob.hold_time) for ob in reference.map.objectives]
+    assert o.hold_time == 5 and not o.contested
 
 
 def test_surgeon_preserves_priority_and_original_roster_tie_breaking():
-    g = scene()
+    g = command_field()
     surgeon = g.player
     first = soldier(g,11,10)
     tied = soldier(g,10,11)

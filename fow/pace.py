@@ -11,6 +11,8 @@ Everyone plays by these rules: you, your squad, the enemy.
 """
 from __future__ import annotations
 
+from .physique import sprint_limit
+
 PACES = ("sneak", "walk", "run", "sprint")
 COST = {"sneak": 1.9, "walk": 1.0, "run": 0.62, "sprint": 0.45}           # move time
 DRAIN = {"sneak": 0.8, "walk": 1.0, "run": 3.5, "sprint": 9.0}             # breath per tile, on top of stance and load
@@ -30,7 +32,7 @@ def allowed(a, turn=None) -> str:
     if legs < 0.6 or a.stance == 1:
         return "run"                         # a crouching run, or a limp
     w = a.weight_now(turn) if turn is not None else a.carried_weight()
-    if w > 32 or a.fatigue > 85:
+    if w > sprint_limit(a) or a.fatigue > 85:     # (32 kg for an average man: physique.py)
         return "run"
     return "sprint"
 

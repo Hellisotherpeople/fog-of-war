@@ -309,7 +309,7 @@ def study(game, player, it) -> list[str]:
             report["source"] = "captured map"
             report["enemy_known"] = True
         merge_map(player, deepcopy(reports))
-        out.append("their strength in the neighbouring sectors")
+        out.append("their strength on the ground either side")
     # operation orders: what they mean to do next
     if level >= 4:
         from .logistics import _enemy_plan
@@ -322,7 +322,7 @@ def study(game, player, it) -> list[str]:
                 n["source"] = "captured operation orders"
                 n["enemy_known"] = True
                 merge_map(player, {(s.x, s.y): n})
-        out.append("every sector they hold, marked with what is in it")
+        out.append("all the ground they hold, marked with what is on it")
     if it.data is None:
         it.data = {}
     it.data["studied"] = game.turn

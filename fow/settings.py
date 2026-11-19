@@ -42,6 +42,7 @@ DEFAULTS = {
     "realtime": False,        # F6: idle time advances on the same clock as actions and everyone else
     "realtime_pace": "deliberate",  # normal 1:1, deliberate 1:2, slow 1:4 (game seconds : wall seconds)
     "going": False,           # X: the ground tinted by the going (red: no way through; amber: slow)
+    "danger": False,          # X: the ground tinted by the danger (amber: he may see you; red: under his guns)
     "seen_intro": False,      # the menu has pointed a new player at the drill
     "hints": True,            # a line under your orders with the keys for what's beside you
     "keymap": {},             # action -> key overrides (fow/keybinds.py; Options > Rebind keys)

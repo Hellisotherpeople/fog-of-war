@@ -15,6 +15,18 @@ FACILITIES = {
 }
 
 
+def country(biome, distance, rng):
+    """What a place this far behind the line is: no ruined cities out of the war's reach, and the odd
+    market town.  (Asked of ground the war hasn't reached too: terrain.py needs the same answer early.)"""
+    if distance < 4 or biome in ("beach", "sea"):
+        return biome
+    if biome in ("city_ruins", "factory"):
+        biome = "town"
+    if distance > 8 and rng.random() < .4 and biome not in ("jungle", "desert", "volcanic"):
+        biome = "town" if rng.random() < .5 else "village"
+    return biome
+
+
 def prepare(strategic, sector):
     """Original distance from the fighting controls initial damage, on BOTH sides.
 
@@ -30,10 +42,7 @@ def prepare(strategic, sector):
                             goodwill=0, casualties=0, evacuated=0)
     if distance < 4 or sector.biome == "beach":
         return
-    if sector.biome in ("city_ruins", "factory"):
-        sector.biome = "town"
-    if distance > 8 and rng.random() < .4 and sector.biome not in ("jungle", "desert", "volcanic"):
-        sector.biome = "town" if rng.random() < .5 else "village"
+    sector.biome = country(sector.biome, distance, rng)
     count = 1 + int(distance >= 9) + int(distance >= 16)
     kinds = list(FACILITIES)
     rng.shuffle(kinds)
@@ -114,6 +123,7 @@ def dress(gen):
 
 def populate(game):
     from .entities import Actor, Item
+    from . import women
     from .data.nations import random_name
     from .spawn import place
     from .loot import LOCAL_NATION
@@ -130,12 +140,16 @@ def populate(game):
         nation = LOCAL_NATION.get(getattr(s, "lang", ""), game.side_nation(s.control))
         rng = random.Random(s.seed + 578)
         count = min(len(homes) * 2, 4 + int(hf["prosperity"] * 22))
-        for _ in range(count):
+        for i in range(count):
             home = rng.choice(homes)
-            a = Actor(nation, "civilian", 0, random_name(rng, nation), *home)
+            name = random_name(rng, nation)
+            job = rng.choice(("resident", "railway worker", "shopkeeper", "farm worker", "nurse"))
+            # half of them women, and most of the nurses (her own dice: the district's are left as they fell)
+            female, name = women.civilian(random.Random(s.seed + 579 + 7919 * i), nation, job, name)
+            a = Actor(nation, "civilian", 0, name, *home)
+            a.female = female
             a.side = s.control                     # an affiliation, never a combat target
-            a.ai.update(civilian=True, home=home, occupation=rng.choice(("resident", "railway worker", "shopkeeper",
-                                                                        "farm worker", "nurse")))
+            a.ai.update(civilian=True, home=home, occupation=job)
             a.invent.slots["body"] = Item("civvies")
             if place(game, a, *home, radius=7):
                 residents.append(a)

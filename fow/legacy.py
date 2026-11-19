@@ -33,10 +33,10 @@ def project(game):
     mates = _names(game, 2)
     if mates:
         a = mates[0]
-        out.append((f"{a.rank_short} {a.last_name} was with you when it happened. He will make corporal by "
-                    f"the spring, and use your way of doing things on the men he trains.", "good"))
+        out.append((f"{a.rank_short} {a.last_name} was with you when it happened. {a.He} will make corporal by "
+                    f"the spring, and use your way of doing things on the men {a.he} trains.", "good"))
         if len(mates) > 1:
-            out.append((f"{mates[1].last_name} will not talk about the war after it. His son will find the "
+            out.append((f"{mates[1].last_name} will not talk about the war after it. {mates[1].His} son will find the "
                         f"medal in a drawer in 1961 and not know what it was for.", "flat"))
     if st.get("objectives", 0):
         out.append((f"The ground you took is held until the next push. The maps drawn from it will still "

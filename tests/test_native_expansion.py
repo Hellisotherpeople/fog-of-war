@@ -38,7 +38,7 @@ def test_parallel_routes_keep_all_destinations_detours_and_negative_seeds():
 
 @pytest.mark.parametrize('lazy',[False,True])
 def test_movement_choices_and_rng_match_original_under_live_obstacles(lazy):
-    from test_command_realism import scene,soldier
+    from scene import command_field as scene, soldier
     from fow import ai
     from fow.gamemap import Mine
     from fow.distancefield import RustDistanceField

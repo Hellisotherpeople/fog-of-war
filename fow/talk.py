@@ -77,6 +77,12 @@ def _anchor(ps, who):
     return ps._screen_anchor()
 
 
+def _face(ps, who):
+    """The man you're speaking to, as you see him across the hole (looks.py)."""
+    from . import looks
+    return looks.portrait(ps.game, who, "friend" if who.side == ps.game.player.side else "enemy")
+
+
 def _reply(ps, who, text, tone="talk"):
     """He says it: a bubble over him, the line in your log (in English: the story's told in it), and his voice
     if it's English he speaks."""
@@ -128,7 +134,7 @@ def open_talk(ps, who, said=None):
 def _head(g, who) -> list:
     lf = PP.life(who)
     nick = f" - '{lf['nick']}'" if lf["nick"] else ""
-    out = [(f"{who.rank_short} {who.name}{nick}, {who.role_name.lower()}. He {PP.feeling(g, who)}.", UI_DIM)]
+    out = [(f"{who.rank_short} {who.name}{nick}, {who.role_name.lower()}. {who.He} {PP.feeling(g, who)}.", UI_DIM)]
     if who.side == g.player.side:
         said = PP.repute(g, who)                 # (what the men say about him, if they say anything)
         if said:
@@ -164,7 +170,7 @@ def _comrade(ps, who, said):
         if ld is not None and ld is not who and ld is not p and ld.alive:
             opts.append((f"What do you make of {ld.rank_short} {ld.last_name}?", "leader", None, True))
         fresh = t - who.ai.get("chatted", -9999) > 600
-        opts.append(("Pass the time with him" + ("" if fresh else " (you just did)"), "chat", None, fresh))
+        opts.append((f"Pass the time with {who.him}" + ("" if fresh else " (you just did)"), "chat", None, fresh))
     if who.morale < 35 or who.suppression > 50:
         opts.append(("Steady. Look at me - we'll get through this.", "steady", GOOD, True))
     w = p.weapon
@@ -173,16 +179,16 @@ def _comrade(ps, who, said):
     if who.find(lambda i: i.t.tool == "cigarettes" and i.uses > 0) is not None:
         opts.append(("Got a smoke?", "smoke", None, True))
     wet = who.find(lambda i: i.t.tool == "canteen" and i.uses > 0) is not None
-    opts.append(("Got any water?" + ("" if wet else " (his canteen's dry)"), "water", None, wet))
+    opts.append(("Got any water?" + ("" if wet else f" ({who.his} canteen's dry)"), "water", None, wet))
     if fighting:
         opts.append(("Cover me!", "cover", (240, 220, 140), True))
     opts.append(("Trade..." + ("" if (not fighting or op > 30) else " (not in the middle of this)"), "trade",
                  (220, 200, 140), not fighting or op > 30))
     if p.find(lambda i: i.t.tool == "cigarettes" and i.uses > 0) is not None:
-        opts.append(("Offer him a cigarette", "give_smoke", None, True))
-    opts.append(("Give him something...", "gift", None, True))
+        opts.append((f"Offer {who.him} a cigarette", "give_smoke", None, True))
+    opts.append((f"Give {who.him} something...", "gift", None, True))
     opts.append(("That's all.", "bye", UI_DIM, True))
-    ps.open_popup(Popup(f"{who.last_name}", opts, _anchor(ps, who), lines=lines, width=66),
+    ps.open_popup(Popup(f"{who.last_name}", opts, _anchor(ps, who), lines=lines, width=66, pic=_face(ps, who)),
                   lambda v: _comrade_choice(ps, who, v))
 
 
@@ -206,12 +212,15 @@ def _comrade_choice(ps, who, v):
         who.ai["asked_family"] = True
         fam, partner, kids = lf["family"], lf["partner"], lf["kids"]
         if fam == "married":
-            say = f"My wife, {partner}." + (f" We've got {'a boy' if kids == 1 else f'{kids} kids'}." if kids else "")
+            say = f"My {'husband' if who.female else 'wife'}, {partner}." + \
+                (f" We've got {'a boy' if kids == 1 else f'{kids} kids'}." if kids else "")
         elif fam == "engaged":
             say = f"{partner}. We're getting married when I get back."
-        elif fam == "a girl":
+        elif fam == "sweetheart" and who.female:
+            say = f"There's a boy. {partner}. He writes, when he can."
+        elif fam == "sweetheart":
             say = f"There's a girl. {partner}. She writes, most weeks."
-        elif fam == "his mother":
+        elif fam == "mother":
             say = "My mother. Just her, since Dad died."
         else:
             say = "Nobody, really. Maybe that's easier."
@@ -237,7 +246,7 @@ def _comrade_choice(ps, who, v):
                    "danger": "I've seen it. We keep off that ground.",
                    "cover": "Good cover there. I'll use it if I get the chance.",
                    "cache": "I know where it is. If we run dry, that's where I'm going.",
-                   "casualty": "One of ours, down there. The stretcher-bearers will get to him."}.get(kind,
+                   "casualty": "One of ours, down there. The stretcher-bearers will get there."}.get(kind,
                    "I've got it marked in my head now.")
             PP.like(g, who, 1)
     elif v == "rumour":
@@ -274,7 +283,7 @@ def _comrade_choice(ps, who, v):
             p.morale = min(100.0, p.morale + 6)
             say = rng.choice(["Here.", "Keep it.", "Last but one. Here."])
             PP.like(g, who, -1)
-            _did(ps, f"{who.last_name} shakes one out for you and lights it off his own.", "good")
+            _did(ps, f"{who.last_name} shakes one out for you and lights it off {who.his} own.", "good")
         else:
             say = "Get your own."
     elif v == "water":
@@ -380,7 +389,7 @@ def _seen_words(ps, a) -> str:
         words.append(f"{what}, {where}, {ago}")
         g.add_sound_mark(x, y, {"tank": "TANK?", "atgun": "AT?", "mg": "MG?", "hmg": "MG?", "sniper": "SNIPER?"}.get(
             kind, "them?"), 240, "intel")
-    return "I saw " + "; ".join(words) + ". He points."
+    return "I saw " + "; ".join(words) + f". {a.He} points."
 
 
 def _rumour(g, a) -> str:
@@ -444,11 +453,11 @@ def _wounded(ps, who, said):
         if b.blood < 3300 or b.hp["torso"] / b.max["torso"] < 0.35:
             opts.append(("Is there anything you want me to do?", "last", WARN, True))
     else:
-        lines.append(("He doesn't answer. His eyes are half open.", UI_DIM))
-    opts.append(("See to his wounds...", "patch", (240, 200, 120), True))
-    opts.append(("Leave him for the medics.", "bye", UI_DIM, True))
-    ps.open_popup(Popup(f"{who.last_name} (wounded)", opts, _anchor(ps, who), lines=lines, width=66),
-                  lambda v: _wounded_choice(ps, who, v))
+        lines.append((f"{who.He} doesn't answer. {who.His} eyes are half open.", UI_DIM))
+    opts.append((f"See to {who.his} wounds...", "patch", (240, 200, 120), True))
+    opts.append((f"Leave {who.him} for the medics.", "bye", UI_DIM, True))
+    ps.open_popup(Popup(f"{who.last_name} (wounded)", opts, _anchor(ps, who), lines=lines, width=66,
+                        pic=_face(ps, who)), lambda v: _wounded_choice(ps, who, v))
 
 
 def _wounded_choice(ps, who, v):
@@ -487,6 +496,7 @@ def _last_words(ps, who):
     p = g.player
     lf = PP.life(who)
     to = f"{lf['partner']}" if lf["partner"] else "my mother"
+    them = "him" if lf["partner"] and who.female else "her"       # (whoever is waiting: his girl, her man, a mother)
     keep = who.find(lambda i: i.t.tool in ("letter", "photo", "ring", "watch", "rosary") and not (i.data or {}).get("for"))
     if keep is not None:
         who.remove_item(keep)
@@ -494,14 +504,14 @@ def _last_words(ps, who):
         keep.data["for"] = f"{to}, in {lf['town']}"
         keep.data["from_dead"] = who.name
         where = _take(g, p, keep)
-        say = f"Take this. Give it to {to}. Tell her... tell her it didn't hurt."
+        say = f"Take this. Give it to {to}. Tell {them}... tell {them} it didn't hurt."
         from . import diary
         diary.promise(g, f"{who.last_name} asked me to take {PP.name_of_item(keep)} to {to}.")
         _did(ps, f"{who.last_name} presses {PP.name_of_item(keep)} into your hand" +
              (" - you've nowhere to put it, and it goes down at your feet" if where == "ground" else "") +
              f". (Take it to a chaplain: he'll see it reaches {lf['town']}.)", "warn")
     else:
-        say = f"Tell {to}... tell her I was thinking about her."
+        say = f"Tell {to}... tell {them} I was thinking about {them}."
     PP.like(g, who, 10, "was with me at the end")
     who.morale = min(100.0, who.morale + 15)
     _reply(ps, who, say, "talk")
@@ -523,19 +533,19 @@ def _enemy(ps, who, said):
     if und != "no" and who.state == "surrendered":
         opts.append(("Name, rank and unit?", "name", None, True))
         opts.append(("Where are your guns? Where are your men?", "intel", None, True))
-        opts.append(("Lean on him", "lean", WARN, True))
+        opts.append((f"Lean on {who.him}", "lean", WARN, True))
     if who.state == "surrendered" and who.ai.get("captor") == g.player.id:
-        opts.append(("Interrogate him properly...", "interrogate", (225, 210, 160), True))
+        opts.append((f"Interrogate {who.him} properly...", "interrogate", (225, 210, 160), True))
     if who.state == "ok" and who.downed:
         opts.append(("Give up - we'll patch you up.", "offer", GOOD, True))
     if g.player.find(lambda i: i.t.tool == "cigarettes" and i.uses > 0) is not None:
-        opts.append(("Offer him a cigarette", "cig", None, True))
+        opts.append((f"Offer {who.him} a cigarette", "cig", None, True))
     if g.player.find(lambda i: i.t.tool == "canteen" and i.uses > 0) is not None:
-        opts.append(("Give him water", "water", None, True))
+        opts.append((f"Give {who.him} water", "water", None, True))
     opts.append(("Trade...", "trade", (220, 200, 140), who.state == "surrendered"))
     opts.append(("That's all.", "bye", UI_DIM, True))
-    ps.open_popup(Popup(g.name_of(who)[:1].upper() + g.name_of(who)[1:], opts, _anchor(ps, who), lines=lines, width=66),
-                  lambda v: _enemy_choice(ps, who, v, und))
+    ps.open_popup(Popup(g.name_of(who)[:1].upper() + g.name_of(who)[1:], opts, _anchor(ps, who), lines=lines, width=66,
+                        pic=_face(ps, who)), lambda v: _enemy_choice(ps, who, v, und))
 
 
 def _enemy_choice(ps, who, v, und):
@@ -573,7 +583,7 @@ def _enemy_choice(ps, who, v, und):
         ch = (0.45 + (0.25 if who.morale < 35 else 0.0) + max(0.0, op) / 100) * doc.get("surrender", 1.0)
         if rng.random() < min(0.9, ch):
             g.surrender(who)
-            _did(ps, "He lets go of his rifle. He's yours.", "good")
+            _did(ps, f"{who.He} lets go of {who.his} rifle. {who.He}'s yours.", "good")
             PP.like(g, who, 15)
             return ps.act(200)
         say = rng.choice(["Nein!", "Nyet!", "No!"])
@@ -584,7 +594,7 @@ def _enemy_choice(ps, who, v, und):
             PP.like(g, who, 15, "gave me a cigarette")
             who.morale = min(100.0, who.morale + 8)
             g.duty.rep += 0.2
-            _did(ps, "He takes it with a shaking hand. You light it for him.", "info")
+            _did(ps, f"{who.He} takes it with a shaking hand. You light it for {who.him}.", "info")
             say = {"germany": "Danke.", "ussr": "Spasibo.", "japan": "...", "italy": "Grazie.", "france": "Merci."}.get(
                 who.nation, "...")
     elif v == "water":
@@ -622,7 +632,7 @@ def _prisoner_intel(ps, who, lie=False) -> str:
     from .senses import direction_word
     mtr = int(round(math.hypot(x - p.x, y - p.y) * 2.0 / 50.0) * 50) or 50     # (two metres a tile)
     g.add_sound_mark(x, y, "HE SAYS", 240, "intel")
-    return f"There's {what} - {direction_word(x - p.x, y - p.y)}, {mtr} metres. That's all I know. (He points.)"
+    return f"There's {what} - {direction_word(x - p.x, y - p.y)}, {mtr} metres. That's all I know. ({who.He} points.)"
 
 
 # ============================================================================ trading, and giving
@@ -630,7 +640,7 @@ def trade(ps, who):
     """What of his do you want - then what will you give for it (you can see in his face what he thinks)."""
     g = ps.game
     his = [i for i in who.inv if PP.tradeable(who, i)]
-    lines = [(f"He'd want: {', '.join(PP.wants(g, who))}.", UI_DIM)]
+    lines = [(f"{who.He}'d want: {', '.join(PP.wants(g, who))}.", UI_DIM)]
     if not his:
         _reply(ps, who, "I've got nothing I'd part with.")
         return open_talk(ps, who)
@@ -645,16 +655,16 @@ def _trade_offer(ps, who, want):
     p = g.player
     mine = [i for i in p.inv if PP.tradeable(p, i)]
     if not mine:
-        g.msg("You've nothing he'd take.", "info")
+        g.msg(f"You've nothing {who.he}'d take.", "info")
         return open_talk(ps, who)
     fav = PP.opinion(g, who)
     opts = []
     for i in mine[:18]:
         ok = PP.deal(g, who, want, i, fav)
-        cue = "he'd take it" if ok else "he shakes his head"
+        cue = f"{who.he}'d take it" if ok else f"{who.he} shakes {who.his} head"
         opts.append((f"{PP.name_of_item(i)} - {cue}", i, GOOD if ok else UI_DIM, True))
     opts.append(("Never mind.", None, UI_DIM, True))
-    ps.open_popup(Popup(f"For his {PP.name_of_item(want)}, you offer:", opts, _anchor(ps, who), width=70),
+    ps.open_popup(Popup(f"For {who.his} {PP.name_of_item(want)}, you offer:", opts, _anchor(ps, who), width=70),
                   lambda it: _trade_close(ps, who, want, it) if it is not None else open_talk(ps, who))
 
 
@@ -704,7 +714,7 @@ def _gift(ps, who, it):
     v = PP.worth(g, who, got)
     if who.add_item(got) is None:
         p.add_item(got)
-        g.msg("He's got no room for it.", "info")
+        g.msg(f"{who.He}'s got no room for it.", "info")
         return open_talk(ps, who)
     PP.like(g, who, min(20.0, 1 + v / 4), f"gave me {PP.name_of_item(got)}")
     _reply(ps, who, "For me? Thanks." if v > 5 else "Uh. Thanks, I guess.")

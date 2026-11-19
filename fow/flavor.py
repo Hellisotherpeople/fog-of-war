@@ -172,10 +172,14 @@ def stamp(game, it, owner=None, nation=None):
             fam = lf["family"]
             if who == "your wife" and fam != "married":
                 who = "Mother"
-            elif who == "your girl" and fam not in ("a girl", "engaged"):
+            elif who == "your girl" and fam not in ("sweetheart", "engaged"):
                 who = "your sister"
-            if who in ("your wife", "your girl") and lf["partner"]:
-                who = f"{lf['partner']}" + (", your wife" if who == "your wife" else "")
+            if who in ("your wife", "your girl"):
+                wife = who == "your wife"
+                if getattr(owner, "female", False):         # (she has a husband, or a young man)
+                    who = "your husband" if wife else "your young man"
+                if lf["partner"]:
+                    who = f"{lf['partner']}" + (f", {who}" if wife else "")
         news = HOME_NEWS.get(nat) or GENERIC_NEWS
         a, b = rng.sample(news, 2) if len(news) > 1 else (news[0], news[0])
         end = rng.choice(LETTER_END.get(nat) or ["God keep you."])
@@ -188,7 +192,7 @@ def stamp(game, it, owner=None, nation=None):
         first = owner.name.split()[0]
         line = rng.choice([f"Engraved: 'To {first}, from Mother, Christmas {int(game.year) - rng.randint(1, 4)}'.",
                            f"Engraved on the back: '{_initials(owner)} - {town.split(',')[0]}'.",
-                           "Engraved: 'Come home to me.'", f"Engraved: '{first} & {rng.choice(SWEETHEARTS.get(nat, SWEETHEARTS['usa']))}'."])
+                           "Engraved: 'Come home to me.'", f"Engraved: '{first} & {rng.choice(_sweethearts(owner, nat))}'."])
     elif t.tool == "newspaper":
         text = headline(game, t.id)
         line = text
@@ -204,6 +208,24 @@ def stamp(game, it, owner=None, nation=None):
         it.data["text"] = text
     if owner is not None:
         it.data.setdefault("owner", owner.name)
+
+
+def _sweethearts(owner, nat):
+    if getattr(owner, "female", False):
+        from .data.women import MEN
+        return MEN.get(nat) or MEN["usa"]
+    return SWEETHEARTS.get(nat, SWEETHEARTS["usa"])
+
+
+def restamp(game, a):
+    """Somebody who has just become somebody else (sent to a women's regiment, to a blocking detachment):
+    the tags, the letters and the engraving are the new person's."""
+    for it in a.inv:
+        d = it.data
+        if d and d.get("flavor") and d.get("owner") and it.t.tool in ("dogtags", "letter", "watch", "lighter", "ring"):
+            for k in ("flavor", "text", "owner"):
+                d.pop(k, None)
+            stamp(game, it, a)
 
 
 def _tags(game, a):

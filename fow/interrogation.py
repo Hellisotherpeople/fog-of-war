@@ -14,6 +14,12 @@ from __future__ import annotations
 
 from .brain import Contact
 from .intelligence import _note
+from .women import about
+
+
+def _tell(g, a, text, cat):
+    """What the prisoner does, as it reads of this one (the lines are written of a man)."""
+    g.msg(about(a, text), cat)
 
 METHODS = {
     "ask": ("Ask him", 250, 0.0, "in his own language if you can"),
@@ -64,17 +70,17 @@ def menu(ps, a):
     worth = "low" if value(g, a) <= 1 else "moderate" if value(g, a) < 4 else "high"
     lines.append((f"{NATIONS[a.nation]['army']}, {a.unit}. Value: {worth}", (190, 185, 160)))
     if a.ai.get("searched"):
-        lines.append(("His pockets are out. His paybook is in your hand.", (200, 220, 170)))
+        lines.append((f"{a.His} pockets are out. {a.His} paybook is in your hand.", (200, 220, 170)))
     from .skills import level as _sk
     if _sk(p, "languages") < 2.0:
         lines.append(("You have almost no words in common. It will be hands, pointing and pencil.", (220, 170, 140)))
     if intr["rounds"]:
-        lines.append((f"You've had {intr['rounds']} go at him. Methods used: " + ", ".join(intr["methods"]),
+        lines.append((f"You've had {intr['rounds']} go at {a.him}. Methods used: " + ", ".join(intr["methods"]),
                       (190, 190, 160)))
     opts = []
     for k, (label, cost, bonus, note) in METHODS.items():
         ok = needs(g, a, k)
-        opts.append((f"{label} - {note}", k, (230, 215, 160) if ok else (140, 135, 120), ok))
+        opts.append((about(a, f"{label} - {note}"), k, (230, 215, 160) if ok else (140, 135, 120), ok))
     opts.append(("Back", "back", None, True))
     from .textfit import wrap as _wrap
     flat = [(w, c) for text, c in lines for w in _wrap(text, 70)]
@@ -117,7 +123,7 @@ def _do(ps, a, method):
     use(g, p, "languages", 0.1)
     g.msg(f"You {METHODS[method][0].lower()} {a.him}.", "info")
     if g.rng.random() > min(0.92, chance):
-        g.msg(g.rng.choice(["He shakes his head.", "He says his name, rank and number, and stops.",
+        _tell(g, a, g.rng.choice(["He shakes his head.", "He says his name, rank and number, and stops.",
                             "He looks past you and says nothing.", "He shrugs. He has told it all before."]),
               "info")
         ps.act(METHODS[method][1])
@@ -126,7 +132,7 @@ def _do(ps, a, method):
     # what he can actually give, in order of what he knows
     if "unit" not in gave and not a.ai.get("searched"):
         gave.add("unit")
-        g.msg(f"He gives his unit: {a.unit}.", "good")
+        _tell(g, a, f"He gives his unit: {a.unit}.", "good")
     elif "mates" not in gave and value(g, a) <= 2:
         gave.add("mates")
         placed = 0
@@ -137,7 +143,7 @@ def _do(ps, a, method):
                 placed += 1
                 if placed >= 6:
                     break
-        g.msg(f"He points out where his section was: {placed} of them.", "good")
+        _tell(g, a, f"He points out where his section was: {placed} of them.", "good")
     elif "positions" not in gave:
         gave.add("positions")
         placed = 0
@@ -152,7 +158,7 @@ def _do(ps, a, method):
             placed += 1
             if placed >= 8:
                 break
-        g.msg(f"He marks their posts on your map: {placed} of them, he says. Some he is sure of.", "good")
+        _tell(g, a, f"He marks their posts on your map: {placed} of them, he says. Some he is sure of.", "good")
     elif "mines" not in gave and g.map.mines:
         gave.add("mines")
         near = [(x, y) for (x, y) in list(g.map.mines)[:80]
@@ -162,7 +168,7 @@ def _do(ps, a, method):
             brain = g.brains[p.side]
             brain.contacts[-abs(hash((a.id, x, y))) or -1] = Contact(
                 -abs(hash((a.id, x, y))) or -1, x, y, g.turn, "mine")
-        g.msg(f"He draws the mine belt in the dirt: {min(len(near), 12)} roughly where he says.", "good")
+        _tell(g, a, f"He draws the mine belt in the dirt: {min(len(near), 12)} roughly where he says.", "good")
     elif "map" not in gave and value(g, a) >= 3:
         gave.add("map")
         from .entities import Item
@@ -171,7 +177,7 @@ def _do(ps, a, method):
                        positions=[(o.id, o.x, o.y) for o in g.actors
                                   if o.side == a.side and o.alive][:40])
         p.invent.add(it, prefer="pack")
-        g.msg("He gives up his marked map. It is going in your pocket.", "good")
+        _tell(g, a, "He gives up his marked map. It is going in your pocket.", "good")
         g.command.merit += 2
     elif "orders" not in gave and value(g, a) >= 4:
         gave.add("orders")
@@ -189,14 +195,14 @@ def _do(ps, a, method):
                 break
         if road:
             _note(g, p, road[0], road[1], "attack")
-        g.msg("He has the operation order in his head: the counter-attack is expected within the hour, "
+        _tell(g, a, "He has the operation order in his head: the counter-attack is expected within the hour, "
               "along the road" + (" - it's marked now" if road else "") +
               ". You should get this back to intelligence.", "good")
         g.command.merit += 4
         intr["done"] = True
     else:
         gave.add("again")
-        g.msg("He has nothing more you can use.", "info")
+        _tell(g, a, "He has nothing more you can use.", "info")
         intr["done"] = True
     if intr["done"]:
         g.command.merit += 1

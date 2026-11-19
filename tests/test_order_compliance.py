@@ -1,11 +1,11 @@
 """Time spent obeying or surviving must not become disciplinary evidence."""
-from test_command_realism import scene, soldier
+from scene import command_field, move, soldier
 from fow import actions
 from fow.entities import Item
 
 
 def digging_order():
-    g = scene()
+    g = command_field()
     p = g.player
     p.rank = 0
     p.invent.slots['melee'] = Item('shovel')          # (the kit rolled this seed may leave no room for it)
@@ -39,7 +39,7 @@ def test_cover_and_higher_orders_pause_work_with_time_to_return():
     g.duty._check_task(g,t)
     t['deadline'] = g.turn+10
     g.player.suppression = 40
-    g.player.x += 5
+    move(g, g.player, (g.player.x + 5, g.player.y))
     g.turn += 600
     g.duty._check_task(g,t)
     assert t in g.duty.tasks and not t['nagged'] and not g.duty.strikes

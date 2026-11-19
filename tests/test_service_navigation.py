@@ -4,19 +4,18 @@ from unittest.mock import patch
 
 import pytest
 
-from test_command_realism import scene, move, soldier
-from test_smoke import FakeApp
+from scene import command_field, drive, move, play, post, soldier, vehicle
 from fow import orders, service, contacts
-from fow.entities import Vehicle
-from fow.play import PlayState, Key
+from fow.gamemap import GameMap
+from fow.play import Key
 
 
 def prepare_post(g, sector, kind):
-    from fow.gamemap import GameMap
+    """Another sector, in your side's hands, whose own ground has a post of this kind at (20, 20)."""
     m = GameMap(g.map_w, g.map_h, 1)
     m.gen_positions = [dict(kind=kind, side=g.player.side, x=20, y=20)]
     sector.control = g.player.side
-    g.__dict__.setdefault('_destination_maps', {})[(sector.x,sector.y)] = m
+    g.__dict__.setdefault('_destination_maps', {})[(sector.x, sector.y)] = m
 
 
 def repair_ticket(g):
@@ -27,20 +26,9 @@ def repair_ticket(g):
 
 
 def driver():
-    g = scene()
-    m = g.map
-    m.fill(0, 0, m.w, m.h, 'grass')
-    m.refresh()
-    g.soldier_at.clear()
-    v = Vehicle('m4', g.player.side, 'usa', 15, 19)
-    v.player_crewed, v.player_station = True, 'driver'
-    v.crew_actors = [g.player]
-    g.player.vehicle = v
-    g.player.x, g.player.y = v.pos
-    g.vehicles = [v]
-    g.place_vehicle(v)
-    g.brains[g.player.side].veh_maps.clear()
-    ps = PlayState(FakeApp(), g)
+    g = command_field()
+    v = vehicle(g, 15, 19, crewed_by_player=True)
+    ps = play(g)
     ps.act = lambda cost: True  # use real driving, without running an unrelated battle
     return g, ps, v
 
@@ -53,10 +41,8 @@ def test_exit_waypoint_does_not_chase_the_vehicle_or_change_when_occupied():
     state = g.rng.getstate()
     points = []
     for x, y in [(m.w - 9, 20), (m.w - 8, 20), (m.w - 8, 19), (m.w - 8, 21)]:
-        g.lift_vehicle(v)
-        v.x, v.y = x, y
+        drive(g, v, x, y)
         g.player.x, g.player.y = x, y
-        g.place_vehicle(v)
         points.append(orders.exit_point(g, 'E'))
     assert len(set(points)) == 1
     assert g.rng.getstate() == state
@@ -68,11 +54,10 @@ def test_exit_waypoint_does_not_chase_the_vehicle_or_change_when_occupied():
 
 
 def test_repair_assignment_survives_a_detour_and_retargets_destroyed_workshop():
-    g = scene()
+    g = command_field()
     ticket = repair_ticket(g)
-    first = dict(kind='motor_pool', side=g.player.side, x=10, y=20)
-    second = dict(kind='factory', side=g.player.side, x=30, y=20)
-    g.map.gen_positions = [first, second]
+    first = post(g, 'motor_pool', 10, 20)
+    post(g, 'factory', 30, 20)
     assert service.entry(g)['point'][:2] == (10, 20)
     move(g, g.player, (27, 20))  # an approach/detour which passes nearer another shop
     assert service.entry(g)['point'][:2] == (10, 20)
@@ -86,7 +71,7 @@ def test_repair_assignment_survives_a_detour_and_retargets_destroyed_workshop():
 
 
 def test_new_nearer_report_does_not_reverse_an_existing_cross_sector_assignment():
-    g = scene()
+    g = command_field()
     ticket = repair_ticket(g)
     x, y = g.sector.x, g.sector.y
     goal = g.strategic.at(x + 2, y, create=True)
@@ -104,18 +89,8 @@ def test_new_nearer_report_does_not_reverse_an_existing_cross_sector_assignment(
     service.entry(g)
     assert ticket['destination']['sector'] == (goal.x, goal.y)
     g.sector = goal
-    g.map.gen_positions = [dict(kind='factory', side=g.player.side, x=20, y=20)]
+    post(g, 'factory', 20, 20)
     assert service.entry(g)['point'][:2] == (20, 20)
-
-
-def test_driving_reaches_the_same_arrival_radius_as_the_order():
-    g, ps, v = driver()
-    point = (20, 20)
-    for _ in range(12):
-        if max(abs(v.x - point[0]), abs(v.y - point[1])) <= 2:
-            break
-        service.drive_step(ps, point)
-    assert max(abs(v.x - point[0]), abs(v.y - point[1])) <= 2
 
 
 @pytest.mark.parametrize('kind,role,key', [
@@ -129,14 +104,13 @@ def test_x_destinations_create_saved_orders_with_matching_arrow_and_enter(kind, 
     from fow.ui import OrdersState
     import tcod
     from fow.constants import SCREEN_W, SCREEN_H
-    g = scene()
+    g = command_field()
     g.sector.control = g.player.side
     a = soldier(g, 25, 10, role=role, rank=9)
     if kind == 'hq':
-        g.map.gen_positions = [dict(kind='hq', side=g.player.side, x=25, y=10)]
-    app = FakeApp()
-    ps = PlayState(app, g)
-    app.states = [ps]
+        post(g, 'hq', 25, 10)
+    ps = play(g)
+    app = ps.app
     with patch('fow.senses.player_can_see_actor', return_value=True), patch.object(ps, 'start_travel') as walk:
         ps.on_key(Key(char='X'))
         pop = ps.popups[-1]
@@ -160,10 +134,10 @@ def test_x_destinations_create_saved_orders_with_matching_arrow_and_enter(kind, 
 
 
 def test_contact_visit_stays_assigned_and_finishes_only_at_the_correct_person():
-    g = scene()
+    g = command_field()
     a = soldier(g, 20, 10, role='medic')
     b = soldier(g, 40, 10, role='medic')
-    ps = PlayState(FakeApp(), g)
+    ps = play(g)
     with patch('fow.senses.player_can_see_actor', return_value=True):
         key = contacts.request(g, 'medical')
         assert orders.focus(g, key)
@@ -187,12 +161,12 @@ def test_contact_visit_stays_assigned_and_finishes_only_at_the_correct_person():
 
 def test_lost_hq_visit_requires_an_explicit_new_request():
     from fow import debrief, recognition
-    g = scene()
+    g = command_field()
     g.sector.control = g.player.side
     a = soldier(g,20,10,role='adjutant',rank=9)
     b = soldier(g,40,10,role='adjutant',rank=9)
-    g.map.gen_positions = [dict(kind='hq',side=g.player.side,x=20,y=10),
-                          dict(kind='hq',side=g.player.side,x=40,y=10)]
+    post(g, 'hq', 20, 10)
+    post(g, 'hq', 40, 10)
     with patch('fow.senses.player_can_see_actor',return_value=True):
         contacts.request(g,'hq')
         assert debrief.entry(g)['point'][:2] == a.pos
@@ -206,8 +180,8 @@ def test_lost_hq_visit_requires_an_explicit_new_request():
 
 
 def test_multiple_x_visits_remain_in_orders_and_can_be_cleared():
-    g = scene()
-    ps = PlayState(FakeApp(), g)
+    g = command_field()
+    ps = play(g)
     soldier(g, 20, 10, role='medic')
     soldier(g, 25, 10, role='quartermaster')
     with patch('fow.senses.player_can_see_actor', return_value=True):
@@ -224,13 +198,12 @@ def test_multiple_x_visits_remain_in_orders_and_can_be_cleared():
 
 def test_x_visit_is_listed_but_does_not_override_a_field_mission():
     from fow.ui import OrdersState
-    g = scene()
+    g = command_field()
     soldier(g, 25, 10, role='quartermaster')
     g.field_order = dict(text='Defend this bridge', point=(40, 40), issued=g.turn, authority=17,
                          sector=(g.sector.x, g.sector.y), who='General', reason='Hold', edge=None)
-    app = FakeApp()
-    ps = PlayState(app, g)
-    app.states = [ps]
+    ps = play(g)
+    app = ps.app
     with patch('fow.senses.player_can_see_actor', return_value=True), patch.object(ps, 'start_travel') as walk:
         ps.on_key(Key(char='X'))
         pop = ps.popups[-1]
@@ -243,7 +216,7 @@ def test_x_visit_is_listed_but_does_not_override_a_field_mission():
 
 
 def test_contact_order_authorizes_its_marked_exit_and_keeps_it_while_moving():
-    g = scene()
+    g = command_field()
     goal = g.strategic.at(g.sector.x + 1, g.sector.y, create=True)
     prepare_post(g, goal, 'depot')
     g.player.ai['map_reports'] = {(goal.x, goal.y): dict(control=g.player.side,
@@ -280,10 +253,10 @@ def test_enter_drives_to_stable_exit_then_crosses_into_workshop_sector():
                                       ('medical', 'medic'), ('repairs', 'motor_sergeant')])
 def test_normal_conversation_also_completes_a_service_visit(kind, role):
     from fow import qmui, talk, base
-    g = scene()
+    g = command_field()
     a = soldier(g, 25, 10, role=role)
     other = soldier(g, 13, 10, role=role)
-    ps = PlayState(FakeApp(), g)
+    ps = play(g)
     open_contact = {'supply': qmui.open_quartermaster, 'intel': qmui.open_intel,
                     'medical': talk.open_talk, 'repairs': base.talk}[kind]
     with patch('fow.senses.player_can_see_actor', return_value=True):

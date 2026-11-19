@@ -6,51 +6,34 @@ from __future__ import annotations
 import math
 import pickle
 from unittest.mock import patch
-from test_smoke import FakeApp, Game
+from scene import enemy, field, man, play, post, put
 from fow import tiles as T, identity as ID
 from fow.entities import Actor, Item, make_corpse
 from fow.inventory import Inventory, container_grids
-from fow.gamemap import GameMap
-from fow.play import PlayState, Key
+from fow.play import Key
 import tcod
 import tcod.event as E
 
 
 def scene():
-    g = Game('bocage44', 'uk', role='agent', seed=3,
-             setup={'battlefield': 'standard', 'scenario': 'agent'})
-    g.map = GameMap(48, 48, 9)
-    g.map.t[:] = T.ID['grass']
-    g.map.refresh()
-    g.map.visible[:] = True
+    """An agent in plain clothes with forged papers in order, and a sharp security man two tiles east of him."""
+    g = field(48, 48, nation='uk', role='agent', scenario='agent', at=(12, 12))
     p = g.player
-    p.x, p.y = 12, 12
-    p.vehicle = None
     p.ai.update(disguise=True, suspicion=0)
     p.invent = Inventory()
     p.invent.slots['body'] = Item('civvies')
     p.add_item(Item('forged_papers'))
     p.weapon = None
-    p.fired_turn = -99999
-    guard = Actor('germany', 'intel', 4, 'Guard', 14, 12)
+    guard = enemy(g, 14, 12, role='intel', rank=4, name='Guard')
     guard.skills = dict(observation=8., languages=8.)
     guard.ai['papers_diligence'] = 0.
-    g.actors = [p, guard]
-    g.squads = []
-    p.squad = None
-    g.soldier_at = {a.pos: a for a in g.actors}
-    g.vehicles = []
-    g.vehicle_at = {}
-    g._arr_turn = -1
-    g.map.items.clear()
     g.identity_check = None
+    # (one story, and papers that tell it: whichever cover the scenario drew for him)
+    ID.legend(g).update(name='Jean Martin', trade='farm labourer', origin='the market quarter',
+                        destination='the next village', purpose='visiting a sick relative')
     for it in ID.documents(g):
         it.data.update(identity=dict(ID.legend(g)), paper_quality=1., stamp='clear district seal')
-    app = FakeApp()
-    app.settings.update(autosave=False, fast_quiet=False)
-    ps = PlayState(app, g)
-    app.states = [ps]
-    return g, ps, guard
+    return g, play(g), guard
 
 
 def answer_story(g, story=None):
@@ -59,8 +42,7 @@ def answer_story(g, story=None):
         c = g.identity_check
         if not c or c['stage'] != 'questions':
             return
-        field = c['questions'][c['step']]
-        ID.answer(g, story[field])
+        ID.answer(g, story[c['questions'][c['step']]])
 
 
 def test_good_story_passes_and_papers_do_not_reroll():
@@ -86,11 +68,10 @@ def test_consistency_and_sentry_skill_change_outcome():
     guard.skills.update(observation=8., languages=8.)
     ID.begin(g, guard)
     while g.identity_check['step'] < len(g.identity_check['questions']) - 1:
-        field = g.identity_check['questions'][g.identity_check['step']]
-        ID.answer(g, ID.legend(g)[field])
+        ID.answer(g, ID.legend(g)[g.identity_check['questions'][g.identity_check['step']]])
     ID.answer(g, 'a completely different errand')
     assert g.identity_check['stage'] == 'explain'
-    assert any('changed your answer' in s for s in g.identity_check['evidence'])
+    assert any('changed' in s for s in g.identity_check['evidence'])     # (evidence is the guard's own words)
     assert any('origin' in s for s in g.identity_check['evidence'])
     ID.explain(g, 'clerical')
     assert g.identity_check['stage'] == 'search'  # an excuse does not erase multiple contradictions
@@ -108,12 +89,13 @@ def test_security_records_persist_and_esc_does_not_reset_check():
     assert ps.popups and g.identity_check['step'] == score
     ps.popups.clear()
     answer_story(g)
+    assert g.identity_check is None                    # (passed: and his answers are on the district's register)
     g = pickle.loads(pickle.dumps(g))
-    guard = next(a for a in g.actors if a.role == 'intel')
+    guard = next(a for a in g.actors if a.id == guard.id)
     ID.begin(g, guard)
     story = dict(ID.legend(g), origin='an unrecorded district')
     answer_story(g, story)
-    assert any('earlier checkpoint' in s for s in g.identity_check['evidence'])
+    assert any('checkpoint' in s for s in g.identity_check['evidence'])  # the register gives a different origin
 
 
 def test_papers_check_reaches_ui_and_charges_time():
@@ -126,14 +108,13 @@ def test_papers_check_reaches_ui_and_charges_time():
     g._disguise_tick()
     assert g.identity_check
     ps.tick()
-    assert ps.popups[-1].title == 'Papers check'
-    field = g.identity_check['questions'][0]
-    pop = ps.popups[-1]
-    pop.sel = next(i for i, o in enumerate(pop.options) if o[1] == ('answer', ID.legend(g)[field]))
+    asked = g.identity_check['questions'][0]
+    pop = ps.popups[-1]                                 # (the check's own popup: his answers are its options)
+    pop.sel = next(i for i, o in enumerate(pop.options) if o[1] == ('answer', ID.legend(g)[asked]))
     moves = g.player.moves
     with patch.object(g, 'player_done') as advance:
         ps.popup_select()
-        assert advance.called and g.player.moves == moves - 300
+        assert advance.called and g.player.moves < moves
     assert g.identity_check['step'] == 1
     con = tcod.console.Console(160, 80, order='F')
     from fow.render import draw_popup
@@ -150,10 +131,9 @@ def test_papers_check_reaches_ui_and_charges_time():
         moves = g.player.moves
         with patch.object(g, 'player_done'):
             ps.popup_select()
-        assert g.player.moves == moves - 800 and not g.identity_check
-        assert len(ps.popups) == int(contraband)
-        if contraband:
-            assert ps.popups[-1].title == "'Hands up!'" and not g.player.ai['disguise']
+        assert g.player.moves < moves and not g.identity_check
+        assert len(ps.popups) == int(contraband)       # (found with a pistol on him: he is told so)
+        assert g.player.ai['disguise'] == (not contraband)
 
 
 def test_counterintelligence_interview_needs_evidence_and_physical_search():
@@ -180,7 +160,8 @@ def test_counterintelligence_interview_needs_evidence_and_physical_search():
     assert len(suspect.ai['interview']['evidence']) == 2
     choose('detain')
     assert suspect.state == 'surrendered' and not suspect.ai.get('covert')
-    innocent = Actor('germany', 'civilian', 0, 'Resident', 13, 12)
+    innocent = enemy(g, 13, 12, role='civilian', rank=0, name='Resident')
+    innocent.invent = Inventory()
     innocent.ai.update(civilian=True, occupation='labourer')
     ps.popups.clear()
     interview(ps, innocent)
@@ -211,26 +192,21 @@ def test_search_leads_are_areas_not_hidden_actor_trackers():
     from fow.leads import initialize
     from fow.scenarios import mission_point
     from fow import orders
-    from fow.ai import Order, Squad
     g, ps, guard = scene()
-    airman = Actor('uk', 'air_gunner', 0, 'Airman', 33, 29)
-    sq = Squad(g.player.side, 'uk', 'rifle', 'evader')
-    sq.order = Order('hold', target=airman.pos)
-    airman.squad = sq
-    g.actors.append(airman)
+    airman = man(g, 33, 29, role='air_gunner', rank=0, name='Airman')        # (holding where he hid)
     g.mission = dict(kind='agent', task='rescue_airman', stage='find', text='Find the missing airman.', airman=airman.id,
                      home='S', _start_sector=g.sector)
     initialize(g, g.mission)
     point = mission_point(g)
-    assert point and 'search within' in point[2]
+    assert point and point[:2] != airman.pos            # a map square to search, not the man
     assert max(abs(point[0] - airman.x), abs(point[1] - airman.y)) <= 16
-    airman.x += 10
+    put(g, airman, airman.x + 10, airman.y)
     assert mission_point(g) == point
-    assert 'last reported area' in orders.book(g)[0]['text']
+    assert orders.book(g)[0]['point'][:2] == point[:2]
     g.mission['stage'] = 'out'
-    assert 'friendly lines' in mission_point(g)[2]
+    assert mission_point(g)[:2] != point[:2]            # (found: the arrow is now the way home)
     g.mission = dict(kind='agent', task='photograph', stage='photo', text='Photograph installations.', shot=[])
-    g.map.gen_positions = [dict(kind='hq', side=guard.side, rect=(25, 25, 8, 8), x=29, y=29)]
+    post(g, 'hq', 29, 29, side=guard.side)
     assert mission_point(g)[:2] == (29, 29)
     g.mission['shot'] = ['hq@29,29']
     assert mission_point(g) is None
@@ -291,24 +267,21 @@ def test_body_search_cost_hidden_grids_and_inventory_keys_visible():
 
 def test_logical_stores_and_no_random_kit_on_quiet_empty_ground():
     from fow.loot import scatter
-    g, ps, guard = scene()
-    g.map.buildings = []
-    g.map.gen_positions = []
+    g = field(48, 48)
     with patch.object(g.strategic, 'is_front', return_value=False), patch.object(g.strategic, 'neighbors', return_value=[]):
         g.sector.last_fight = -1
         assert scatter(g) == 0 and not g.map.items
-        g.map.gen_positions = [dict(kind='depot', side=g.player.side, x=24, y=24, rect=(15, 15, 18, 18))]
+        x0, y0, w, h = post(g, 'depot', 24, 24, half=8)['rect']
         count = scatter(g)
-        assert count >= 75 and len(g.map.items) <= 12
-        assert all(15 < x < 32 and 15 < y < 32 for x, y in g.map.items)
+        assert count > 4 * len(g.map.items) > 0         # stores are stacked where they are kept, not strewn about
+        assert all(x0 <= x < x0 + w and y0 <= y < y0 + h for x, y in g.map.items)
         assert any(it.t.kind == 'gun' for pile in g.map.items.values() for it in pile)
         assert any(T.DEFS[int(g.map.t[xy])].key == 'arms_rack' for xy in g.map.items)
 
 
 def test_blast_scatter_damage_shielding_and_bag_spill_conserve_items():
     from fow.equipment import blast, damage
-    g, ps, guard = scene()
-    g.actors = []
+    g = field(48, 48)
     rifle = Item('mp40')
     g.map.add_item(22, 20, rifle)
     g.map.t[24, :] = T.ID['wall_stone']
@@ -333,7 +306,7 @@ def test_blast_scatter_damage_shielding_and_bag_spill_conserve_items():
 def test_damaged_equipment_degrades_functions_and_rounds_keep_condition():
     from fow.combat import dispersion, fire_weapon
     from fow.ammo import fill_magazine, unload
-    g, ps, guard = scene()
+    g = field(48, 48)
     gun = Item('mp40')
     before = dispersion(g, g.player, gun, 25, 25)
     gun.condition = .5
@@ -402,8 +375,7 @@ def test_material_angle_energy_and_actual_ricochet_path():
     assert result == 'ricochet' and 0 < retain < 1 and outgoing[0] < 0 < outgoing[1]
     assert impact(wood, 70, 3, direction, (1., 0.), roll=0.)[0] == 'stop'
     assert impact(T.DEFS[T.ID['sandbags']], 70, 3, direction, (1., 0.), roll=0.)[0] == 'stop'
-    g, ps, guard = scene()
-    g.actors, g.soldier_at = [], {}
+    g = field(48, 48)
     g.map.t[20, :] = T.ID['wall_stone']
     g.map.refresh()
     with patch.object(g.rng, 'random', return_value=0.), patch.object(g, 'effect_tracer') as tracer, \

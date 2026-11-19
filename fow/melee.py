@@ -168,7 +168,8 @@ def _from_behind(target, attacker) -> bool:
 
 def _strength(a) -> float:
     from .skills import level
-    s = 0.8 + level(a, "fitness") * 0.03 + (0.2 if "strong" in a.traits else 0)
+    from .physique import blow
+    s = 0.8 + level(a, "fitness") * 0.03 + blow(a)       # (the arms and shoulders he has: a strong back is in them)
     s *= 0.6 + 0.4 * min(1.0, a.stamina / 60.0)          # blown men hit like children
     return s
 
@@ -257,7 +258,7 @@ def _attack(game, a, target, move=None):
     from .actions import face
     if a.z != target.z:
         if a.is_player:
-            game.msg("He is on another floor. You can't reach him from here.", "info")
+            game.msg(f"{target.He} is on another floor. You can't reach {target.him} from here.", "info")
         return 100                                    # (nobody is bayoneted through a ceiling)
     face(a, target.x)
     rng = game.rng
@@ -315,7 +316,7 @@ def _attack(game, a, target, move=None):
             target.stance = 2
             target.body.stunned = max(target.body.stunned, 1)
         _say(game, a, target, f"{_who(game, a)} {'shove' if a.is_player else 'shoves'} {_who(game, target)} "
-                              f"back{' - he goes sprawling' if target.stance == 2 else ''}.")
+                              f"back{f' - {target.he} goes sprawling' if target.stance == 2 else ''}.")
         return cost
     return _land(game, a, target, move, cost)
 
@@ -371,13 +372,15 @@ def _land(game, a, target, move, cost, mult=1.0, part=None):
     tail = ""
     if res is not None and text is not None:
         if res.get("dead"):
-            tail = {"thrust": ". He folds over the blade.", "stab": ". He sags, and is still.",
-                    "butt": ". He drops without a sound.", "chop": ". He goes down and doesn't move.",
-                    "slash": ". He falls.", "punch": ". He doesn't get up.", "throw": ". He doesn't get up."}.get(move, ".")
+            he = target.He
+            tail = {"thrust": f". {he} folds over the blade.", "stab": f". {he} sags, and is still.",
+                    "butt": f". {he} drops without a sound.", "chop": f". {he} goes down and doesn't move.",
+                    "slash": f". {he} falls.", "punch": f". {he} doesn't get up.",
+                    "throw": f". {he} doesn't get up."}.get(move, ".")
             if target.is_player:
                 tail = "."
         elif res.get("knocked_out"):
-            tail = ". He goes limp." if not target.is_player else ". The world goes white."
+            tail = f". {target.He} goes limp." if not target.is_player else ". The world goes white."
         elif res.get("disabled"):
             tail = f". The {where.split()[-1]} hangs useless." if part not in ("head", "torso") else "!"
         else:
@@ -397,7 +400,7 @@ def _land(game, a, target, move, cost, mult=1.0, part=None):
             rng.random() < 0.18:
         a.ai["stuck_in"] = target.id
         _say(game, a, target, "The bayonet sticks fast." if not a.is_player else
-             "Your bayonet sticks fast in him - wrench it free!")
+             f"Your bayonet sticks fast in {target.him} - wrench it free!")
     _noise(game, a, 32 if res and res.get("dead") else 30)
     return cost
 
@@ -426,13 +429,13 @@ def _defended(game, a, target, move):
     if move in ("grab",):
         text = f"{_who(game, target)} {'twist' if target.is_player else 'twists'} out of {_whose(game, a)} grip."
     elif move == "disarm":
-        text = f"{_who(game, target)} {'keep' if target.is_player else 'keeps'} hold of {'your' if target.is_player else 'his'} weapon."
+        text = f"{_who(game, target)} {'keep' if target.is_player else 'keeps'} hold of {'your' if target.is_player else target.his} weapon."
     elif move == "shove":
-        text = f"{_who(game, target)} {'stand' if target.is_player else 'stands'} {'your' if target.is_player else 'his'} ground."
+        text = f"{_who(game, target)} {'stand' if target.is_player else 'stands'} {'your' if target.is_player else target.his} ground."
     elif tk in ("bayonet", "rifle") and rng.random() < 0.6:
-        text = f"{_who(game, target)} {'parry' if target.is_player else 'parries'} with {'your' if target.is_player else 'his'} rifle."
+        text = f"{_who(game, target)} {'parry' if target.is_player else 'parries'} with {'your' if target.is_player else target.his} rifle."
     elif tk in ("blade", "spade", "knife") and rng.random() < 0.5:
-        text = f"{_who(game, target)} {'turn' if target.is_player else 'turns'} the blow with {'your' if target.is_player else 'his'} {_n}."
+        text = f"{_who(game, target)} {'turn' if target.is_player else 'turns'} the blow with {'your' if target.is_player else target.his} {_n}."
     elif move in ("slash", "chop", "punch", "butt") and rng.random() < 0.3:
         # an arm thrown up: the blow lands, softened, on the arm
         _land(game, a, target, move, 0, mult=0.45, part=rng.choice(("l_arm", "r_arm")))
@@ -488,7 +491,7 @@ def _grapple_move(game, a, target, move, cost):
                                                                                       "grey tunnel, and goes out.")
     else:
         _say(game, a, target, f"{_who(game, a)} {'get' if a.is_player else 'gets'} "
-                              f"{'your' if a.is_player else 'his'} hands round {_whose(game, target)} throat.")
+                              f"{'your' if a.is_player else a.his} hands round {_whose(game, target)} throat.")
     return cost
 
 
@@ -513,15 +516,16 @@ def _silent(game, a, target, move, cost):
         if not dead and target.alive:
             target.body.unconscious = max(target.body.unconscious, rng.randint(30, 120))
         _say(game, a, target, (f"You clamp a hand over {_whose(game, target)} mouth and drive the "
-                               f"{k.t.name if k is not None else 'knife'} into his {where}." if a.is_player else
+                               f"{k.t.name if k is not None else 'knife'} into {target.his} {where}." if a.is_player else
                                f"{_who(game, a)} rises behind {_who(game, target)} - a hand over the mouth, a knife "
-                               f"in the {where}.") + (" He sags without a sound." if dead else " He sags."))
+                               f"in the {where}.") + (f" {target.He} sags without a sound." if dead else
+                                                      f" {target.He} sags."))
     else:
         target.body.unconscious = max(target.body.unconscious, rng.randint(90, 240))
         target.stance = 2
-        _say(game, a, target, f"You get an arm round {_whose(game, target)} neck from behind and hold on while he "
-                              f"kicks. Then he's still." if a.is_player else
-             f"{_who(game, a)} takes {_who(game, target)} from behind, an arm round the neck. He goes limp.")
+        _say(game, a, target, f"You get an arm round {_whose(game, target)} neck from behind and hold on while "
+                              f"{target.he} kicks. Then {target.he}'s still." if a.is_player else
+             f"{_who(game, a)} takes {_who(game, target)} from behind, an arm round the neck. {target.He} goes limp.")
     use_skill(game, a, 4, "stealth")
     _noise(game, a, 8, "a scuffle, very quiet")
     return cost

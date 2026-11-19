@@ -167,6 +167,8 @@ def infiltrate(game, side):
     enemy = other_side(side)
     nat = game.side_nation(enemy)
     a = Actor(nat, "civilian", 0, random_name(game.rng, game.side_nation(side)))
+    from . import women
+    women.undercover(a, game.side_nation(side))       # (some of the agents London and Moscow sent were women)
     a.side = enemy
     a.ai.update(civilian=True, covert=True, home=target, sabotage_target=target, sabotage_at=game.turn + 900,
                 occupation="traveller", cover_quality=game.rng.uniform(.2, .75))

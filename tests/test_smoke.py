@@ -3,9 +3,9 @@
     python -m pytest tests            (pip install pytest)
     python tests/test_smoke.py        (no pytest needed)
 
-These are not unit tests of numbers; they're "does the whole thing hold together" runs of the real
-game, headless.  FOW_DEBUG=1 makes an exception inside any soldier's AI fail the test instead of
-being swallowed.
+The first of them are "does the whole thing hold together" runs of the real game, headless.  The rest
+are the behaviours that have no file of their own yet, each on ground the test lays itself (scene.py).
+FOW_DEBUG=1 makes an exception inside any soldier's AI fail the test instead of being swallowed.
 """
 from __future__ import annotations
 
@@ -28,38 +28,18 @@ from fow.data.items import ITEMS  # noqa: E402
 from fow.game import Game  # noqa: E402
 
 
-class FakeApp:
-    """Just enough of the application for a PlayState to live in."""
-
-    def __init__(self):
-        self.settings = {"safe_mode": False}
-        self.states = []
-        self.show_numbers = False
-        self.audio = None
-        self.gfx = None
-
-    def push(self, s):
-        self.states.append(s)
-
-    def pop(self):
-        self.states.pop()
-
-    def replace(self, s):
-        self.states[-1:] = [s]
+from scene import FakeApp  # noqa: E402,F401
+from scene import (enemies, enemy, field, house, man, objective, play, post, put, radio, section,  # noqa: E402
+                   tank, turns, until, vehicle, wounded)
 
 
-def _turns(g, n):
-    for _ in range(n):
-        g.player.moves = 0
-        g.world_turn()
-
-
+# ============================================================================ the whole thing, generated
 def test_every_theatre_starts_and_runs():
     for th, t in THEATRES.items():
         for side in ("allies", "axis"):
             nat = t["sides"][side][0][0]
             g = Game(th, nat, seed=11, setup={"battlefield": "standard"})
-            _turns(g, 15)
+            turns(g, 15)
             assert g.player is not None and g.actors, (th, nat)
 
 
@@ -72,7 +52,7 @@ def test_services_start():
              ("crete41", "germany", "bombardier", "air", "random")]
     for th, nat, role, sv, sc in cases:
         g = Game(th, nat, role=role, seed=4, setup=dict(service=sv, scenario=sc, battlefield="standard"))
-        _turns(g, 20)
+        turns(g, 20)
         assert g.player.role == role, (th, role, g.player.role)
 
 
@@ -81,34 +61,30 @@ def test_save_and_load_aboard():
     for role, sc, sv, th in (("sailor", "sea:carrier", "navy", "okinawa45"),
                              ("bombardier", "air:strategic", "air", "bocage44")):
         g = Game(th, "usa", role=role, seed=7, setup={"battlefield": "standard", "service": sv, "scenario": sc})
-        _turns(g, 30)
+        turns(g, 30)
         path = os.path.join(d, role + ".pkl")
         g.save(path)
         g2 = Game.load(path)
-        _turns(g2, 30)
+        turns(g2, 30)
         assert g2.domain == "aboard" and g2.aboard["kind"] == ("ship" if sv == "navy" else "plane")
 
 
+def _carrier(seed=7, scenario="sea:carrier", **setup):
+    return Game("okinawa45", "usa", role="sailor", seed=seed,
+                setup=dict({"battlefield": "standard", "service": "navy", "scenario": scenario}, **setup))
+
+
 def test_ship_is_full_size():
-    from fow import aboard as AB
-    g = Game("okinawa45", "usa", role="sailor", seed=7,
-             setup={"battlefield": "standard", "service": "navy", "scenario": "sea:carrier"})
-    ship = AB.ship_of(g)
-    if ship.cls in ("cv", "cve"):
-        assert "hangar" in g.aboard["decks"] and "flight" in g.aboard["decks"]
-    fr = g.aboard["frame"]
-    assert fr.L * 2 >= 100            # two metres a tile: nothing aboard is a toy
+    g = _carrier(ship="essex")
+    assert {"hangar", "flight"} <= set(g.aboard["decks"])
+    assert g.aboard["frame"].L * 2 >= 250             # two metres a tile, an Essex 270 m: nothing aboard is a toy
 
 
 def test_carrier_battle_goes_somewhere():
     """With nobody conning her, the captain must take her into the fight - not steam off for ever."""
     from fow import aboard as AB, shipboard as SB
-    from fow.play import PlayState
-    fa = FakeApp()
-    g = Game("okinawa45", "usa", role="sailor", seed=7,
-             setup={"battlefield": "standard", "service": "navy", "scenario": "sea:carrier"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
+    g = _carrier()
+    play(g)
     ss, me = g.skysea, AB.ship_of(g)
     hp0 = {s.id: s.hp for s in ss.ships if s.side != me.side}
     scratched = False
@@ -120,110 +96,26 @@ def test_carrier_battle_goes_somewhere():
             any(sid not in {s.id for s in ss.ships} for sid in hp0)
         if ss.over or not me.alive:
             break
-    enemy = [s for s in ss.ships if s.side != me.side]
+    theirs = [s for s in ss.ships if s.side != me.side]
     assert scratched, "four hours and not a scratch on the enemy"
-    if enemy:                                      # (none left: sunk, every one)
-        near = min(math.hypot(s.x - me.x, s.y - me.y) for s in enemy)
+    if theirs:                                     # (none left: sunk, every one)
+        near = min(math.hypot(s.x - me.x, s.y - me.y) for s in theirs)
         assert near < 400, f"the carrier wandered {near:.0f} tiles from the enemy"
 
 
 def test_fast_forward_stops_for_the_watch():
     from fow import shipboard as SB
-    from fow.play import PlayState
-    fa = FakeApp()
-    g = Game("okinawa45", "usa", role="sailor", seed=3,
-             setup={"battlefield": "standard", "service": "navy", "scenario": "sea:convoy"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
+    g = _carrier(seed=3, scenario="sea:convoy")
+    play(g)
     t0 = g.turn
-    stopped = False
-    for _ in range(2000):
-        if SB.fast_step(g, 30):
-            stopped = True
-            break
-    assert stopped and g.turn > t0
-
-
-def test_everyone_is_armed():
-    """Every role in every army goes armed - except medics and chaplains, where their army sent them unarmed."""
-    import random
-    from fow.data.items import ITEMS
-    from fow.data.nations import NATIONS
-    from fow.data.roles import ROLES, build_kit
-    rng = random.Random(3)
-    for nat in NATIONS:
-        for role in ROLES:
-            for year, pac in ((1942.5, False), (1944.6, True)):
-                k = build_kit(rng, nat, year, role, pacific=pac)
-                arms = [k["wield"]] if k["wield"] else []
-                arms += [i for i, _ in k["items"] if ITEMS[i].kind in ("gun", "melee")]
-                if role not in ("medic", "chaplain"):
-                    assert arms, (nat, role, year)
-                if role == "medic" and (nat == "ussr" or pac and nat == "usa"):
-                    pass                            # usually armed; not always
-                if role == "medic" and not arms:
-                    assert any(i == "brassard" for i, _ in k["items"]), (nat, role, "unarmed and no armband")
-
-
-def test_nearby_list():
-    from fow.play import PlayState, Key
-    fa = FakeApp()
-    g = Game("bocage44", "usa", seed=3, setup={"battlefield": "standard"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
-    _turns(g, 60)
-    g.player_fov()
-    if not g.player.alive or not g.player.body.conscious:
-        return                                        # (shelled in the first minute: it happens)
-    ps.popups = []
-    ps.mode = "normal"
-    ps.on_key(Key(char="V"))
-    assert ps.mode == "nearby"
-    lists = ps.nearby["lists"]
-    assert set(lists) == {"Soldiers", "Items"}
-    for e in lists["Soldiers"] + lists["Items"]:
-        assert g.map.in_bounds(e["x"], e["y"])
-    import tcod.event as E
-    ps.on_key(Key(sym=E.KeySym.TAB))
-    ps.on_key(Key(sym=E.KeySym.ESCAPE))
-    assert ps.mode == "normal"
-
-
-def test_base_staff_and_orders():
-    """A headquarters has an adjutant who gives real orders, a clerk who pays you; staff stay at their posts."""
-    from fow import base as BASE
-    from fow.play import PlayState
-    from fow.skysea_exit import to_land
-    fa = FakeApp()
-    g = Game("bocage44", "usa", seed=5, setup={"battlefield": "standard"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
-    s = next(s for s in g.strategic.sectors() if s.control == g.player.side and s.installs(g.player.side, "hq"))
-    g.map = None
-    to_land(g, s)
-    roles = {a.role for a in BASE.staff_here(g)}
-    assert {"adjutant", "clerk", "mp"} <= roles, roles
-    adj = next(a for a in BASE.staff_here(g) if a.role == "adjutant")
-    offers = BASE.offer_orders(g, adj)
-    assert offers
-    BASE.give_order(ps, adj, next(o for o in offers if o["kind"] == "guard"))
-    assert g.base_order["kind"] == "guard" and "ORDERS" in g.player_orders
-    assert ps._order_plan() is not None
-    # staff come back on a revisit
-    g.map = None
-    to_land(g, s)
-    assert {"adjutant", "clerk", "mp"} <= {a.role for a in BASE.staff_here(g)}
+    assert any(SB.fast_step(g, 30) for _ in range(2000)) and g.turn > t0
 
 
 def test_navy_goes_back_to_base_and_sails_again():
     """Out of fuel after a win: back to base, anchor, refit, ashore on liberty and back, then new orders."""
     from fow import aboard as AB, naval as NV, shipboard as SB
-    from fow.play import PlayState
-    fa = FakeApp()
-    g = Game("okinawa45", "usa", role="sailor", seed=3,
-             setup={"battlefield": "standard", "service": "navy", "scenario": "sea:surface"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
+    g = _carrier(seed=3, scenario="sea:surface")
+    ps = play(g)
     ss, me = g.skysea, AB.ship_of(g)
     for sh in ss.ships:
         if sh.side != me.side:
@@ -251,113 +143,49 @@ def test_navy_goes_back_to_base_and_sails_again():
     assert g.skysea.mission["kind"] != "rtb" and AB.ship_of(g).fuel >= 99
 
 
-def _beside(g, v):
-    cells = set(v.cells())
-    for cx, cy in sorted(cells):
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                x, y = cx + dx, cy + dy
-                if (x, y) not in cells and g.map.in_bounds(x, y) and g.map.walk[x, y] and g.map.water[x, y] < 2 \
-                        and g.soldier_at.get((x, y)) is None and g.vehicle_at.get((x, y)) is None:
-                    return x, y
-    return None
+def _rear(g, kind):
+    """A sector of ours with that installation in it: one the war map has, or failing that the first of our
+    sectors behind the line with it added (its ground is only generated when you get there)."""
+    side, st = g.player.side, g.strategic
+    for s in st.sectors():
+        if s.control == side and s.installs(side, kind):
+            return s
+    s = next(s for s in st.sectors() if s.control == side and s.playable and not st.is_front(s, side))
+    s.installations.append([kind, side, True])
+    s.saved = None
+    return s
 
 
-def _hush(g, v):
-    """Nobody shooting at it for a while."""
-    v.ai["hit_turn"] = -9999
-    v.fired_turn = -9999
-    v.visible = []
-    if v.squad is not None:
-        v.squad.last_contact = -9999
-
-
-def test_tanks_are_repaired_rearmed_and_ridden():
-    """A thrown track goes back on, a truck's shells go into the racks, infantry ride the hull, and a
-    sergeant's order to carry shells is carried out with Enter."""
-    from fow import maintenance as MT
-    from fow.entities import Item, Vehicle, riding
-    from fow.play import PlayState
+def test_base_staff_and_orders():
+    """A headquarters has an adjutant who gives real orders, a clerk who pays you; staff stay at their posts."""
+    from fow import base as BASE
     from fow.skysea_exit import to_land
-    from fow.spawn import spot_and_facing
-    fa = FakeApp()
-    g = Game("kursk43", "ussr", seed=21, setup={"battlefield": "standard"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
-    p = g.player
-    # a quiet sector behind the line, and a T-34 parked in it
+    g = Game("bocage44", "usa", "rifleman", seed=5, setup={"battlefield": "standard", "seamless": False})
+    ps = play(g)
+    s = _rear(g, "hq")
     g.map = None
-    to_land(g, next(s for s in g.strategic.sectors() if s.control == p.side and s.installs(p.side, "motor_pool")))
-    v = Vehicle("t34_76", p.side, "ussr", 0, 0)
-    (v.x, v.y), v.facing = spot_and_facing(g, p.x + 6, p.y, v.vt, 12, 0)
-    g.add_vehicle(v)
-    assert not v.vt.seats
-    # the track: crew alone, in man-seconds
-    v.tracks = False
-    calls = int(MT.TRACK_WORK / (v.crew * MT.STEP)) + 2
-    for _ in range(calls):
-        _hush(g, v)
-        MT._repair(g, v)
-    assert v.tracks
-    # not while it's being shot at
-    v.tracks = False
-    v.ai.pop("maint", None)
-    v.ai["hit_turn"] = g.turn
-    MT._repair(g, v)
-    assert not v.ai.get("maint")
-    v.tracks = True
-    # shells from a truck
-    v.ap, v.he = 0, 0
-    MT.call_truck(g, p.side, target=(v.x, v.y), why="test")
-    t = next(t for t in g.vehicles if t.ai.get("supply_run") and t.side == p.side)
-    assert t.squad.kind == "supply"
-    g.lift_vehicle(t)
-    (t.x, t.y), t.facing = spot_and_facing(g, v.x, v.y, t.vt, 8, 0)
-    g.place_vehicle(t)
-    for _ in range(40):
-        _hush(g, v)
-        MT._rearm(g, v)
-    assert v.ap + v.he > 0 and t.ai["cargo"] == MT.TRUCK_CARGO - (v.ap + v.he)
-    # riding on the hull, and off again
-    g.soldier_at.pop((p.x, p.y), None)
-    p.x, p.y = _beside(g, v)
-    g.soldier_at[(p.x, p.y)] = p
-    ps._enter_vehicle(v)
-    assert p.vehicle is v and riding(p) and p in v.passengers
-    assert "jump down" in ps.context_hint()
-    ps._vehicle_choice(v, ("exit", None))
-    assert p.vehicle is None and not p.ai.get("rider")
-    # carrying shells up: the order, and Enter
-    sup = next(a for a in g.actors if a.side == p.side and a.alive and a is not p and a.rank > p.rank)
-    g.duty.task = None
-    g.duty.give(g, "shells", sup, (v.x, v.y), vid=v.id, base=v.ai.get("handed_by_player", 0))
-    uid = g.duty._tasks()[-1]["uid"]
-    it = Item("shell_crate")
-    it.data = dict(rounds=MT.CRATE_ROUNDS)
-    p.invent.hands = it
-    plan = ps._order_plan()
-    assert plan is not None and "hand" in plan[0], plan
-    before = v.ai.get("handed_by_player", 0)
-    plan[1]()
-    assert v.ai["handed_by_player"] == before + MT.CRATE_ROUNDS and p.invent.hands is None
-    g.duty.update(g)
-    assert all(t["uid"] != uid for t in g.duty._tasks())      # done (he may want more: a new order)
+    to_land(g, s)
+    assert {"adjutant", "clerk", "mp"} <= {a.role for a in BASE.staff_here(g)}
+    adj = next(a for a in BASE.staff_here(g) if a.role == "adjutant")
+    g.player.rank = 0                               # (a private is sent on no patrols: the guard is on his board)
+    offers = BASE.offer_orders(g, adj)
+    BASE.give_order(ps, adj, next(o for o in offers if o["kind"] == "guard"))
+    assert g.base_order["kind"] == "guard" and ps._order_plan() is not None
+    g.map = None                                    # staff come back on a revisit
+    to_land(g, s)
+    assert {"adjutant", "clerk", "mp"} <= {a.role for a in BASE.staff_here(g)}
 
 
 def test_supply_run():
     """The motor sergeant's supply run: a truck of your own, driven to the tanks in the next sector."""
     from fow import base as BASE
     from fow import maintenance as MT
-    from fow.play import PlayState
     from fow.skysea_exit import to_land
-    fa = FakeApp()
-    g = Game("kursk43", "ussr", seed=5, setup={"battlefield": "standard", "seamless": False})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
+    g = Game("kursk43", "ussr", "rifleman", seed=5, setup={"battlefield": "standard", "seamless": False})
+    ps = play(g)
     p = g.player
-    s = next(s for s in g.strategic.sectors() if s.control == p.side and s.installs(p.side, "motor_pool"))
     g.map = None
-    to_land(g, s)
+    to_land(g, _rear(g, "motor_pool"))
     who = next(a for a in BASE.staff_here(g) if a.role == "motor_sergeant")
     BASE._motor_choice(ps, who, "supply_run", [])
     o = g.base_order
@@ -365,8 +193,7 @@ def test_supply_run():
     t = BASE._supply_truck(g, o)
     assert t is not None and t.ai["cargo"] == MT.TRUCK_CARGO
     plan = ps._order_plan()
-    assert "get in" in plan[0], plan
-    plan[1]()
+    plan[1]()                                       # Enter: walk to the truck and get in
     for _ in range(400):
         if not ps.travel_path:
             break
@@ -374,228 +201,472 @@ def test_supply_run():
         g.effects = []
         ps.tick()
     assert p.vehicle is t
-    for _ in range(6):
-        if (g.sector.x, g.sector.y) == tuple(o["sector"]):
-            break
+    for _ in range(abs(o["sector"][0] - g.sector.x) + abs(o["sector"][1] - g.sector.y)):
         g.travel(BASE._next_edge(g, o["sector"]))
     assert (g.sector.x, g.sector.y) == tuple(o["sector"]) and p.vehicle is t
     BASE.update(g)
     assert o.get("primed")
 
 
-def test_dawn_light_and_seeing_from_a_tank():
-    """The sun rises when it really rose (Kursk, 5 July 1943: about 04:20 Moscow time), twilight has no
-    cliff in it, and a tank commander in a field of maize sees over it."""
+def test_rear_roads_and_supply():
+    """Behind the line the roads are busy; cut one and what comes up it is short, and so is every front
+    that has no other road."""
+    from fow import rear as RR
+    from fow.combat import destroy_vehicle
+    from fow.skysea_exit import to_land
+    g = Game("kursk43", "ussr", "rifleman", seed=3, setup={"battlefield": "standard"})
+    st = g.strategic
+    p = g.player
+    st.compute_supply()
+    # interdiction on the war map: the busiest road in our rear, cut
+    lanes = [(v, k) for k, v in st.traffic.items() if k[0] == p.side and
+             not st.is_front(st.at(k[1], k[2]), p.side) and st.at(k[1], k[2]).playable]
+    assert lanes
+    v, k = max(lanes)
+    s = st.at(k[1], k[2])
+    fed = st.fed_by(p.side, s)
+    assert fed
+    here = st.supply_of(p.side, s)
+    before = {f.name: st.supply_of(p.side, f) for f in fed}
+    st.interdict(p.side, s, 1.0, "a test")
+    assert st.cut_of(p.side, s) > 0.9
+    cut = st.supply_of(p.side, s)
+    after = {f.name: st.supply_of(p.side, f) for f in fed}
+    assert cut <= max(0.0, here - 0.5)
+    assert all(after[n] <= before[n] + 1e-6 for n in before)        # (the ones with another road lose least)
+    assert all(after[f.name] <= max(0.0, before[f.name] - 0.5) for f in st.fed_by(p.side, s) if f.name in before)
+    for _ in range(12):                                      # the engineers mend it, in a few hours
+        st.interdiction = {kk: vv * 0.94 for kk, vv in st.interdiction.items()}
+    st.interdiction = {kk: vv * 0.3 for kk, vv in st.interdiction.items()}
+    st.compute_supply()
+    assert cut < st.supply_of(p.side, s) < here
+    assert all(st.supply_of(p.side, f) >= after[f.name] - 1e-6 for f in fed)
+    st.interdiction = {}
+    st.compute_supply()
+    assert st.supply_of(p.side, s) == here
+    # and on the ground: convoys come and go, and a burnt-out lorry is a cut
+    g.map = None
+    to_land(g, s)
+    assert RR.lanes(g, p.side) is not None
+
+    def trucks():
+        return [v for v in g.vehicles if v.ai.get("convoy") and not v.dead and v.side == p.side]
+    until(g, trucks, 4000)                                   # (this is the busiest road our side has)
+    truck = trucks()[0]
+    assert RR.describe(truck) and g.rear["convoys"]
+    cut0 = st.cut_of(p.side, s)
+    destroy_vehicle(g, truck, None, "a test")
+    assert st.cut_of(p.side, s) > cut0
+
+
+def test_a_generated_airfield_has_full_size_aircraft_and_keeps_them_when_you_leave():
+    """... and the hills and the floors with them."""
     import numpy as np
-    from fow import senses as S
-    fa = FakeApp()
-    g = Game("kursk43", "ussr", role="tank_crew", seed=3, setup={"battlefield": "standard", "scenario": "armour"})
-    from fow.play import PlayState
-    ps = PlayState(fa, g)
-    fa.states = [ps]
-    assert S.daylight(g) > 0.8 and not g.is_dark
-    v = g.player.vehicle
-    from fow.vdamage import hatch_user
-    assert v is not None and v.player_station == hatch_user(v)     # (a two-man tank's gunner commands it)
-
-    def reach():
-        g.player_fov()
-        xs, ys = np.nonzero(g.map.visible)
-        return float(np.hypot(xs - v.x, ys - v.y).max()), len(xs)
-    v.buttoned = False
-    out, seen_out = reach()
-    v.buttoned = True
-    shut, seen_shut = reach()
-    # (head out he sees far all round; buttoned up, less - except down a gunner-commander's sight)
-    assert out > 45 and shut > 20 and seen_shut < seen_out, (out, shut, seen_out, seen_shut)
-    # the view widens smoothly through twilight: no jump to a few yards when it's "dark"
-    ranges = []
-    for mins in range(-90, 30, 5):
-        g._daylight_cache = g._moon_cache = None
-        g.clock = mins * 60 - 10 * 60        # (the battle starts ten minutes after sunrise)
-        g.update_view_range()
-        ranges.append(g.view_range_cache)
-    assert all(b >= a - 0.01 for a, b in zip(ranges, ranges[1:]))
-    assert max(b - a for a, b in zip(ranges, ranges[1:])) < 8
-
-
-def test_vehicle_parts():
-    """A broken track stops it moving but not shooting; a jammed turret fires only where it points; a
-    crewman hit leaves his seat empty until the others cover it; hovering shows the damage."""
-    from fow import crew as CR
-    from fow import vdamage as VD
-    from fow.combat import vehicle_fire_main
-    from fow.entities import Vehicle
-    from fow.play import PlayState
-    from fow.spawn import spot_and_facing
-    fa = FakeApp()
-    g = Game("bocage44", "usa", seed=3, setup={"battlefield": "standard"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
+    from fow import parked as PK
+    from fow.skysea_exit import to_land
+    g = Game("bocage44", "usa", role="rifleman", seed=3, setup={"battlefield": "standard"})
     p = g.player
-    v = Vehicle("m4", p.side, "usa", 0, 0)
-    (v.x, v.y), v.facing = spot_and_facing(g, p.x + 8, p.y, v.vt, 15, 0)
-    g.add_vehicle(v)
-    e = Vehicle("panther", "axis", "germany", 0, 0)
-    (e.x, e.y), e.facing = spot_and_facing(g, v.x + 12, v.y, e.vt, 15, 4)
-    g.add_vehicle(e)
-    v.parts["tracks"] = VD.OUT
-    assert not v.mobile and not g.turn_vehicle(v, v.facing + 2)
-    assert vehicle_fire_main(g, v, e.x, e.y, e, "ap")
-    v.parts["tracks"] = VD.OK
-    v.parts["turret"] = VD.OUT
-    v.reload = 0
-    v.turret = (v.facing + 4) % 8
-    from fow.gamemap import octant
-    if (octant(e.x - v.x, e.y - v.y) - v.turret) % 8 not in (0, 1, 7):
-        assert not vehicle_fire_main(g, v, e.x, e.y, e, "ap")
-    v.parts["turret"] = VD.OK
-    VD.crew_hit(g, v, "gunner", None, "test", False)
-    assert "gunner" not in CR.manned(v) and v.crew == v.vt.crew - 1
-    g.turn += 100
-    VD.tick(g)
-    assert "gunner" in CR.manned(v)
-    e.parts["tracks"] = VD.OUT
-    assert any("track" in t for t, _ in ps._vehicle_state_lines(e, False, 20))
-    assert "a track broken" not in " ".join(t for t, _ in ps._vehicle_state_lines(e, False, 20))
-    v.parts["optics"] = VD.OUT
-    assert "sights smashed" in ps._vehicle_state_lines(v, True, 5)[0][0]
+    s0 = _rear(g, "motor_pool")
+    s0.installations = [["airfield", p.side, True]]
+    s0.saved = None
+    g.map = None
+    to_land(g, s0)
+    m = g.map
+    recs = m.__dict__.get("parked") or []
+    assert len(recs) >= 3
+    assert all(r["w"] * r["h"] >= 20 for r in recs)
+    assert not any(r["model"] in PK.CARRIER_OK for r in recs)           # (no carrier types ashore in France)
+    elev = m.elev.copy()
+    storeys = dict(m.__dict__.get("storeys") or {})
+    g._save_map()
+    m2 = g._load_map(s0)
+    assert m2.__dict__.get("parked") == recs
+    assert np.allclose(m2.elev, elev) and dict(m2.__dict__.get("storeys") or {}) == storeys
 
 
-def test_fire_support_comes_from_real_units():
-    """A call for fire goes to a real battery, which fires the rounds it has; with every battery busy or empty
-    the answer is no; aircraft come from a squadron, which has only so many."""
-    from fow.play import PlayState
-    fa = FakeApp()
-    g = Game("bocage44", "usa", role="officer", seed=4, setup={"battlefield": "standard"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
+def test_parked_aircraft_are_full_size():
+    """Aircraft on the ground are as big as they were (a B-17 sixteen tiles across), each tile the part it is;
+    they're named when you look, and they burn."""
+    import random
+    from fow import parked as PK, tiles as T
+    from fow import shipyard as SY
+    from fow.combat import damage_tile
+    from fow.skysea import Ship
+    assert PK.box("bf109", 0) == (5, 5) and PK.box("b17", 0)[0] >= 15 and PK.box("f6f", 1, True) == (5, 3)
+    S, L, grid = PK.grid("he111")
+    flat = [c for row in grid for c in row]
+    assert flat.count("ac_engine") >= 4 and flat.count("ac_body") >= L - 1 and flat.count("ac_wing") >= 6
+    # one standing on a field
+    g = field()
+    m = g.map
+    assert PK.fits(m, "p47", 20, 20, 0)
+    rec = PK.place(m, "p47", 20, 20, 0, "usa")
+    assert not PK.fits(m, "p47", 22, 22, 0)                 # (no room for another on top of it)
+    parts = PK.cells(rec["model"], rec["x"], rec["y"], rec["facing"], rec["folded"])
+    assert all(T.DEFS[int(m.t[x, y])].key == k for x, y, k in parts)
+    bx, by = next((x, y) for x, y, k in parts if k == "ac_body")
+    assert PK.at(m, bx, by) is rec and "P-47" in PK.describe(m, bx, by) and not T.WALK[m.t[bx, by]]
+    wings = [(x, y) for x, y, k in parts if k == "ac_wing"]
+    assert wings and all(T.WALK[m.t[xy]] and T.COST[m.t[xy]] > 150 for xy in wings)     # (under a wing, stooping)
+    # it burns: a fuselage destroyed goes up and leaves a wreck
+    damage_tile(g, bx, by, 10000)
+    assert T.DEFS[int(m.t[bx, by])].key == "ac_wreck" and g.pending_explosions
+    # a carrier's flight deck: the air group spotted aft, wings folded
+    ship = Ship("essex", "allies", "usa", 0, 0, 0, rng=random.Random(1))
+    decks, _order, _fr = SY.build(ship, random.Random(2))
+    fl = decks["flight"].map.__dict__.get("parked") or []
+    assert len(fl) >= 12 and all(r["folded"] or r["model"] == "sbd" for r in fl)
+    assert any(r["model"] in ("sbd", "sb2c") for r in fl) and any(r["model"] == "tbf" for r in fl)
+
+
+# ============================================================================ data: no map at all
+def test_everyone_is_armed():
+    """Every role in every army goes armed - except medics and chaplains, where their army sent them unarmed."""
+    import random
+    from fow.data.nations import NATIONS
+    from fow.data.roles import ROLES, build_kit
+    rng = random.Random(3)
+    for nat in NATIONS:
+        for role in ROLES:
+            for year, pac in ((1942.5, False), (1944.6, True)):
+                k = build_kit(rng, nat, year, role, pacific=pac)
+                arms = [k["wield"]] if k["wield"] else []
+                arms += [i for i, _ in k["items"] if ITEMS[i].kind in ("gun", "melee")]
+                if role not in ("medic", "chaplain"):
+                    assert arms, (nat, role, year)
+                if role == "medic" and not arms:
+                    assert any(i == "brassard" for i, _ in k["items"]), (nat, role, "unarmed and no armband")
+
+
+# ============================================================================ the guns and the aircraft
+def _battery(g, bid="us_105", side=None, away=(0, -3)):
+    """The only battery on the war map: `bid`, in the sector `away` from this one (its guns are a number, not
+    vehicles on this field), unless `away` is None and it stands here."""
+    from fow.data.vehicles import BATTERIES
+    f = g.support.fires
+    f.batteries.clear()
+    side = side or g.player.side
+    sec = (g.sector.x + away[0], g.sector.y + away[1]) if away else (g.sector.x, g.sector.y)
+    return f._add_battery(g, side, g.side_nation(side), BATTERIES[bid], sec)
+
+
+def test_a_call_for_fire_is_fired_by_a_real_battery_from_its_own_rounds():
+    g = field(role="officer")
+    p = g.player
+    radio(p)
+    b = _battery(g)
+    rounds = b.ammo
+    assert g.support.request_fire(p.side, 40, 30, caller=p)
+    assert b.mission["player"] and b.mission["caller"] == p.id
+    until(g, lambda: g.shells, 300)                   # (on its way: nothing else on this field fires shells)
+    assert b.fired > 0 and b.ammo == rounds - b.fired
+    assert all(s["side"] == p.side and math.hypot(s["x"] - 40, s["y"] - 30) < 60 for s in g.shells)
+
+
+def test_no_guns_free_in_range_or_with_rounds_means_no_fire():
+    g = field(role="officer")
+    p = g.player
+    radio(p)
+    b = _battery(g)
+    assert g.support.fires.ready(g, p.side, pos=(40, 30)) == [b]
+    b.mission = dict(target=("sector", b.sec, None), rounds=4, start=g.turn + 10 ** 6)     # busy with somebody else's
+    assert not g.support.request_fire(p.side, 40, 30, caller=p)
+    b.mission = None
+    b.ammo = 0
+    assert not g.support.request_fire(p.side, 40, 30, caller=p)
+    b.ammo = 40
+    b.sec = (g.sector.x, g.sector.y - 400)              # far beyond any gun's reach
+    assert not g.support.request_fire(p.side, 40, 30, caller=p)
+    assert b.mission is None and b.fired == 0
+
+
+def test_aircraft_come_from_a_squadron_which_has_only_so_many():
+    from fow.fires import Squadron
+    g = field()
     p = g.player
     f = g.support.fires
-    mine = [b for b in f.batteries if b.side == p.side]
-    assert mine and all(b.name and b.guns > 0 and b.ammo > 0 for b in mine)
-    # A fire request needs a real radio, independently of the starting roster's
-    # chance of placing an available radioman within speaking distance.
-    from fow.entities import Item
-    p.invent.slots['pack'] = Item('radio')
-    e = next(a for a in g.actors if a.side != p.side and a.alive)
-    before = {b.id: b.ammo for b in mine}
-    assert g.support.request_fire(p.side, e.x, e.y, caller=p)
-    b = next(b for b in mine if b.mission is not None and b.mission.get("player"))
-    _turns(g, 200)
-    assert b.ammo < before[b.id] and b.fired > 0
-    for o in f.batteries:
-        o.ammo = 0
-    assert not g.support.request_fire(p.side, e.x, e.y, caller=p)
-    q = next(q for q in f.squadrons if q.side == p.side)
-    ready = sum(x.ready(g.turn) for x in f.squadrons if x.side == p.side)
-    assert g.support.launch_sortie(p.side, target=(e.x, e.y))
-    assert sum(x.ready(g.turn) for x in f.squadrons if x.side == p.side) < ready
-    n = q.planes
+    q = Squadron(f._id(), p.side, "usa", "p47", (g.sector.x, g.sector.y - 10), 2, "a test squadron (P-47)")
+    f.squadrons[:] = [q]
+    assert g.support.launch_sortie(p.side, target=(40, 30), quiet=True)
+    up = [ac for ac in g.support.aircraft if ac.squadron == q.id]
+    assert up and q.ready(g.turn) == 2 - len(up)
     f.plane_lost(g, q)
-    assert q.planes == n - 1
+    assert q.planes == 1 and q.lost == 1
+    q.out = q.planes                                    # the rest are up: nothing to send
+    assert not g.support.launch_sortie(p.side, target=(40, 30), quiet=True)
 
 
-def test_gun_line_and_mortars():
-    """An artilleryman on his gun gets fire missions and fires them with Enter; a mortarman in the battalion's
-    mortar platoon gets his share of its missions."""
-    from fow.play import PlayState
-    fa = FakeApp()
-    g = Game("alamein42", "uk", seed=6, setup={"battlefield": "standard", "scenario": "gunline"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
+def test_gunline_scenario_puts_you_on_a_gun_of_a_real_battery():
+    g = Game("alamein42", "uk", seed=6, setup={"battlefield": "standard", "scenario": "gunline", "seamless": False})
+    p = g.player
+    b = g.support.fires.player_battery(g)
+    assert p.role == "artilleryman" and p.vehicle is not None
+    assert b is not None and p.vehicle.id in b.vids and b.sec == (g.sector.x, g.sector.y)
+
+
+def test_armour_scenario_starts_you_at_the_hatch_at_first_light():
+    """Whichever tank it is: the commander's seat, or the gunner's where two men are the whole crew."""
+    from fow import senses as S
+    from fow.vdamage import hatch_user
+    g = Game("kursk43", "ussr", role="tank_crew", seed=3,
+             setup={"battlefield": "standard", "scenario": "armour", "seamless": False})
+    v = g.player.vehicle
+    assert v is not None and v.player_station == hatch_user(v)
+    assert S.daylight(g) > 0.8 and not g.is_dark
+
+
+def _gun_line(g, n=2):
+    """A battery of ours standing on this field: `n` 105s in a row, the player laying the first."""
+    b = _battery(g, away=None)
+    guns = [vehicle(g, 10, 10 + 6 * i, "m2a1_how", crewed_by_player=i == 0) for i in range(n)]
+    for v in guns:
+        v.ai["battery"] = b.id
+    b.vids, b.pos = [v.id for v in guns], (10, 10)
+    guns[0].player_station = "gunner"
+    return b, guns
+
+
+def test_an_artilleryman_on_his_gun_fires_his_share_of_the_mission_with_enter():
+    g = field(100, 48, role="artilleryman")
+    ps = play(g)
+    f = g.support.fires
+    b, guns = _gun_line(g)
+    assert f.player_battery(g) is b
+    f.start(g, b, ("map", (g.sector.x, g.sector.y), (80, 20)), None, 6, delay=5, silent=True)
+    m = b.mission
+    share = m["player_total"]
+    assert 0 < share < 6                               # (the other gun has the rest)
+    until(g, lambda: f.player_mission(g) is not None, 20)
+    assert "FIRE MISSION" in g.player_orders
+    mine, real = [], g.schedule_shell
+    g.schedule_shell = lambda x, y, *a, **kw: (mine.append((x, y)) if a[5] is g.player else None, real(x, y, *a, **kw))
+    for _ in range(share):
+        guns[0].reload = 0
+        ps._order_plan()[1]()
+    assert m["player_fired"] == share and m["player_left"] == 0 and f.player_mission(g) is None
+    assert len(mine) == share and all(math.hypot(x - 80, y - 20) < 40 for x, y in mine)
+
+
+def test_a_mortarman_fires_his_share_of_the_platoons_mission():
+    g = field(100, 48, role="mortarman")
+    ps = play(g)
     p = g.player
     f = g.support.fires
-    assert p.role == "artilleryman" and p.vehicle is not None and p.vehicle.ai.get("battery")
-    b = f.player_battery(g)
-    assert b is not None and p.vehicle.id in b.vids
-    fired = 0
-    here = (g.sector.x, g.sector.y)
-    tx = max(0, min(g.map.w - 1, p.x + 40))
-    for a in list(g.actors):                         # (nobody of ours where the rounds will land)
-        if a.side == p.side and a is not p and abs(a.x - tx) <= 15 and abs(a.y - p.y) <= 15:
-            g.remove_actor(a)
-    for o in f.batteries:                            # (their guns would find ours: counter-battery is real)
-        if o.side != p.side:
-            o.ammo = 0
-    g.support.next_sortie = {k: 10 ** 9 for k in g.support.next_sortie}
-    g.waves = []
-    for _ in range(3000):
-        if f.player_mission(g) is not None:
-            assert "FIRE MISSION" in g.player_orders
-            ps._order_plan()[1]()
-            fired += 1
-            if fired >= 3:
-                break
-            continue
-        if b.mission is None:
-            f.start(g, b, ("map", here, (tx, p.y)), None, 6, delay=5, silent=True)   # (the next call from the front)
-        p.moves = 0
-        g.world_turn()
-    assert fired >= 3 and b.fired >= 3
-    g2 = Game("kursk43", "germany", role="mortarman", seed=6, setup={"battlefield": "standard"})
-    ps2 = PlayState(fa, g2)
-    fa.states = [ps2]
-    f2 = g2.support.fires
-    pb = f2.player_battery(g2)
-    assert pb is not None
-    p2 = g2.player
-    m = g2.map
-    tx = max(0, min(m.w - 1, p2.x + (40 if p2.x < m.w // 2 else -40)))
-    f2.start(g2, pb, ("map", (g2.sector.x, g2.sector.y), (tx, p2.y)), None, 8, delay=0, silent=True)
-    _turns(g2, 2)
-    assert f2.player_mission(g2) is not None and "FIRE MISSION" in (f2.order_text(g2) or "")
-    ps2._order_plan()[1]()
-    assert pb.mission is None or pb.mission.get("player_fired", 0) >= 1
+    b = _battery(g, "us_81", away=None)
+    b.squad_id, b.pos = p.squad.id, p.pos
+    assert p.weapon.t.cat == "mortar" and f.player_battery(g) is b
+    f.start(g, b, ("map", (g.sector.x, g.sector.y), (10 + int(p.weapon.t.min_rng) + 20, 10)), None, 8, delay=0,
+            silent=True)
+    until(g, lambda: f.player_mission(g) is not None, 5)
+    assert "FIRE MISSION" in f.order_text(g)
+    ps._order_plan()[1]()
+    assert b.mission["player_fired"] == 1
 
 
 def test_counter_battery_comes_from_real_guns():
     """Counter-battery fire on a gun line is fired by real enemy batteries, from their own rounds - and with
     none able to, none comes."""
-    g = Game("alamein42", "uk", seed=6, setup={"battlefield": "standard", "scenario": "gunline"})
+    from fow.data.vehicles import BATTERIES
+    g = field(100, 48, role="artilleryman")
     f = g.support.fires
-    mine = f.player_battery(g)
-    enemy = [b for b in f.batteries if b.side != mine.side]
-    for b in enemy:
-        if b.mission is not None:
-            f._end(g, b, "done")                     # (free to answer, whatever they were doing)
-    before = {b.id: b.ammo for b in enemy}
-    from fow.spawn import make_soldier
-    from fow.entities import Item
-    observer = make_soldier(g, enemy[0].nation, "radioman")
-    observer.x, observer.y = 4, 4
-    observer.invent.slots["pack"] = Item("backpack")
-    observer.add_item(Item("radio"))
-    g.actors.append(observer)
-    report = dict(due=g.turn, observed=g.turn, side=enemy[0].side, x=mine.pos[0], y=mine.pos[1],
+    mine, _guns = _gun_line(g)
+    theirs = f._add_battery(g, "axis", "germany", BATTERIES["de_105"], (g.sector.x, g.sector.y + 3))
+    rounds = theirs.ammo
+    observer = enemy(g, 90, 40, role="radioman")
+    radio(observer)
+    report = dict(due=g.turn, observed=g.turn, side="axis", x=mine.pos[0], y=mine.pos[1],
                   mortar=False, error=6., source="forward observer", observers=[observer.id])
     g._counter_battery = [report]
-    _turns(g, 300)
-    fired = [b for b in enemy if b.ammo < before[b.id] and b.kind in ("gun", "rocket", "naval")]
-    assert fired
-    assert all(f.km(g, b, mine.sec, mine.pos) <= f.reach_km(g, b) for b in fired)
-    for b in enemy:
-        b.ammo = 0
+    until(g, lambda: theirs.ammo < rounds, 300)
+    assert theirs.fired > 0 and f.km(g, theirs, mine.sec, mine.pos) <= f.reach_km(g, theirs)
+    f._end(g, theirs, "done")
+    theirs.ammo = 0
     g.shells = []
     g._counter_battery = [dict(report, due=g.turn, observed=g.turn)]
-    _turns(g, 60)
-    assert not any(s.get("side") == enemy[0].side for s in g.shells)
+    turns(g, 60)
+    assert not any(s.get("side") == "axis" for s in g.shells)
+
+
+# ============================================================================ tanks, trucks and their crews
+def test_a_crew_puts_its_own_track_back_but_not_under_fire():
+    from fow import maintenance as MT
+    g = field()
+    v = tank(g, 20, 20)
+    v.tracks = False
+    assert "track" in MT.repairs(v)
+    v.ai["hit_turn"] = g.turn                         # being shot at: nobody climbs out
+    MT._repair(g, v)
+    assert not v.ai.get("maint") and not v.tracks
+    v.ai["hit_turn"] = -9999
+    slices = math.ceil(MT.TRACK_WORK / (v.crew * MT.STEP))        # the crew alone, in man-seconds
+    for _ in range(slices - 1):
+        MT._repair(g, v)
+    assert not v.tracks
+    MT._repair(g, v)
+    assert v.tracks
+
+
+def test_a_tank_fills_its_racks_from_the_truck_beside_it():
+    from fow import maintenance as MT
+    g = field()
+    v = tank(g, 20, 20)
+    v.ap = v.he = 0
+    for _ in range(40):
+        MT._rearm(g, v)
+    assert v.ap + v.he == 0                           # nothing near to take them from
+    truck = vehicle(g, 24, 20, "gmc")
+    truck.ai["cargo"] = MT.TRUCK_CARGO
+    for _ in range(40):
+        MT._rearm(g, v)
+    assert v.ap + v.he > 0 and truck.ai["cargo"] == MT.TRUCK_CARGO - (v.ap + v.he)
+
+
+def test_a_truck_called_up_from_the_rear_brings_shells_to_the_tank():
+    from fow import maintenance as MT
+    from fow.sustain import stores
+    g = field()
+    v = tank(g, 30, 24)
+    v.ap = v.he = 0
+    dump = stores(g.sector, v.side)
+    g.strategic.supply = dict(getattr(g.strategic, "supply", None) or {})
+    g.strategic.supply[(v.side, g.sector.x, g.sector.y)] = 1.0      # (the road back is open)
+
+    def trucks():
+        return [t for t in g.vehicles if t.ai.get("supply_run")]
+    dump.update(ammo=0.0, parts=0.0, materials=0.0)
+    MT.call_truck(g, v.side, target=(v.x, v.y), why="a test")
+    assert not trucks()                                 # an empty dump sends nothing
+    dump["ammo"] = 100.0
+    MT.call_truck(g, v.side, target=(v.x, v.y), why="a test")
+    MT.call_truck(g, v.side, target=(v.x, v.y), why="a test")     # (asked twice: still the one truck)
+    truck, = trucks()
+    assert truck.squad.kind == "supply" and truck.ai["cargo"] == MT.TRUCK_CARGO and dump["ammo"] == 60.0
+    until(g, lambda: v.ap + v.he > 0, 600)
+    assert v.near(truck.x, truck.y) <= 8 and truck.ai["cargo"] == MT.TRUCK_CARGO - (v.ap + v.he)
+
+
+def test_infantry_ride_on_a_tanks_hull_and_jump_down():
+    from fow.entities import riding
+    g = field()
+    ps = play(g)
+    p = g.player
+    v = tank(g, 12, 10)
+    assert not v.vt.seats
+    ps._enter_vehicle(v)
+    assert p.vehicle is v and riding(p) and p in v.passengers and not v.player_crewed
+    ps._vehicle_choice(v, ("exit", None))
+    assert p.vehicle is None and not p.ai.get("rider") and p not in v.passengers
+
+
+def test_an_order_to_carry_shells_is_done_by_handing_the_crate_up_with_enter():
+    from fow import maintenance as MT
+    from fow.entities import Item
+    g = field()
+    ps = play(g)
+    p = g.player
+    sergeant = man(g, 9, 10, rank=3)
+    v = tank(g, 12, 10)
+    v.ap = v.he = 0
+    g.duty.give(g, "shells", sergeant, (v.x, v.y), vid=v.id, base=0)
+    order = g.duty._tasks()[-1]["uid"]
+    crate = Item("shell_crate")
+    crate.data = dict(rounds=MT.CRATE_ROUNDS)
+    p.invent.hands = crate
+    ps._order_plan()[1]()
+    assert v.ai["handed_by_player"] == MT.CRATE_ROUNDS and p.invent.hands is None
+    assert v.ap + v.he >= MT.CRATE_ROUNDS            # (and more, if the truck she called has come up meanwhile)
+    g.duty.update(g)
+    # (that order is done: he may well want more, but that is a new one)
+    assert all(t["uid"] != order for t in g.duty._tasks()) and g.duty.done == 1 and g.duty.failed == 0
+
+
+def test_a_thrown_track_stops_the_hull_not_the_gun_and_a_jammed_turret_fires_only_where_it_points():
+    from fow import vdamage as VD
+    from fow.combat import vehicle_fire_main
+    g = field()
+    v = tank(g, 20, 20)
+    target = tank(g, 34, 20, "pz4", side="axis")      # due east of her
+    v.parts["tracks"] = VD.OUT
+    assert not v.mobile and not g.turn_vehicle(v, v.facing + 2)
+    assert vehicle_fire_main(g, v, target.x, target.y, target, "ap")
+    v.parts["tracks"] = VD.OK
+    v.parts["turret"] = VD.OUT
+    v.reload = 0
+    v.turret = 4                                        # jammed pointing west
+    assert not vehicle_fire_main(g, v, target.x, target.y, target, "ap")
+    v.turret = 0
+    assert vehicle_fire_main(g, v, target.x, target.y, target, "ap")
+
+
+def test_machine_guns_pick_what_they_can_hurt():
+    """A vehicle's machine gun fires at men and at what its rounds go through - not at a buttoned-up tank."""
+    from fow import ai as AI
+    g = field()
+    mine = tank(g, 20, 20, "pz4", side="axis")
+    assert (ITEMS[mine.vt.mgs[0]].pen or 0) < 25      # (a rifle-calibre gun)
+    heavy = tank(g, 32, 20, "kv1")
+    heavy.buttoned = True
+    assert AI.mg_can_hurt(mine, [0], heavy) == 0        # sparks off the plate
+    assert AI.mg_can_hurt(mine, [0], vehicle(g, 20, 30, "gmc")) == 2
+    assert AI.mg_can_hurt(mine, [0], man(g, 26, 26)) == 2
+    heavy.buttoned = False
+    assert AI.mg_can_hurt(mine, [0], heavy) == 1        # a head out of the hatch
+
+
+def test_a_tank_commander_with_his_head_out_sees_over_the_maize():
+    import numpy as np
+    from fow.vdamage import hatch_user
+    g = field(160, 60, theatre="kursk43", nation="ussr", role="tank_crew", at=(20, 30))
+    g.map.fill(24, 0, 160, 60, "corn")
+    g.map.refresh()
+    v = vehicle(g, 20, 30, "t34_76", crewed_by_player=True)
+    v.player_station = hatch_user(v)
+
+    def view():
+        g.player_fov()
+        xs, ys = np.nonzero(g.map.visible)
+        return float(np.hypot(xs - v.x, ys - v.y).max()), len(xs)
+    v.buttoned = False
+    far, seen = view()
+    v.buttoned = True
+    far_shut, seen_shut = view()
+    assert far > 45 and far > far_shut + 10 and seen > seen_shut, (far, far_shut, seen, seen_shut)
+
+
+def _clock(g, hour, minute=0):
+    g.clock = (hour * 3600 + minute * 60 - g.start_dt.hour * 3600 - g.start_dt.minute * 60) % 86400
+    g._daylight_cache = g._moon_cache = None
+    g.update_view_range()
+    return g.view_range_cache
+
+
+def test_the_sun_rises_when_it_really_rose_and_twilight_has_no_cliff():
+    """Kursk, 5 July 1943: sunrise about 04:20 Moscow time."""
+    from fow import senses as S
+    g = field(theatre="kursk43", nation="ussr")
+    _clock(g, 2, 30)
+    assert S.daylight(g) < 0.2 and g.is_dark
+    _clock(g, 4, 30)
+    assert S.daylight(g) > 0.8 and not g.is_dark
+    day = [_clock(g, 0, m) for m in range(0, 24 * 60, 5)]
+    morning = day[2 * 12:6 * 12]
+    assert all(b >= a - 0.01 for a, b in zip(morning, morning[1:])) and morning[-1] > 3 * morning[0]
+    assert max(abs(b - a) for a, b in zip(day, day[1:] + day[:1])) < 8     # nowhere a jump to a few yards
 
 
 def test_help_screen():
     """The help: every section draws; "Right now" knows where you are; / finds keys anywhere."""
     import tcod
-    from fow.constants import SCREEN_H, SCREEN_W
-    from fow.play import Key, PlayState
-    from fow.ui import HelpState
-    fa = FakeApp()
-    g = Game("kursk43", "ussr", role="tank_crew", seed=3, setup={"battlefield": "standard", "scenario": "armour"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
-    h = HelpState(fa, play=ps)
-    assert h.sections[0][0] == "Right now"
     from fow import crew as C
-    seat = C.name(g.player.vehicle.vt, g.player.vehicle.player_station).lower()
+    from fow.constants import SCREEN_H, SCREEN_W
+    from fow.play import Key
+    from fow.ui import HelpState
+    g = field(theatre="kursk43", nation="ussr", role="tank_crew")
+    v = vehicle(g, 10, 10, "t34_76", crewed_by_player=True)
+    ps = play(g)
+    h = HelpState(ps.app, play=ps)
+    assert h.sections[0][0] == "Right now"
+    seat = C.name(v.vt, v.player_station).lower()
     assert any(seat in str(r) for r in h.sections[0][1])
     con = tcod.console.Console(SCREEN_W, SCREEN_H, order="F")
     for i in range(len(h.sections)):
@@ -605,216 +676,251 @@ def test_help_screen():
     h.on_key(Key(char="/"))
     for c in "hatch":
         h.on_key(Key(char=c))
-    rows = h._rows()
-    assert any(r[0] == "h" and r[1] == "Vehicles" for r in rows)
+    assert any(r[0] == "h" and r[1] == "Vehicles" for r in h._rows())
     h.render(con)
 
 
-def test_orders_propose_targets_and_tasks():
-    """Flank (and the other targeted orders) offer the next objective first, then what's known of the enemy;
-    squads can be set to scavenge the dead, carry the wounded back and march prisoners off."""
+# ============================================================================ the lie of the land, and floors
+def _ridge(g, x, height=12.0, half=11):
+    """A ridge running north to south across the field, its crest along column `x`."""
+    import numpy as np
+    e = np.zeros(g.map.t.shape, np.float32)
+    for dx in range(-half, half + 1):
+        e[x + dx, :] = height * (1 - abs(dx) / (half + 1))
+    g.map.elev = e                                    # (a new array: the map remembers whether the old one was flat)
+
+
+def test_a_crest_hides_the_far_side_and_the_high_ground_sees_both():
+    import tcod
+    from fow import relief as R
+    from fow import senses as S
+    g = field()
+    p, m = g.player, g.map
+    west, east, top = man(g, 16, 20), enemy(g, 46, 20), man(g, 31, 30)
+    put(g, p, 16, 24)
+    g.player_fov()
+    assert S._sight_line(g, west, east) and m.visible[46, 24]          # flat: plain view
+    _ridge(g, 31)
+    assert not R.crest_clear(m, tcod.los.bresenham(west.pos, east.pos), 1.6, 1.6)
+    assert not S._sight_line(g, west, east) and not S._sight_line(g, east, west)
+    assert S._sight_line(g, top, west) and S._sight_line(g, top, east)
+    g.player_fov()
+    assert m.visible[31, 24] and not m.visible[46, 24]
+
+
+def test_uphill_is_slow_going():
+    from fow import relief as R
+    g = field()
+    assert R.climb(g.map, 25, 20, 26, 20) == 1.0
+    _ridge(g, 31)
+    assert R.climb(g.map, 25, 20, 26, 20) > 1.3 and R.climb(g.map, 26, 20, 25, 20) < 1.0
+
+
+def test_generated_mountains_have_height():
+    g = Game("cassino44", "uk", "rifleman", seed=4, setup={"battlefield": "standard", "seamless": False})
+    assert g.map.elev.max() - g.map.elev.min() > 15
+
+
+def test_a_named_height_stands_up_out_of_the_generated_ground():
+    """What the map calls a hill is one: the same ground with the name on it is higher there."""
+    import numpy as np
+    from fow import relief as R
+    from fow.gamemap import Objective
+    from fow.mapgen import Gen
+    gen = Gen(dict(w=180, h=120, biome="farmland", climate="summer", seed=2, attacker_edge="N", defender_side="axis",
+                   fort=1, lang="fr", theatre="x", roads=["N", "S"], installations=[]))
+    m = gen.run()
+    dry = np.ones(m.t.shape, bool)
+    for deep, _level in gen.wet:
+        dry &= np.asarray(deep) == 0                    # (water lies level in its hollow, whatever it is called)
+    xs, ys = np.nonzero(dry)
+    k = int(np.argmin(np.hypot(xs - m.w // 2, ys - m.h // 2)))
+    spot = Objective("the crossroads", int(xs[k]), int(ys[k]), 6)
+    m.objectives.append(spot)
+    R.make(gen)
+    plain = float(m.elev[spot.x, spot.y])
+    spot.name = "Hill 112"
+    R.make(gen)
+    assert m.elev[spot.x, spot.y] >= plain + 10
+
+
+def test_stairs_give_height_and_a_cellar_keeps_the_shells_off():
+    from fow import actions as A
+    from fow import relief as R
+    from fow.combat import explode
+    g = field()
+    p = g.player
+    h = house(g, 20, 20, cellar=True)
+    put(g, p, *h.stairs)
+    assert A.climb(g, p, 1) and p.z == 1 and R.eye_height(p) > 4
+    assert A.climb(g, p, -1) and p.z == 0
+    put(g, p, *h.trapdoor)
+    assert A.climb(g, p, -1) and p.z == -1
+    assert any(A.move(g, p, dx, dy) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)))   # the cellar has floor
+    tx, ty = h.trapdoor
+    put(g, p, tx, ty, -1)
+    above = man(g, tx - 4, ty)                          # in the room over his head, as far from the burst the other way
+    explode(g, tx - 2, ty, 250, 4, attacker=None, source="a test shell")
+
+    def lost(a):
+        return sum(a.body.max.values()) - sum(a.body.hp.values())
+    assert lost(above) > 0 and lost(p) < lost(above) / 3
+    assert A.climb(g, p, 1) and p.z == 0                # (the trapdoor still there to come up by)
+
+
+# ============================================================================ a section and its errands
+def _your_section(g, n=4):
+    """You lead it: `n` riflemen of yours in a row to your east."""
+    p = g.player
+    return [man(g, p.x + 1 + i, p.y, squad=p.squad) for i in range(n)]
+
+
+def _dead(g, a):
+    a.body.dead = True
+    g.kill(a, None)
+    return a
+
+
+def test_a_targeted_order_offers_the_objective_first_then_the_enemy_and_enter_takes_the_first():
     import tcod.event as E
-    from fow import tasks as TK
     from fow.cmdui import proposals
-    from fow.play import Key, PlayState
-    from fow.spawn import free_tile_near, make_squad
-    fa = FakeApp()
-    g = Game("bocage44", "usa", role="squad_leader", seed=8, setup={"battlefield": "standard"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
+    from fow.play import Key
+    g = field(role="squad_leader")
+    ps = play(g)
     p = g.player
     sq = p.squad
-    for b in g.support.fires.batteries:              # (no shells: the dressings are for counting, not using)
-        if b.side != p.side:
-            b.ammo = 0
-    g.support.next_sortie = {k: 10 ** 9 for k in g.support.next_sortie}
-    _turns(g, 60)
-    props = proposals(g, "flank", [sq], (p.x, p.y))
-    assert props and "next objective" in props[0][0]
+    _your_section(g)
+    ob = objective(g, 40, 30)
+    them = enemies(g, 40, 10)
+    for e in them.members:
+        g.brains[p.side].report(e, g.turn)              # (seen, and reported)
+    props = proposals(g, "flank", [sq], p.pos)
+    assert props[0][1] == (ob.x, ob.y)
+    lead = them.leader
+    assert any(math.hypot(x - lead.x, y - lead.y) < 8 for _label, (x, y), _col in props[1:])
     ps.cmd_orders()
     pop = ps.popups[-1]
     pop.sel = next(i for i, o in enumerate(pop.options) if o[1] == "flank")
     ps.popup_select()
-    assert ps.popups[-1].options[-1][1] == "pick"
+    assert ps.popups[-1].options[-1][1] == "pick"       # (or anywhere else on the map)
     ps.on_key(Key(sym=E.KeySym.RETURN))
-    assert sq.order.kind == "flank" and tuple(sq.order.target) == props[0][1]
-    # the dead: their kit is there for the taking
-    for i, e in enumerate([a for a in g.actors if a.side != p.side and a.alive][:4]):
-        g.soldier_at.pop((e.x, e.y), None)
-        e.x, e.y = free_tile_near(g, p.x + 6 + i * 2, p.y + 3, 6)
-        g.soldier_at[(e.x, e.y)] = e
-        e.body.dead = True
-        g.kill(e, None)
-    for a in list(g.actors):
-        if a.side != p.side and a.alive:
-            a.body.dead = True
-            g.kill(a, None)
-    assert TK.available(g, sq, (p.x, p.y))["medical"][0] > 0
+    assert sq.order.kind == "flank" and tuple(sq.order.target) == (ob.x, ob.y)
+
+
+def test_a_section_sent_to_scavenge_brings_back_the_dressings_of_the_dead():
+    from fow import tasks as TK
+    from fow.entities import Item
+    g = field(role="squad_leader")
+    p = g.player
+    sq = p.squad
+    _your_section(g)
+    assert TK.available(g, sq, p.pos)["medical"][0] == 0
+    for i in range(3):
+        e = enemy(g, 18 + 3 * i, 16)
+        for it in [it for it in e.inv if it.t.kind == "medical"]:
+            e.remove_item(it)
+        assert e.add_item(Item("bandage", 2)) is not None
+        _dead(g, e)
+    assert TK.available(g, sq, p.pos)["medical"][0] == 3
     TK.assign(g, sq, "medical", by=p)
-    job = sq.__dict__.get("task")
-    # Allow the scheduled expiry check after the quarter-hour deadline. A search can use
-    # its entire allowance; reaching the exact deadline is not yet a timeout.
-    for _ in range(TK.DURATION // 10 + 2):
-        _turns(g, 10)
-        if sq.__dict__.get("task") is None:
-            break
-    assert sq.__dict__.get("task") is None
+    job = sq.task
+    until(g, lambda: sq.__dict__.get("task") is None, TK.DURATION + 20)
     # (what they gathered, not what's in their pouches after: they patch each other up as they go)
-    assert sum(job["found"].values()) > 0
-    # a man down: carried to the aid post
-    w = next(m for m in sq.members if m is not p and m.active)
-    w.body.hp["l_leg"] = w.body.hp["r_leg"] = 0
+    assert job["found"][ITEMS["bandage"].name] == 6
+    assert TK.available(g, sq, p.pos)["medical"][0] == 0
+
+
+def test_a_section_sent_for_the_wounded_carries_a_man_to_the_aid_post():
+    from fow import tasks as TK
+    g = field(role="squad_leader")
+    p = g.player
+    sq = p.squad
+    _your_section(g)
+    post(g, "aid", 40, 30)
+    w = wounded(g, 20, 14, part="l_leg", bleed=0.0, down=True, squad=sq)
+    assert TK.available(g, sq, p.pos)["casevac"][0] == 1
     TK.assign(g, sq, "casevac", by=p)
-    for _ in range(150):
-        _turns(g, 10)
-        if w.ai.get("at_aid") is not None or w.ai.get("carried_by") is not None:
-            break
-    assert w.ai.get("at_aid") is not None or w.ai.get("carried_by") is not None
-    # a man with his hands up: searched and marched off
-    esq = make_squad(g, "axis", "germany", "rifle", p.x + 6, p.y + 6)
-    pw = esq.members[0]
+    job = sq.task
+    until(g, lambda: w.ai.get("carried_by") is not None, 200)
+    assert job["carried"] == {w.id}                     # (the errand's doing, not a passing mate's)
+    until(g, lambda: w.ai.get("at_aid") is not None, 600)
+    assert abs(w.x - 40) <= 2 and abs(w.y - 30) <= 2
+
+
+def test_a_section_sent_for_prisoners_searches_the_man_and_marches_him_off():
+    from fow import tasks as TK
+    g = field(role="squad_leader")
+    p = g.player
+    sq = p.squad
+    men = _your_section(g)
+    pw = enemy(g, 20, 16)
     pw.state = "surrendered"
-    for m in esq.members[1:]:
-        m.body.dead = True
-        g.kill(m, None)
-    TK.finish(g, sq)
+    assert TK.available(g, sq, p.pos)["prisoners"][0] == 1
     TK.assign(g, sq, "prisoners", by=p)
-    for _ in range(150):
-        _turns(g, 10)
-        if pw.ai.get("searched") or pw not in g.actors:
-            break
-    assert pw.ai.get("searched") or pw not in g.actors
+    until(g, lambda: pw.ai.get("searched"), 300)
+    until(g, lambda: any(a.ai.get("escort_prisoner") == pw.id for a in men), 60)
+    assert pw.ai["captor"] in {a.id for a in men} and pw.ai.get("credit") == p.id
 
 
 def test_medevac():
-    """Badly hit, in cover, with a radio: stretcher-bearers come on foot, carry you back, and weeks later you're
-    back at the front, whole."""
+    """Badly hit, with a radio: stretcher-bearers come on foot, carry you back, and weeks later you're back at
+    the front, whole."""
     from fow import medevac as MV
-    from fow.entities import Item
-    from fow.play import PlayState
-    fa = FakeApp()
-    g = Game("bocage44", "usa", seed=8, setup={"battlefield": "standard"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
+    g = field()
+    ps = play(g)
     p = g.player
-    assert not MV.can_call(g)[0]                      # not hurt
-    for a in list(g.actors):
-        if a.side != p.side and a.alive:
-            a.body.dead = True
-            g.kill(a, None)
-    for v in g.vehicles:
-        if v.side != p.side:
-            v.dead = True
-    g.brains[p.side].contacts.clear()
-    _turns(g, 3)
+    post(g, "aid", 40, 30)
     p.body.hp["l_leg"] = 3
-    if p.add_item(Item("radio")) is None:
-        bp = Item("backpack")                         # (a pack to carry the set in)
-        p.invent.slots["pack"] = bp
-        bp.where = "pack"
-        assert p.add_item(Item("radio")) is not None
+    assert MV.can_call(g) == (False, "no radio: your own, your tank's, or a radioman beside you")
+    radio(p)
+    p.body.hp["l_leg"] = p.body.max["l_leg"]
+    assert not MV.can_call(g)[0]                      # not hurt
+    p.body.hp["l_leg"] = 3
     ok, why = MV.can_call(g)
     assert ok, why
     day0 = g.now()
     MV.call(ps)
-    carried = g.medevac is None                       # (they were close: it's all over by the time the call ends)
-    if not carried:
-        bearers = MV._bearers(g, g.medevac)
-        assert len(bearers) == MV.TEAM and all(b in g.actors for b in bearers)
-    for _ in range(4000):
-        if g.medevac is None:
-            break
-        carried = carried or p.ai.get("carried_by") is not None
-        p.moves = 0
-        g.world_turn()
-    assert carried and g.medevac is None
+    bearers = MV._bearers(g, g.medevac)
+    assert len(bearers) == MV.TEAM and all(max(abs(b.x - 40), abs(b.y - 30)) <= 8 for b in bearers)
+    until(g, lambda: p.ai.get("carried_by") is not None, 400)
+    until(g, lambda: g.medevac is None, 4000)
     assert (g.now() - day0).days >= 7
     assert all(p.body.hp[k] == p.body.max[k] for k in p.body.hp) and p in g.actors
 
 
-def test_skills():
-    """Every man's skills are a roll - any private might be a fine shot - but training puts a floor under what
-    his job needs: snipers stalk and shoot, agents pass unseen, medics close wounds.  Practice brings them on,
-    and they're used where they matter (being noticed, first aid)."""
-    import statistics
-    import tcod
-    from fow import skills as SK
-    from fow.constants import SCREEN_H, SCREEN_W
-    from fow.spawn import make_soldier
-    from fow.ui import StatusState
-    fa = FakeApp()
-    g = Game("bocage44", "usa", seed=4, setup={"battlefield": "standard"})
-    rifles = [make_soldier(g, "usa", "rifleman") for _ in range(60)]
-    snipers = [make_soldier(g, "usa", "sniper") for _ in range(20)]
-    medics = [make_soldier(g, "usa", "medic") for _ in range(20)]
-    for a in rifles + snipers + medics:
-        assert set(a.skills) == set(SK.SKILLS) and all(0 <= v <= 10 for v in a.skills.values())
-    # the floors: every sniper can stalk and shoot; every medic can dress a wound
-    assert min(a.skills["marksmanship"] for a in snipers) >= 5.0
-    assert min(a.skills["stealth"] for a in snipers) >= 4.5
-    assert min(a.skills["first_aid"] for a in medics) >= 4.0
-    # the roll: riflemen differ, and some untrained man is a natural at something
-    st = [a.skills["stealth"] for a in rifles]
-    assert statistics.pstdev(st) > 0.8 and max(st) > 4.0
-    # on average a sniper is harder to notice than a rifleman
-    assert statistics.mean(SK.stealth_mult(a) for a in snipers) < statistics.mean(SK.stealth_mult(a) for a in rifles)
-    # practice: a little each time, less the better he is
-    a = rifles[0]
-    a.skills["first_aid"] = 2.0
-    for _ in range(200):
-        SK.use(g, a, "first_aid", 3)
-    assert a.skills["first_aid"] > 2.5
-    # the screen
-    ss = StatusState(fa, g)
-    ss.page = 1
-    con = tcod.console.Console(SCREEN_W, SCREEN_H, order="F")
-    ss.render(con)
-    text = "".join(chr(c) for row in con.ch.T for c in row if 32 <= c < 0x10000)
-    assert "SKILLS" in text
-
-
-def test_hand_to_hand():
-    """A blow lands somewhere real or is parried; two men can lock together (and then can't shoot a rifle); a
-    man looking the other way can be taken silently; the right-click menu offers the moves with their odds."""
-    from fow import melee as ML
-    from fow.play import PlayState
-    from fow.spawn import free_tile_near, make_soldier
-    fa = FakeApp()
-    g = Game("bocage44", "usa", role="rifleman", seed=3, setup={"battlefield": "standard"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
+# ============================================================================ hand to hand
+def _foe(g, aware=True):
+    """A German at your elbow, east of you: facing you and ready, or (not `aware`) looking the other way."""
     p = g.player
-    for a in list(g.actors):
-        if a.side != p.side and a.alive:
-            a.body.dead = True
-            g.kill(a, None)
+    e = enemy(g, p.x + 1, p.y)
+    e.ai["aware"] = {p.id: (1.0, g.turn)} if aware else {}
+    e.face = -1 if aware else 1
+    return e
 
-    def enemy():
-        e = make_soldier(g, "germany", "rifleman")
-        e.side = "axis"
-        spot = next(((p.x + dx, p.y + dy) for dx in (-1, 1) for dy in (0, 1, -1)
-                     if g.map.walk[p.x + dx, p.y + dy] and (p.x + dx, p.y + dy) not in g.soldier_at), None)
-        e.x, e.y = spot or free_tile_near(g, p.x + 1, p.y, 1)
-        if max(abs(e.x - p.x), abs(e.y - p.y)) > 1:
-            e.x, e.y = p.x + 1, p.y
-        if e.x == p.x:                                   # (the surprise check needs a side)
-            e.x = p.x + 1 if g.map.walk[p.x + 1, e.y] else p.x - 1
-        g.add_actor(e)
-        e.ai["aware"] = {p.id: (1.0, g.turn)}
-        return e
-    # a fight: blows are exchanged until one of them goes down (both are wounded somewhere real)
-    e = enemy()
-    hp0 = sum(e.body.hp.values())
+
+def test_a_rifle_butt_wounds_a_man_somewhere_real():
+    from fow import melee as ML
+    g = field()
+    p = g.player
+    e = _foe(g)
+    whole = dict(e.body.hp)
     for _ in range(40):
-        if not e.alive or e.downed:
+        if e.downed or not e.alive:
             break
         g.turn += 1
         e.ai["aware"] = {p.id: (1.0, g.turn)}
         ML.attack(g, p, e, "butt")
-    assert sum(e.body.hp.values()) < hp0
-    g.remove_actor(e)
-    # a clinch: both held, and the rifle can't be brought round
-    e = enemy()
+    hurt = [k for k in whole if e.body.hp[k] < whole[k]]
+    assert hurt and (e.downed or not e.alive)
+
+
+def test_two_men_locked_together_cannot_bring_a_rifle_round():
+    from fow import actions as A
+    from fow import melee as ML
+    g = field()
+    p = g.player
+    e = _foe(g)
+    assert p.weapon.t.cat != "pistol" and "grab" in ML.moves_for(g, p, e)
     for _ in range(160):
         g.turn += 1
         e.ai["aware"] = {p.id: (1.0, g.turn)}
@@ -822,508 +928,612 @@ def test_hand_to_hand():
         if ML.grappling(g, p) is e:
             break
     assert ML.grappling(g, p) is e and ML.grappling(g, e) is p
-    from fow import actions as A
-    if p.weapon is not None and p.weapon.t.cat != "pistol":
-        assert A.fire(g, p, e.x, e.y, e) is None
-    ML._release(p, e)
-    g.remove_actor(e)
-    # from behind, unseen: taken without a sound
-    e = enemy()
-    e.ai["aware"] = {}
-    e.face = 1 if p.x < e.x else -1                  # looking away from you
+    assert A.fire(g, p, e.x, e.y, e) is None
+    assert "grab" not in ML.moves_for(g, p, e) and "throw" in ML.moves_for(g, p, e)
+
+
+def test_a_man_looking_the_other_way_can_be_taken_silently():
+    from fow import melee as ML
+    g = field()
+    p = g.player
+    ready = _foe(g)
+    assert not ML.surprised(g, ready, p) and ML.moves_for(g, p, ready)[0] not in ("silent", "strangle")
+    g.remove_actor(ready)
+    e = _foe(g, aware=False)
     assert ML.surprised(g, e, p) and ML.moves_for(g, p, e)[0] in ("silent", "strangle")
+    assert ML.odds(g, p, e, "strangle") > 0.9
     ML.attack(g, p, e)
     assert not e.alive or e.body.unconscious > 0 or ML.grappling(g, p) is e
-    ML._release(p, e)
-    if e in g.actors:
-        g.remove_actor(e)                            # (the man you just took: out of the way)
-    # the menu
-    e2 = enemy()
-    ps.context_menu(e2.x, e2.y, 10, 10)
-    labels = [o[0] for o in ps.popups[-1].options]
-    assert any("odds" in l or "certain" in l for l in labels)
 
 
-def test_agents():
-    """An agent has a career, a cover with the right papers and no soldier's kit; a timed charge hides its fuse;
-    the wireless brings a drop from a real squadron, which drops only on lights and lands real containers;
-    long transmissions bring the detector car."""
-    from fow import agents as AG
-    from fow.play import PlayState
-    from fow.spawn import free_tile_near
-    fa = FakeApp()
-    g = None
-    for seed in range(1, 40):
-        g = Game("bocage44", "uk", role="agent", seed=seed, setup={"battlefield": "standard", "scenario": "agent"})
-        if g.mission["task"] == "receive_drop":
-            break
-    ps = PlayState(fa, g)
-    fa.states = [ps]
-    p = g.player
-    cv = AG.cover(g)
-    assert cv and cv["career"] in AG.CAREERS and g.mission["kind"] == "agent"
-    if cv.get("name"):
-        assert not any(i.t.tool == "dogtags" for i in p.inv)                   # in plain clothes: nothing that says soldier
-        assert all(any(i.tid == x for i in p.inv) for x in cv["papers"])
-        assert any(i.t.tool == "papers" for i in p.inv) and p.ai.get("disguise")
-    def quiet():
-        g.waves = []
-        g.shells = []
-        landscape = g.__dict__.get('landscape')
-        if landscape is not None:
-            for key, waves in landscape.reserves.items():
-                landscape.reserves[key] = [w for w in waves if w['side'] == p.side]
-        for b in g.support.fires.batteries:          # (their guns and aircraft are real, and would find you)
-            if b.side != p.side:
-                b.ammo = 0
-        g.support.next_sortie = {k: 10 ** 9 for k in g.support.next_sortie}
-        people = {a.id:a for a in g.actors}
-        if landscape is not None:
-            people.update(landscape.actors)
-        for a in people.values():
-            if a.side != p.side and a.alive:
-                a.body.dead = True
-                if not a.__dict__.get('_stream_dormant'):
-                    g.kill(a, None)
-    quiet()
-    # a time pencil: a long fuse, and nobody runs from what they don't know is there
-    from fow.entities import Item
+def test_right_click_on_the_man_beside_you_offers_the_moves():
+    from fow import melee as ML
+    g = field()
+    ps = play(g)
+    e = _foe(g)
+    ps.context_menu(e.x, e.y, 10, 10)
+    offered = [o[1][1] for o in ps.popups[-1].options if isinstance(o[1], tuple) and o[1][0] == "melee"]
+    assert offered == ML.moves_for(g, g.player, e)
 
-    def give(tid):
-        it = Item(tid)
-        spare = [i for i in p.inv if i.t.kind in ("tool", "melee", "gun", "ammo", "mag") and
-                 i.t.tool not in ("wireless", "torch", "sphone") and i is not p.weapon]
-        while p.add_item(it) is None and spare:
-            p.remove_item(spare.pop())               # (a full pack: something goes)
-        return it
-    give("pe_808")
-    give("time_pencil")
-    from fow import actions as A
-    A.place_charge(g, p, next(i for i in p.inv if i.tid == "pe_808"), p.x, p.y)
-    e = g.explosives[-1]
-    assert e["fuse"] > 300 and e.get("hidden") and g.explosive_danger(p.x, p.y, 4) is None
-    g.explosives.clear()
-    # the drop: the squadron is real; over the field with the lights out, containers land
-    d = g.agent["drops"][0]
-    give("signal_torch")                              # (your own torch, if the committee's been shot)
-    g.soldier_at.pop((p.x, p.y), None)
-    p.x, p.y = free_tile_near(g, d["dz"][0] + 2, d["dz"][1], 3)
-    g.soldier_at[(p.x, p.y)] = p
-    for k in range(4000):
-        p.moves = 0
-        g.world_turn()
-        if k % 5 == 0:
-            quiet()
-        if d["state"] in ("dropped", "no_lights", "lost"):
-            break
-    assert d["state"] == "dropped" and d["n_items"] > 0, d
-    q = next(q for q in g.support.fires.squadrons if q.id == d["squadron"])
-    assert q.at.role == "transport" and q.sorties >= 1
-    # a message out; then on the air too long in one place, and the detector car comes
-    st = g.agent
-    st["df"] = 0.0
-    if not p.has_tool("wireless"):
-        p.invent.hands = Item("paraset")  # this part tests transmission with a real, working set
-    AG.radio_choice(ps, "report")
-    for k in range(st['tx']['left'] + 5):  # a worn set takes its actual transmission time
-        p.moves = 0
-        g.world_turn()
-        if k % 5 == 0:
-            quiet()
-    assert st["sent"] >= 1, (st.get('tx'), p.alive, p.downed, [m.text for m in list(g.messages)[-5:]])
-    # The long first transmission may already have summoned a detector squad
-    # which quiet() removed. Settle that earlier hunt before testing a fresh bearing.
-    quiet()
-    AG._hunt_tick(g)
-    assert st['hunt'] is None
-    st["df"] = AG.DF_ALARM - 5
-    AG.radio_choice(ps, "report")
-    assert st["tx"] is not None, (p.alive, p.downed, AG.has_wireless(p))
-    for k in range(20):
-        p.moves = 0
-        g.world_turn()
-        if st["hunt"] is not None:
-            break  # Observe arrival before later combat or leaving the detailed circle.
-    assert st["hunt"] is not None and any(q.id == st["hunt"]["squad"] for q in g.squads)
-    # the cover page draws
+
+# ============================================================================ men: skills, kit, talk
+def test_training_puts_a_floor_under_what_a_mans_job_needs():
+    """Every man's skills are a roll - any private might be a fine shot - but snipers stalk and shoot and
+    medics close wounds."""
+    import statistics
+    from fow import skills as SK
+    from fow.spawn import make_soldier
+    g = field()
+    rifles = [make_soldier(g, "usa", "rifleman") for _ in range(60)]
+    snipers = [make_soldier(g, "usa", "sniper") for _ in range(20)]
+    medics = [make_soldier(g, "usa", "medic") for _ in range(20)]
+    for a in rifles + snipers + medics:
+        assert set(a.skills) == set(SK.SKILLS) and all(0 <= v <= 10 for v in a.skills.values())
+    assert min(a.skills["marksmanship"] for a in snipers) >= 5.0
+    assert min(a.skills["stealth"] for a in snipers) >= 4.5
+    assert min(a.skills["first_aid"] for a in medics) >= 4.0
+    # the roll: riflemen differ, and some untrained man is a natural at something
+    st = [a.skills["stealth"] for a in rifles]
+    assert statistics.pstdev(st) > 0.8 and max(st) > 4.0
+
+
+def test_the_record_has_a_skills_page():
     import tcod
     from fow.constants import SCREEN_H, SCREEN_W
     from fow.ui import StatusState
-    ss = StatusState(fa, g)
-    ss.page = ss.PAGES.index("cover")
-    ss.render(tcod.console.Console(SCREEN_W, SCREEN_H, order="F"))
+    g = field()
+    ss = StatusState(play(g).app, g)
+    ss.page = 1
+    con = tcod.console.Console(SCREEN_W, SCREEN_H, order="F")
+    ss.render(con)
+    text = "".join(chr(c) for row in con.ch.T for c in row if 32 <= c < 0x10000)
+    assert "SKILLS" in text
 
 
 def test_item_flavor():
-    """Every rifle has a maker and a serial, tags are in their army's format, letters come from home, a paper
+    """Every rifle has a maker and a serial, tags carry the man's name, letters come from home, a paper
     carries the real news of its date, and each army carries its own things."""
     import datetime
+    import random
     from fow import flavor as FL
-    from fow.data.items import ITEMS
     from fow.data.roles import _personal
     from fow.entities import Item
-    from fow.spawn import make_soldier
-    g = Game("bocage44", "usa", seed=5, setup={"battlefield": "standard"})
-    a = make_soldier(g, "usa", "rifleman")
-    gun = a.weapon
-    assert gun is not None and "serial" in (gun.data or {}).get("flavor", "")
+    g = field()
+    a = man(g, 14, 10)
+    assert "serial" in a.weapon.data["flavor"]
     tags = next(i for i in a.inv if i.t.tool == "dogtags")
     assert a.name.upper() in tags.data["flavor"]
     let = Item("letter")
     FL.stamp(g, let, a)
-    assert let.data["text"].startswith("A letter from")
+    assert let.data["text"]
     paper = Item("stars_and_stripes")
     FL.stamp(g, paper, a)
-    if g.now().date() >= datetime.date(1944, 6, 6):
-        assert "FRANCE" in paper.data["text"] or "PARIS" in paper.data["text"] or "ROME" in paper.data["text"]
-    import random
+    assert g.now().date() >= datetime.date(1944, 6, 6)                    # (this battle is after the landings)
+    assert any(place in paper.data["text"] for place in ("FRANCE", "PARIS", "ROME"))
     r = random.Random(2)
     jp = {_personal(r, "japan", 1944, ("charm", "flag")) for _ in range(30)}
     assert jp & {"senninbari", "omamori", "yosegaki"}
     assert all(ITEMS[i].freq == 0 for i in ("welrod", "pervitin", "senninbari"))   # never in the ordinary loot pools
 
 
-def test_relief_and_floors():
-    """The land has height: named hills stand up, a crest hides what's behind it, uphill is slow.  Buildings
-    have floors: stairs up for the view, a cellar against the shells, the same for everyone."""
-    import numpy as np
-    from fow import actions as A
-    from fow import relief as R
-    from fow import tiles as T
-    from fow.combat import explode
-    from fow.play import PlayState
-    g = Game("cassino44", "uk", seed=4, setup={"battlefield": "standard"})
-    m = g.map
-    e = m.elev
-    assert e.max() - e.min() > 15
-    hills = [o for o in m.objectives if any(k in o.name.lower() for k in R.HILL_NAMES)]
-    for o in hills:
-        assert e[o.x, o.y] > np.median(e)
-    # somewhere a line is blocked by the ground alone
-    import tcod
-    hx, hy = (int(v) for v in np.unravel_index(int(np.argmax(e)), e.shape))
-    top = float(e[hx, hy])
-    blocked = False
-    for dx, dy in ((1, 0), (0, 1), (1, 1), (1, -1)):
-        ends = []
-        for sgn in (1, -1):
-            x, y = hx, hy
-            while m.in_bounds(x + sgn * dx, y + sgn * dy) and e[x, y] > top - 12:
-                x, y = x + sgn * dx, y + sgn * dy
-            ends.append((x, y))
-        (x0, y0), (x1, y1) = ends
-        if e[x0, y0] <= top - 12 and e[x1, y1] <= top - 12:
-            if not R.crest_clear(m, tcod.los.bresenham((x0, y0), (x1, y1)), 1.6, 1.6):
-                blocked = True                        # over the hill, the other side can't be seen
-                break
-    assert blocked
-    assert R.climb(m, hx - 1, hy, hx, hy) > 1.0       # uphill is slow
-    # floors, in a town
-    fa = FakeApp()
-    g = Game("stalingrad42", "ussr", seed=4, setup={"battlefield": "standard"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
-    m = g.map
-    p = g.player
-    stairs = [tuple(map(int, s)) for s in np.argwhere(m.t == T.ID["stairs"]) if tuple(map(int, s)) not in g.soldier_at]
-    traps = [tuple(map(int, s)) for s in np.argwhere(m.t == T.ID["trapdoor"]) if tuple(map(int, s)) not in g.soldier_at]
-    assert stairs and traps
-    g.pop_actor_at(p)
-    p.vehicle = None                                   # (he may have started in a tank)
-    p.x, p.y, p.z = stairs[0][0], stairs[0][1], 0
-    g.set_actor_at(p)
-    assert A.climb(g, p, 1) and p.z == 1 and R.eye_height(p) > 4
-    assert A.climb(g, p, -1) and p.z == 0
-    g.pop_actor_at(p)
-    p.x, p.y, p.z = traps[0][0], traps[0][1], 0
-    g.set_actor_at(p)
-    assert A.climb(g, p, -1) and p.z == -1
-    assert any(A.move(g, p, dx, dy) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)))   # the cellar has floor
-    g.pop_actor_at(p)
-    p.x, p.y = traps[0]                                # (back under the trapdoor, for the way up)
-    g.set_actor_at(p)
-    hp0 = sum(p.body.hp.values())
-    explode(g, p.x + 3, p.y, 250, 4, frags=40, attacker=None, source="a test shell")   # (the trapdoor intact)
-    assert sum(p.body.hp.values()) > hp0 - 30
-    assert A.climb(g, p, 1) and p.z == 0
-
-
-def test_walk_through_unseen_ground():
-    """Click on ground you haven't seen, behind the hedges: the walk tries it, goes round what it finds in
-    the way, and gets there."""
-    import numpy as np
-    from fow.play import PlayState
-    fa = FakeApp()
-    arrived = 0
-    for seed in (1, 3):
-        g = Game("bocage44", "usa", role="rifleman", seed=seed, setup={"battlefield": "standard", "seamless": False})
-        ps = PlayState(fa, g)
-        fa.states = [ps]
-        p = g.player
-        m = g.map
-        for a in list(g.actors):
-            if a.side != p.side and a.alive:
-                a.body.dead = True
-                g.kill(a, None)
-        for v in g.vehicles:                          # (and their tanks: an MG in a hull kills as surely)
-            if v.side != p.side:
-                v.crew = 0
-                v.abandoned = True
-        g.waves = []
-        for b in g.support.fires.batteries:
-            b.ammo = 0
-        g.support.next_sortie = {k: 10 ** 9 for k in g.support.next_sortie}
-        g.player_fov()
-        cand = np.argwhere(~m.explored & m.walk)
-        tx, ty = (int(v) for v in max(cand[::97], key=lambda q: abs(q[0] - p.x) + abs(q[1] - p.y)))
-        assert not m.explored[tx, ty] and ps.start_travel(tx, ty)
-        again = 4
-        for _ in range(3000):
-            if not p.alive:
-                break
-            if not ps.travel_path:
-                # (personnel orders arriving stop the walk, as they should: put the paper away and go on)
-                if again <= 0 or max(abs(p.x - tx), abs(p.y - ty)) <= 1:
-                    break
-                again -= 1
-                ps.popups = []
-                if not ps.start_travel(tx, ty):
-                    break
-            ps.anim = ps.anim_next = ps.auto_wait = 0
-            ps.mark_interrupt()
-            ps.tick()
-        arrived += max(abs(p.x - tx), abs(p.y - ty)) <= 1
-    assert arrived >= 1
-
-
-def test_rear_roads_and_supply():
-    """Behind the line the roads are busy; cut them and the fronts they feed go short."""
-    from fow import rear as RR
-    from fow.combat import destroy_vehicle
-    from fow.skysea_exit import to_land
-    g = Game("kursk43", "ussr", seed=3, setup={"battlefield": "standard"})
-    st = g.strategic
-    p = g.player
-    st.compute_supply()
-    # interdiction on the war map: a busy road in the rear, cut, starves the fronts beyond it
-    lanes = [(v, k) for k, v in st.traffic.items() if k[0] == p.side and
-             not st.is_front(st.at(k[1], k[2]), p.side) and st.at(k[1], k[2]).playable]
-    assert lanes
-    v, k = max(lanes)
-    s = st.at(k[1], k[2])
-    fed = st.fed_by(p.side, s)
-    assert fed
-    before = {f.name: st.supply_of(p.side, f) for f in fed}
-    st.interdict(p.side, s, 1.0, "a test")
-    assert st.cut_of(p.side, s) > 0.9
-    after = {f.name: st.supply_of(p.side, f) for f in fed}
-    assert sum(after.values()) < sum(before.values()) - 0.05
-    for _ in range(12):                                      # the engineers mend it, in a few hours
-        st.interdiction = {kk: vv * 0.94 for kk, vv in st.interdiction.items()}
-    st.interdiction = {kk: vv * 0.3 for kk, vv in st.interdiction.items()}
-    st.compute_supply()
-    assert sum(st.supply_of(p.side, f) for f in fed) > sum(after.values())
-    st.interdiction = {}
-    st.compute_supply()
-    # and on the ground: convoys come and go, and a burnt-out lorry is a cut
-    g.map = None
-    to_land(g, s)
-    assert RR.lanes(g, p.side) is not None
-    kinds = set()
-    trucks = []
-    for i in range(4000):
-        g.player.moves = 0
-        g.world_turn()
-        for c in g.__dict__.get("rear", {}).get("convoys", {}).values():
-            kinds.add(c["kind"])
-        if i % 50 == 0:
-            trucks = [v for v in g.vehicles if v.ai.get("convoy") and not v.dead and v.side == p.side]
-            if trucks and len(kinds) > 1:
-                break
-    assert kinds and trucks and RR.describe(trucks[0])
-    cut0 = st.cut_of(p.side, s)
-    destroy_vehicle(g, trucks[0], None, "a test")
-    assert st.cut_of(p.side, s) > cut0
-
-
-def test_orders_book_autopilot_and_succession():
-    """Several orders at once, with who gave them and what follows; the autopilot; carrying on as someone
-    else when you die."""
-    import tcod
+def test_use_things_where_they_lie():
+    """A dressing on the ground is used without picking it up first."""
     from fow.combat import hit_actor
-    from fow.constants import SCREEN_H, SCREEN_W
-    from fow.orders import book
-    from fow.play import Key, PlayState
-    from fow import base as BASE
-    fa = FakeApp()
-    fa.settings.update(succession="on", succession_rule="squad", succession_side="own", succession_lives=0)
-    fa.settings["fast_quiet"] = False  # fixed simulation steps; this test must not depend on machine throughput
-    g = Game("bocage44", "usa", role="rifleman", seed=5, setup={"battlefield": "standard"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
+    from fow.entities import Item
+    g = field()
+    ps = play(g)
     p = g.player
-    # a quiet field: nobody of theirs left, their guns and aircraft silent (all real, and they'd find him)
-    for a in list(g.actors):                         # (a copy: g.kill takes the dead off the list)
-        if a.side != p.side and a.alive:
-            a.body.dead = True
-            g.kill(a, None)
-    for b in g.support.fires.batteries:
-        if b.side != p.side:
-            b.ammo = 0
-    g.support.next_sortie = {k: 10 ** 9 for k in g.support.next_sortie}
-    g.waves = []
-    g.shells = []
-    for v in list(g.vehicles):
-        if v.side != p.side:
-            v.dead = True
-    sup = p.squad.leader
-    from fow.entities import Item as _Item
-    from fow import tiles as _T
-    if p.find(lambda i: i.t.tool == "shovel") is None:
-        shovel = _Item("shovel")
-        p.invent.slots["melee"] = shovel
-        shovel.where = "melee"
-    g.seen_enemies = lambda within=35: False
-    g.duty.give(g, "dig", sup)
-    g.duty.give(g, "scout", sup, (p.x + 10, p.y), leg="out")
-    g.update_orders(force=True)
-    b = book(g)
-    duties = [o for o in b if o["key"].startswith("duty:")]
-    assert len(duties) >= 2 and all(o["who"] and o["reward"] and o["penalty"] for o in duties)
-    ps.on_key(Key(char="T"))
-    assert type(fa.states[-1]).__name__ == "OrdersState"
-    con = tcod.console.Console(SCREEN_W, SCREEN_H, order="F")
-    fa.states[-1].render(con)
-    fa.states[-1].on_key(Key(sym=tcod.event.KeySym.ESCAPE))
-    assert fa.states[-1] is ps
-    t = g.duty._tasks()[0]
-    tgt = t.get("target") or p.pos
-    if g.map.in_bounds(*tgt):
-        g.map.t[tgt] = _T.ID["grass"]
-    g.__dict__["_duty_threat"] = None
-    p.suppression = 0
-    p.hit_turn = -999
+    for i in list(p.inv):
+        if i.t.kind == "medical":
+            p.remove_item(i)
+    g.map.add_item(p.x + 1, p.y, Item("bandage"))
+    hit_actor(g, p, 30, "gunshot", None, "a test", part="l_arm")
+    assert p.body.bleed_rate() > 0
+    ps.cmd_apply()
+    pop = ps.popups[-1]
+    pop.sel = next(i for i, o in enumerate(pop.options) if isinstance(o[1], tuple) and o[1][0] == "near" and
+                   o[1][1].tid == "bandage")
+    ps.popup_select()
+    assert p.body.bleed_rate() == 0
+    assert not g.map.items_at(p.x + 1, p.y)             # (used up, off the ground)
+
+
+def test_nearby_list():
+    """V: the men and the things in view, each on its own list; Tab changes list, Esc puts it away."""
+    import tcod.event as E
+    from fow.entities import Item
+    from fow.play import Key
+    g = field()
+    ps = play(g)
+    mate = man(g, 14, 10)
+    g.map.add_item(12, 12, Item("bandage"))
+    ps.on_key(Key(char="V"))
+    assert ps.mode == "nearby"
+    lists = ps.nearby["lists"]
+    assert [(e["x"], e["y"]) for e in lists["Soldiers"]] == [mate.pos]
+    assert [(e["x"], e["y"]) for e in lists["Items"]] == [(12, 12)]
+    tab = ps.nearby["tab"]
+    ps.on_key(Key(sym=E.KeySym.TAB))
+    assert ps.nearby["tab"] != tab
+    ps.on_key(Key(sym=E.KeySym.ESCAPE))
+    assert ps.mode == "normal"
+
+
+def _talk_to(ps, who, subject):
+    from fow import talk as TK
+    ps.popups = []
+    TK.open_talk(ps, who)
+    pop = ps.popups[-1]
+    pop.sel = next(i for i, o in enumerate(pop.options) if o[1] == subject)
+    ps.popup_select()
+
+
+def test_a_man_can_be_asked_about_home_and_is_the_same_man_every_time():
+    from fow import people as PP
+    g = field()
+    ps = play(g)
+    mate = man(g, 11, 10, squad=g.player.squad)
+    life = PP.life(mate)
+    assert life["town"] and PP.life(mate) is life
+    said = len(g.messages)
+    _talk_to(ps, mate, "home")
+    assert any(life["town"] in m.text for m in list(g.messages)[said:])
+    _talk_to(ps, mate, "state")                         # (how he is: said, whatever it is)
+    assert len(g.messages) > said + 1
+
+
+def test_a_man_will_trade_what_he_can_spare_for_what_he_values():
+    from fow import people as PP
+    from fow.entities import Item
+    g = field()
+    mate = man(g, 11, 10, squad=g.player.squad)
+    PP.life(mate)["smoker"] = True
+    smokes = Item("cigarettes")
+    ration, watch = mate.add_item(Item("k_ration")), mate.add_item(Item("watch"))
+    assert PP.deal(g, mate, ration, smokes)             # a smoker's price: a ration for a pack, gladly
+    assert not PP.deal(g, mate, mate.weapon, smokes, 100)     # never the rifle in his hands, or his tags
+    assert not PP.tradeable(mate, next(i for i in mate.inv if i.t.tool == "dogtags"))
+    # his watch is another matter: it depends who is asking (a friend is given what a stranger is refused)
+    offer, price = PP.worth(g, mate, smokes), PP.worth(g, mate, watch, giving=True)
+    liking = 250 * (price / offer - 1)                  # (where the pack is exactly worth the watch to him)
+    assert PP.deal(g, mate, watch, smokes, liking + 10) and not PP.deal(g, mate, watch, smokes, liking - 10)
+    PP.life(mate)["smoker"] = False
+    assert PP.worth(g, mate, smokes) < offer
+
+
+def test_the_wounded_cry_out_in_their_own_language_and_a_mate_shouts_the_name():
+    from fow import people as PP
+    from fow import social as SO
+    from fow import speechdir
+    from fow.combat import hit_actor
+    from fow.data.chatter import C, UNIVERSAL
+    from fow.data.phrases import lang
+    g = field()
+    sq = section(g, 20, 20, 2)
+    hurt, mate = sq.members
+    hurt.ai["buddy"] = mate.id
+    mate.ai["buddy"] = hurt.id
+    assert PP.buddy(g, hurt) is mate
+    hit_actor(g, hurt, 30, "gunshot", None, "a test", part="l_leg")
+    assert hurt.shout and hurt.shout[0]
+    assert PP.call_name(hurt) in mate.shout[0]
+    e = enemy(g, 40, 20)
+    assert SO.say(g, e, "hit_bad", "scream", gap=0)
+    german = (C["hit_bad"].get(lang(e.nation)) or UNIVERSAL["hit_bad"]) + list(speechdir.pool(e.nation, "hit_bad")[0])
+    assert e.shout[0] in german                          # (in his own language)
+    english = C["hit_bad"].get(lang("usa")) or []
+    assert e.shout[0] not in english
+
+
+def _fail_a_duty(g, sergeant):
+    """Told to dig, and the time runs out with nothing dug."""
+    d = g.duty
+    d.give(g, "dig", sergeant)
+    t = d._tasks()[-1]
     t["deadline"] = g.turn - 1
     t["nagged"] = True
-    g.duty._check_task(g, t)
-    assert BASE._state(g).get("fatigues", 0) > 0             # a chewing-out, and extra duty at the next base
-    # the autopilot: he goes on without you
-    ps.on_key(Key(char="A"))
-    assert g.autopilot
-    t0 = g.turn
-    for _ in range(60):
-        ps.anim = ps.anim_next = 0
-        ps.tick()
-    assert g.turn > t0 + 30, (g.turn - t0, p.state, g.autopilot, [m.text for m in list(g.messages)[-8:]])
-    ps.on_key(Key(char="A"))
-    assert not g.autopilot, (p.body.conscious, p.state, [m.text for m in list(g.messages)[-10:]],
-                             {k: round(v) for k, v in p.body.hp.items()}, round(p.body.blood), p.body.pain)
-    # succession: the war goes on
-    ps.on_key(Key(char="A"))
-    hit_actor(g, p, 999, "gunshot", None, "a test", part="head")
-    assert not p.alive and g.player is not p and g.player.alive and not g.game_over
-    assert not g.autopilot and len(g.lives) == 1 and g.player.side == p.side
-    assert not p.is_player and g.player.is_player
-    _turns(g, 20)
-    fa.settings["succession"] = "choose"
+    d._check_task(g, t)
+
+
+def test_the_orders_book_holds_several_orders_with_who_gave_them_and_what_follows():
+    import tcod
+    from fow.constants import SCREEN_H, SCREEN_W
+    from fow.orders import book
+    from fow.play import Key
+    g = field()
+    ps = play(g)
+    p = g.player
+    sergeant = man(g, 12, 10, rank=3)
+    g.duty.give(g, "dig", sergeant)
+    g.duty.give(g, "scout", sergeant, (p.x + 10, p.y), leg="out")
+    g.update_orders(force=True)
+    duties = [o for o in book(g) if o["key"].startswith("duty:")]
+    assert len(duties) == 2 and all(sergeant.last_name in o["who"] and o["reward"] and o["penalty"] for o in duties)
+    ps.on_key(Key(char="T"))
+    screen = ps.app.states[-1]
+    assert type(screen).__name__ == "OrdersState"
+    screen.render(tcod.console.Console(SCREEN_W, SCREEN_H, order="F"))
+    screen.on_key(Key(sym=tcod.event.KeySym.ESCAPE))
+    assert ps.app.states[-1] is ps
+
+
+def test_a_failed_order_is_extra_duty_at_the_next_base_and_three_are_a_fine_that_taking_ground_does_not_wipe():
+    from fow import base as BASE
+    from fow.entities import Item
+    g = field()
+    p = g.player
+    sergeant = man(g, 12, 10, rank=3)
+    p.invent.slots["melee"] = Item("shovel")            # (he had the means)
+    g.seen_enemies = lambda within=35: False            # (and no enemy near for an excuse)
+    _fail_a_duty(g, sergeant)
+    assert g.duty.strikes == 1 and BASE._state(g).get("fatigues", 0) > 0 and not BASE._state(g).get("fine_days")
+    _fail_a_duty(g, sergeant)
+    _fail_a_duty(g, sergeant)
+    assert g.duty.strikes == 3 and BASE._state(g).get("fine_days")
+    objective(g, p.x, p.y)
+    g.command.on_objective(g, 0, p.side)
+    assert g.command.career["objectives"] == 1
+    assert g.duty.strikes == 3 and BASE._state(g).get("fine_days")
+
+
+def test_notable_units():
+    """Serve in a famous division: its real regiments on your papers, its real commander above you."""
+    import random
+    from fow.data.nations import unit_designation
+    from fow.data.notable import NOTABLE, division
+    from fow.hierarchy import Hierarchy
+    for k, d in NOTABLE.items():
+        assert d["theatres"] and all(t in THEATRES for t in d["theatres"]), k
+        assert any(n == d["nation"] for t in d["theatres"] for side in THEATRES[t]["sides"].values()
+                   for n, _w in side), k
+    g = Game("omaha44", "usa", role="rifleman", seed=3, setup={"battlefield": "standard", "unit": "notable:us_1id"})
+    p = g.player
+    assert p.unit.endswith("1st Infantry Division") and any(r in p.unit for r in NOTABLE["us_1id"]["regiments"])
+    chain = " ".join(w for _post, w in Hierarchy().chain_lines(g, p))
+    assert "Huebner" in chain
+    rng = random.Random(1)
+    for _ in range(20):
+        u = unit_designation(rng, "ussr", ["13th Guards Rifle Division"])
+        assert any(r in u for r in NOTABLE["su_13gd"]["regiments"])
+    assert division(NOTABLE["de_gd"], "france40") == "Infanterie-Regiment Großdeutschland"
+
+
+# ============================================================================ agents
+def test_an_agent_starts_with_a_career_and_a_cover_that_fits_his_kit():
+    """In plain clothes: a name, the papers for it, nothing that says soldier.  Dropped in uniform: none of that."""
+    import tcod
+    from fow import agents as AG
+    from fow.constants import SCREEN_H, SCREEN_W
+    from fow.ui import StatusState
+    for seed in (1, 2, 3, 4):
+        g = Game("bocage44", "uk", role="agent", seed=seed,
+                 setup={"battlefield": "standard", "scenario": "agent", "seamless": False})
+        p = g.player
+        cv = AG.cover(g)
+        assert cv["career"] in AG.CAREERS and g.mission["kind"] == "agent" and g.mission["career"] == cv["career"]
+        if AG.CAREERS[cv["career"]].get("uniform"):
+            assert cv["name"] is None and cv["papers"] == [] and not p.ai.get("disguise")
+        else:
+            assert cv["name"] and p.ai.get("disguise")
+            assert not any(i.t.tool == "dogtags" for i in p.inv)
+            assert all(any(i.tid == x for i in p.inv) for x in cv["papers"])
+            assert any(i.t.tool == "papers" for i in p.inv)
+        ss = StatusState(FakeApp(), g)
+        ss.page = ss.PAGES.index("cover")
+        ss.render(tcod.console.Console(SCREEN_W, SCREEN_H, order="F"))
+
+
+def _agent(**kw):
+    """An agent alone on the field with his set."""
+    from fow.entities import Item
+    g = field(nation="uk", role="agent", **kw)
+    g.player.invent.hands = Item("paraset")
+    return g
+
+
+def test_a_timed_charge_hides_its_fuse_so_nobody_runs_from_it():
+    from fow import actions as A
+    from fow.entities import Item
+    g = field()
+    p = g.player
+    p.invent.slots["pack"] = Item("backpack")
+    plain = p.add_item(Item("pe_808"))
+    A.place_charge(g, p, plain, p.x + 1, p.y)
+    assert not g.explosives[-1].get("hidden") and g.explosive_danger(p.x, p.y, 4) is not None
+    g.explosives.clear()
+    assert p.add_item(Item("time_pencil")) is not None
+    A.place_charge(g, p, p.add_item(Item("pe_808")), p.x + 1, p.y)
+    e = g.explosives[-1]
+    assert e["fuse"] > 300 and e.get("hidden") and g.explosive_danger(p.x, p.y, 4) is None
+
+
+def test_a_drop_comes_from_a_real_squadron_and_only_onto_lights():
+    from fow import agents as AG
+    from fow.entities import Item
+
+    def night(torch):
+        """The aircraft's run over the field, you beside it with a torch or without: the drop, what lies on
+        the ground after, and the squadron that flew it."""
+        g = field(nation="uk", role="agent", hour=1)
+        p = g.player
+        put(g, p, 32, 24)
+        for i in [i for i in p.inv if i.t.tool in ("torch", "sphone")]:
+            p.remove_item(i)
+        if torch:
+            p.invent.hands = Item("signal_torch")
+        d = AG.schedule_drop(g, (30, 24), g.turn + 70)
+        until(g, lambda: d["state"] not in ("waiting", "flying"), 600)
+        stores = [it for its in g.map.items.values() for it in its if (it.data or {}).get("drop") == d["id"]]
+        return d, stores, next(q for q in g.support.fires.squadrons if q.id == d["squadron"])
+    d, stores, q = night(torch=False)
+    assert d["state"] == "no_lights" and not stores
+    assert q.at.role == "transport" and q.sorties == 1      # (it came, all the same)
+    d, stores, q = night(torch=True)
+    assert d["state"] == "dropped" and len(stores) == d["n_items"] > 0 and q.sorties == 1
+
+
+def test_a_report_goes_out_over_the_wireless_and_too_long_on_the_air_brings_the_detector_car():
+    from fow import agents as AG
+    g = _agent()
+    ps = play(g)
+    st = AG._state(g)
+    AG.radio_choice(ps, "report")
+    assert st["tx"]["left"] == AG.TX_TIME["report"]
+    until(g, lambda: st["sent"] == 1, AG.TX_TIME["report"] + 5)
+    assert st["tx"] is None and st["hunt"] is None and 0 < st["df"] < AG.DF_ALARM
+    st["df"] = AG.DF_ALARM - 5                          # (they nearly have the bearing)
+    AG.radio_choice(ps, "report")
+    until(g, lambda: st["hunt"] is not None, 20)
+    hunters = next(q for q in g.squads if q.id == st["hunt"]["squad"])
+    assert hunters.side != g.player.side and tuple(hunters.order.target) == g.player.pos
+    assert any(v.ai.get("df_van") for v in hunters.vehicles)
+
+
+def test_no_set_no_message():
+    from fow import agents as AG
+    g = _agent()
+    ps = play(g)
+    g.player.invent.hands = None
+    assert not AG.has_wireless(g.player)
+    AG.radio_choice(ps, "report")
+    assert AG._state(g)["tx"] is None
+
+
+# ============================================================================ dying, and carrying on
+def _lethal(g, a):
+    from fow.combat import hit_actor
+    hit_actor(g, a, 999, "gunshot", None, "a test", part="head")
+
+
+def test_succession_the_war_goes_on_as_someone_else_until_the_lives_run_out():
+    g = field()
+    ps = play(g, succession="on", succession_rule="squad", succession_side="own", succession_lives=0)
+    first = g.player
+    mates = [man(g, 11 + i, 10, squad=first.squad) for i in range(3)]
+    stranger = man(g, 10, 12)                           # nearer than some of them, but not of the section
+    _lethal(g, first)
     second = g.player
-    hit_actor(g, second, 999, "gunshot", None, "a test", part="head")
-    assert g.__dict__.get("succession_pending") and not g.game_over
+    assert not first.alive and not first.is_player and second.is_player and second is mates[0]
+    assert not g.game_over and len(g.lives) == 1
+    # asked to choose: the game waits on a list, and takes the one picked
+    ps.app.settings["succession"] = "choose"
+    _lethal(g, second)
+    assert g.succession_pending and not g.game_over
     ps.anim = ps.anim_next = 0
     ps.tick()
     assert ps.popups
     ps.popup_select()
-    assert g.player is not second and g.player.alive and len(g.lives) == 2
-    fa.settings["succession_lives"] = 2
-    hit_actor(g, g.player, 999, "gunshot", None, "a test", part="head")
-    assert g.game_over                                        # (out of lives)
+    third = g.player
+    assert third.alive and third in mates[1:] + [stranger] and len(g.lives) == 2
+    ps.app.settings["succession_lives"] = 2
+    _lethal(g, third)
+    assert g.game_over                                  # (out of lives)
+
+
+# ============================================================================ waiting
+def _steady_frames():
+    """A frame clock that ticks a millisecond a look: how many turns fit in a frame is then the code's doing,
+    not the machine's."""
+    import itertools
+    from unittest.mock import patch
+    ticks = itertools.count()
+    return patch("fow.play.time.perf_counter", new=lambda: next(ticks) * .001)
+
+
+def _frames(ps, limit=400):
+    """Frames of the interface until the wait is over: how many it took."""
+    n = 0
+    while ps.auto_wait > 0 and n < limit:
+        ps.anim = ps.anim_next = 0
+        ps.tick()
+        n += 1
+    return n
+
+
+def test_the_wait_menu_goes_by_the_watch_or_by_feel():
+    from fow.entities import Item
+    g = field()
+    ps = play(g)
+    p = g.player
+    for i in [i for i in p.inv if i.t.tool == "watch"]:
+        p.remove_item(i)
+
+    def offered():
+        ps.popups = []
+        ps.cmd_wait()
+        return [o[1] for o in ps.popups[-1].options]
+    by_feel = offered()
+    assert ("time", 1200) in by_feel and ("time", 900) not in by_feel
+    assert p.add_item(Item("watch")) is not None
+    by_watch = offered()
+    assert ("time", 900) in by_watch and ("time", 1200) not in by_watch
+    assert {"event", "dark", "orders"} <= {v[0] for v in by_watch if isinstance(v, tuple)}     # (it is noon)
+
+
+def test_a_wait_simulates_every_second_many_to_a_frame_and_ends_on_time():
+    g = field()
+    ps = play(g)
+    with _steady_frames():
+        t0 = g.turn
+        ps.begin_wait("time", 300)
+        frames = _frames(ps)
+        assert g.turn - t0 == 300 and ps.wait is None and frames < 100
+        t0 = g.turn
+        ps.cmd_rest()                                   # z: a minute
+        _frames(ps)
+        assert g.turn - t0 == 60
+
+
+def test_new_orders_end_a_wait():
+    g = field()
+    ps = play(g)
+    sergeant = man(g, 12, 10, rank=3)
+    g.duty.next_task = 10 ** 9                          # (he thinks of nothing for you himself)
+    with _steady_frames():
+        t0 = g.turn
+        ps.begin_wait("event", 3600)
+        for _ in range(3):
+            ps.tick()
+        waited = g.turn - t0
+        assert ps.auto_wait > 0 and waited > 100        # (nothing happening: it goes on)
+        g.duty.give(g, "dig", sergeant)
+        _frames(ps, 40)
+        assert ps.auto_wait == 0 and g.turn - t0 <= waited + 5
+
+
+def test_aboard_a_quiet_ship_z_lets_the_hours_go_by():
+    from fow import shipboard as SB
+    from fow.play import Key
+    g = _carrier(seed=3, scenario="sea:convoy")
+    ps = play(g)
+    assert SB.quiet(g)
+    ps.on_key(Key(char="Z"))
+    pop = ps.popups[-1]
+    pop.sel = next(i for i, o in enumerate(pop.options) if o[1] == "ship")
+    ps.popup_select()
+    assert ps.ff_until >= g.turn + 3600
+
+
+# ============================================================================ finding the way, and seeing
+def test_walk_through_unseen_ground():
+    """Click on ground you haven't seen, behind the hedges: the walk tries it, goes round what it finds in
+    the way, and gets there."""
+    g = field(80, 48)
+    ps = play(g)
+    p, m = g.player, g.map
+    m.fill(20, 0, 21, 48, "hedge")                      # a hedge across the field, its gap in plain view
+    m.set(20, 30, "grass")
+    m.fill(40, 0, 41, 48, "wall_stone")                 # and behind it a wall he cannot know of, its gate far south
+    m.set(40, 44, "grass")
+    m.refresh()
+    m.explored[:] = False
+    g.player_fov()
+    target = (60, 10)
+    assert m.explored[20, 30] and not m.explored[40, 44] and not m.explored[target] and ps.start_travel(*target)
+    for _ in range(5):                                  # (a walk stopped by what it finds is taken up again)
+        for _ in range(600):
+            if not ps.travel_path:
+                break
+            ps.anim = ps.anim_next = ps.auto_wait = 0
+            ps.mark_interrupt()
+            ps.tick()
+        if max(abs(p.x - target[0]), abs(p.y - target[1])) <= 1 or not ps.start_travel(*target):
+            break
+    assert max(abs(p.x - target[0]), abs(p.y - target[1])) <= 1 and m.explored[40, 44]
 
 
 def test_sight_lines_compiled_match():
     """The compiled look-round (numba) sees exactly what the one-line-at-a-time path sees."""
-    import math
     import numpy as np
     from fow import fastpath as FP
     from fow import senses as S
     from fow.relief import body_height, elevation, eye_height, flat
     if not FP.lines_ready():
         return                                    # (no numba: only the one path exists)
-    n = bad = 0
-    for th, nat in (("kursk43", "ussr"), ("stalingrad42", "germany")):
-        g = Game(th, nat, seed=5, setup={"battlefield": "standard"})
-        _turns(g, 40)
-        m = g.map
-        m.smoke[:] = 0
-        m.update_see(force=True)
-        for a in [x for x in g.actors if x.alive and x.vehicle is None and not getattr(x, "z", 0)][:60]:
-            es = [e for e in g.actors if e.side != a.side and e.alive and not getattr(e, "z", 0) and
-                  math.hypot(e.x - a.x, e.y - a.y) < 70][:30]
-            if not es:
-                continue
-            ok = FP.sight_lines(m.see, m.high(), elevation(m), not flat(m), a.x, a.y, eye_height(a), S._high(a),
-                                np.array([e.x for e in es], np.int64), np.array([e.y for e in es], np.int64),
-                                np.array([body_height(e) for e in es], np.float64),
-                                np.array([S._high(e) for e in es], np.bool_))
-            for e, v in zip(es, ok):
-                n += 1
-                bad += bool(v) != bool(S._sight_line(g, a, e))
-    assert n > 500 and bad == 0
+    rng = np.random.default_rng(5)
+    g = field(120, 80)
+    m = g.map
+    for key, n in (("wall_stone", 40), ("hedge", 60), ("corn", 500), ("tree", 60)):
+        for x, y in zip(rng.integers(0, m.w, n), rng.integers(0, m.h, n)):
+            m.set(int(x), int(y), key)
+    m.refresh()
+    xs, ys = np.meshgrid(np.arange(m.w), np.arange(m.h), indexing="ij")
+    m.elev = (6 * np.sin(xs / 9.0) * np.cos(ys / 7.0) + 6).astype(np.float32)        # rolling ground
+    m.update_see(force=True)
+    spots = [(int(x), int(y)) for x, y in zip(*np.nonzero(m.walk)) if (x, y) != g.player.pos]
+    spots = [spots[i] for i in rng.permutation(len(spots))[:100]]
+    ours = [man(g, x, y) for x, y in spots[:50]]
+    theirs = [enemy(g, x, y) for x, y in spots[50:]]
+    for i, a in enumerate(ours + theirs):
+        a.stance = i % 3                              # standing, crouching, lying
+    assert not flat(m)
+    n = seen = bad = 0
+    # (one way only: asked both ways, the one-line path answers the second from what it kept of the first,
+    # though a man's eye and his body are not quite the same height)
+    for a in ours:
+        es = [e for e in theirs if math.hypot(e.x - a.x, e.y - a.y) < 70]
+        ok = FP.sight_lines(m.see, m.high(), elevation(m), True, a.x, a.y, eye_height(a), S._high(a),
+                            np.array([e.x for e in es], np.int64), np.array([e.y for e in es], np.int64),
+                            np.array([body_height(e) for e in es], np.float64),
+                            np.array([S._high(e) for e in es], np.bool_))
+        for e, v in zip(es, ok):
+            n += 1
+            seen += bool(v)
+            bad += bool(v) != bool(S._sight_line(g, a, e))
+    assert n > 1500 and n // 10 < seen < n - n // 10 and bad == 0, (n, seen, bad)
 
 
-def test_squad_tactics():
-    """Being shot at is contact; the section leader calls the machine gun; a tank waits for its infantry."""
+# ============================================================================ section and tank tactics
+def test_being_shot_at_is_contact():
     from fow import ai as AI
     from fow.combat import suppress_line
-    g = Game("bocage44", "usa", seed=3, setup={"battlefield": "standard"})
-    for b in g.support.fires.batteries:
-        b.ammo = 0
-    sq = next(q for q in g.squads if q.side == g.player_side and q.kind == "rifle" and q.members and
-              q is not g.player.squad)
-    man = next(mm for mm in sq.members if mm.active)
+    g = field()
+    sq = section(g, 20, 20)
+    a = sq.members[1]
     sq.last_contact = -999
-    suppress_line(g, man.x + 30, man.y, man.x, man.y, 40, "axis" if man.side == "allies" else "allies")
-    assert man.ai.get("fired_on") and man.ai["fired_on"][:2] == (man.x + 30, man.y)
+    suppress_line(g, a.x + 30, a.y, a.x, a.y, 40, "axis")
+    assert a.ai["fired_on"][:2] == (a.x + 30, a.y)
     AI.squad_update(g, sq)
     assert sq.last_contact == g.turn and sq.__dict__.get("fired_from")
-    # fire control: an enemy machine gunner in view
-    mg = next(e for e in g.actors if e.side != sq.side and e.active and e.weapon is not None and
-              e.weapon.t.cat in ("lmg", "hmg"))
-    for mm in sq.members:
-        mm.visible = [mg]
-        mm.vis_turn = g.turn
-    sq.leader.skills["leadership"] = 9.0        # (a leader who knows his trade: a poor one names no target)
+
+
+def test_a_leader_who_knows_his_trade_puts_the_section_on_the_machine_gun():
+    from fow import ai as AI
     from fow.skills import refresh
+    g = field()
+    sq = section(g, 20, 20)
+    rifle = enemy(g, 36, 20)                            # nearer
+    mg = enemy(g, 44, 20, role="lmg_gunner")
+    assert mg.weapon.t.cat in ("lmg", "hmg")
+    for a in sq.members:
+        a.visible, a.vis_turn = [rifle, mg], g.turn
+    sq.leader.skills["leadership"] = 9.0                # (a poor one names no target)
     refresh(sq.leader)
     sq.rep.pop("mind", None)
     AI.designate(g, sq)
     assert sq.focus[0] == mg.id
-    assert AI.choose_target(g, man, [mg] + [e for e in g.actors if e.side == mg.side][:3]) is not None
-    # a tank far ahead of the riflemen going for the same place halts for them
-    tanks = [v for v in g.vehicles if v.squad is not None and v.squad.kind == "tank" and not v.dead]
-    assert tanks
-    tank = tanks[0]
-    inf = min((q for q in g.squads if q.side == tank.side and q.kind == "rifle" and q.anchor() is not None),
-              key=lambda q: max(abs(q.anchor()[0] - tank.x), abs(q.anchor()[1] - tank.y)))
-    for q in g.squads:                            # (only that one squad, 20 tiles behind the tank)
-        if q is not inf and q.side == tank.side and q.kind == "rifle":
-            q.gone = True
-    g.soldier_at.pop((inf.leader.x, inf.leader.y), None)
-    inf.leader.x, inf.leader.y = tank.x, max(0, tank.y - 20) if tank.y >= 20 else tank.y + 20
-    anc = inf.anchor()
-    ahead = (tank.x, tank.y + (tank.y - anc[1]) * 2)
-    tank.ai.pop("inf_wait", None)
-    tank.ai.pop("hit_turn", None)
+    assert AI.choose_target(g, sq.members[1], [rifle, mg]) is mg
+
+
+def test_a_tank_far_ahead_of_its_infantry_waits_for_them():
+    from fow import ai as AI
     from fow import judgement
-    judgement.side_mind(g, tank.side)["q"] = 8.0      # (a commander who knows it: a poor one sends them on alone)
-    assert AI.waits_for_infantry(g, tank, ahead)
-    tank.ai.pop("inf_wait", None)
-    assert not AI.waits_for_infantry(g, tank, anc)                # (going back toward them: no waiting)
+    g = field(100, 48)
+    section(g, 10, 20)                                  # the riflemen, twenty tiles behind
+    v = tank(g, 30, 20)
+    judgement.side_mind(g, v.side)["q"] = 8.0           # (a commander who knows it: a poor one sends them on alone)
+    assert AI.waits_for_infantry(g, v, (70, 20))
+    v.ai.pop("inf_wait", None)
+    assert not AI.waits_for_infantry(g, v, (10, 20))    # (going back toward them: no waiting)
+    v.ai.pop("inf_wait", None)
+    v.ai["hit_turn"] = g.turn                           # (and under fire she does not sit still for anyone)
+    assert not AI.waits_for_infantry(g, v, (70, 20))
 
 
+# ============================================================================ pictures, tiles and landmarks
 def test_interface_pictures():
     """Every picture the interface can ask for paints (the renderer hides a painter's error as a blank)."""
     from fow import icons as I
-    from fow.data.items import ITEMS
     from fow.data.nations import NATIONS
     from fow.entities import Item
     from fow.strategic import BIOME_GLYPH
@@ -1362,225 +1572,47 @@ def test_interface_pictures():
     assert n > 1000
 
 
-def test_machine_guns_pick_what_they_can_hurt():
-    """A vehicle's machine gun fires at men and at what its rounds go through - not at a buttoned-up tank."""
-    from fow import ai as AI
-    from fow.entities import Vehicle
-    g = Game("kursk43", "germany", seed=3, setup={"battlefield": "standard"})
-    mine = next(v for v in g.vehicles if v.side == g.player_side and v.vt.mgs and not v.dead)
-    idxs = [0]
-    enemy = "allies" if mine.side == "axis" else "axis"
-    nat = g.side_nation(enemy)
-    heavy = Vehicle("kv1" if nat == "ussr" else "m4_sherman", enemy, nat, mine.x + 12, mine.y)
-    heavy.buttoned = True
-    lorry = Vehicle("studebaker", enemy, nat, mine.x, mine.y + 10)
-    man = next(a for a in g.actors if a.side == enemy and a.active)
-    mg = ITEMS[mine.vt.mgs[0]]
-    if (mg.pen or 0) < 25:
-        assert AI.mg_can_hurt(mine, idxs, heavy) == 0          # sparks off the plate
-    assert AI.mg_can_hurt(mine, idxs, lorry) == 2
-    assert AI.mg_can_hurt(mine, idxs, man) == 2
-    heavy.buttoned = False
-    heavy.x, heavy.y = mine.x + 8, mine.y
-    assert AI.mg_can_hurt(mine, idxs, heavy) in (1, 2)          # a head out of the hatch, close enough
-
-
-def test_talk_trade_and_the_noise_of_war():
-    """Anyone near can be talked to - his life, his state, what he's seen, a trade; the wounded scream in their
-    own language and their mates shout their names; captures do not erase disciplinary records."""
-    from fow import people as PP
-    from fow import social as SO
-    from fow import talk as TK
-    from fow import base as BASE
-    from fow.combat import hit_actor
-    from fow.entities import Item
-    from fow.play import PlayState
-    fa = FakeApp()
-    g = Game("bocage44", "usa", role="rifleman", seed=5, setup={"battlefield": "standard"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
-    for b in g.support.fires.batteries:
-        b.ammo = 0
-    p = g.player
-    mate = next(m for m in p.squad.members if m is not p and m.active)
-    g.soldier_at.pop((mate.x, mate.y), None)
-    mate.x, mate.y = p.x + 1, p.y
-    g.soldier_at[(mate.x, mate.y)] = mate
-    lf = PP.life(mate)
-    assert lf["town"] and PP.life(mate) is lf                   # (the same man every time)
-
-    def choose(value):
-        pop = ps.popups[-1]
-        k = next(i for i, o in enumerate(pop.options) if o[1] == value)
-        pop.sel = k
-        ps.popup_select()
-    ps.popups = []
-    TK.open_talk(ps, mate)
-    choose("home")
-    assert any(lf["town"] in m.text for m in list(g.messages)[-40:])
-    ps.popups = []
-    TK.open_talk(ps, mate)
-    choose("state")
-    # a trade: he'll take cigarettes for a clip (a smoker's price)
-    mine = p.add_item(Item("cigarettes")) or p.find(lambda i: i.t.tool == "cigarettes") or Item("cigarettes")
-    his = next(i for i in mate.inv if PP.tradeable(mate, i))
-    assert PP.worth(g, mate, mine) > 0 and isinstance(PP.deal(g, mate, his, mine, 50), bool)
-    # the noise: a man hit in the leg cries out, and his buddy shouts his name
-    bd = PP.buddy(g, mate)
-    if bd is not None:
-        g.soldier_at.pop((bd.x, bd.y), None)
-        bd.x, bd.y = mate.x + 2, mate.y
-        g.soldier_at[(bd.x, bd.y)] = bd
-        bd.ai.pop("said", None)
-    mate.ai.pop("said", None)
-    hit_actor(g, mate, 30, "gunshot", None, "a test", part="l_leg")
-    assert mate.shout and mate.shout[0]
-    if bd is not None and bd.active:
-        assert PP.call_name(mate) in (bd.shout or ("",))[0]
-    e = next(a for a in g.actors if a.side != p.side and a.active)
-    e.ai.pop("said", None)
-    from fow.data.chatter import C, UNIVERSAL
-    from fow.data.phrases import lang
-    assert SO.say(g, e, "hit_bad", "scream", gap=0)
-    from fow import speechdir                # (the speech director draws from the larger set of the same key)
-    assert e.shout[0] in (C["hit_bad"].get(lang(e.nation)) or UNIVERSAL["hit_bad"]) or \
-        e.shout[0] in speechdir.pool(e.nation, "hit_bad")[0]                           # (in his own language)
-    # a failed order, then the objective taken: the slate is wiped
-    if p.find(lambda i: i.t.tool == "shovel") is None:
-        shovel = Item("shovel")
-        p.invent.slots["melee"] = shovel              # (put it in hand: the kit grid may be full by now)
-        shovel.where = "melee"
-    g.seen_enemies = lambda within=35: False
-    d = g.duty
-    from fow import tiles as _T
-    for _ in range(3):
-        d.give(g, "dig", p.squad.leader)
-        t = d._tasks()[-1]
-        tgt = t.get("target") or p.pos
-        if g.map.in_bounds(*tgt):
-            g.map.t[tgt] = _T.ID["grass"]
-        g.__dict__["_duty_threat"] = None
-        p.suppression = 0
-        p.hit_turn = -999
-        t["deadline"] = g.turn - 1
-        t["nagged"] = True
-        d._check_task(g, t)
-    assert d.strikes >= 3 and BASE._state(g).get("fine_days")
-    ob = g.map.objectives[0]
-    g.soldier_at.pop((p.x, p.y), None)
-    p.x, p.y = ob.x, ob.y
-    g.soldier_at[(p.x, p.y)] = p
-    g.command.on_objective(g, 0, p.side)
-    g.command.on_objective(g, 0, p.side)
-    assert d.strikes >= 3 and BASE._state(g).get("fine_days")
-
-
-def test_use_things_where_they_lie():
-    """A dressing on the ground, the dead man's morphine: used without picking them up first."""
-    from fow.combat import hit_actor
-    from fow.entities import Item
-    from fow.play import PlayState
-    fa = FakeApp()
-    g = Game("bocage44", "usa", role="rifleman", seed=5, setup={"battlefield": "standard"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
-    for b in g.support.fires.batteries:
-        b.ammo = 0
-    p = g.player
-    if p.vehicle is not None:                        # (riding a tank's hull: down first)
-        ps._vehicle_choice(p.vehicle, ("exit", None))
-    assert p.vehicle is None
-    for i in list(p.inv):
-        if i.t.kind == "medical":
-            p.remove_item(i)
-    g.map.add_item(p.x + 1, p.y, Item("bandage"))
-    hit_actor(g, p, 30, "gunshot", None, "a test", part="l_arm")
-    assert p.body.bleed_rate() > 0
-    ps.popups = []
-    ps.cmd_apply()
-    pop = ps.popups[-1]
-    k = next(i for i, o in enumerate(pop.options) if isinstance(o[1], tuple) and o[1][0] == "near" and
-             o[1][1].tid == "bandage")
-    pop.sel = k
-    ps.popup_select()
-    assert p.body.bleed_rate() == 0
-    assert not any(i.tid == "bandage" for i in g.map.items_at(p.x + 1, p.y))    # (used up, off the ground)
-
-
-def test_notable_units():
-    """Serve in a famous division: its real regiments on your papers, its real commander above you."""
-    from fow.data.nations import unit_designation
-    from fow.data.notable import NOTABLE, division
-    from fow.data.theatres import THEATRES
-    from fow.hierarchy import Hierarchy
-    import random
-    for k, d in NOTABLE.items():
-        assert d["theatres"] and all(t in THEATRES for t in d["theatres"]), k
-        assert any(n == d["nation"] for t in d["theatres"] for side in THEATRES[t]["sides"].values()
-                   for n, _w in side), k
-    g = Game("omaha44", "usa", role="rifleman", seed=3, setup={"battlefield": "standard", "unit": "notable:us_1id"})
-    p = g.player
-    assert p.unit.endswith("1st Infantry Division") and any(r in p.unit for r in NOTABLE["us_1id"]["regiments"])
-    chain = " ".join(w for _post, w in Hierarchy().chain_lines(g, p))
-    assert "Huebner" in chain
-    rng = random.Random(1)
-    for _ in range(20):
-        u = unit_designation(rng, "ussr", ["13th Guards Rifle Division"])
-        assert any(r in u for r in NOTABLE["su_13gd"]["regiments"])
-    assert division(NOTABLE["de_gd"], "france40") == "Infanterie-Regiment Großdeutschland"
-
-
-def test_landmarks_and_the_going():
-    """What you can't get through looks it (a rim and a shadow), what's slow says so, X tints the lot; and every
-    country has its landmarks to fight over - windmills, stations, châteaux, forts, shrines, lighthouses."""
-    import random
-    import numpy as np
-    from fow import floors, going, landmarks as L, sprites as S, tiles as T
-    from fow.mapgen import Gen
-    from fow.play import PlayState
-    from fow.render import draw_map, Camera
-    # every tile paints, and a tree stands out of the ground with a dark rim where the jungle lies flat
+def test_every_tile_paints_and_a_tree_stands_out_of_the_ground():
+    from fow import sprites as S, tiles as T
     for tid in range(T.NUM):
         assert S.paint_terrain(tid, tid % 4).shape == (64, 64, 4)
 
-    def rim(key):
+    def rim(key):                                       # the dark edge of a thing you can't walk through
         a = S.paint_terrain(T.ID[key], 0).astype(int)
         return int(((a[..., :3].sum(axis=2) < 70) & (a[..., 3] > 200)).sum())
     assert rim("tree") > 3 * max(1, rim("jungle")) and rim("palm") > rim("bamboo")
-    # the words, from the real costs
-    fa = FakeApp()
-    g = Game("kohima44", "uk", role="rifleman", seed=1, setup={"battlefield": "standard"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
-    m = g.map
 
-    def first(key):
-        # (the flattest one: the words count the slope too, and a jungle hillside is a struggle)
-        pts = np.argwhere(m.t == T.ID[key])
-        if not len(pts):
-            return None
-        best = min(pts, key=lambda p: int(m.cost_foot[p[0], p[1]]))
-        return (int(best[0]), int(best[1]))
-    for key, word in (("tree", "No way through"), ("jungle", "slow going"), ("cliff", "No way through")):
-        at = first(key)
-        if at is not None:
-            text, _col = going.words(g, *at)
-            assert word.lower() in text.lower() and (key != "jungle" or "can't see" in text), (key, text)
-    at = first("jungle")
-    if at is not None:
-        m.explored[at] = m.visible[at] = True
-        fa.show_numbers = True
-        assert any("\u00d7" in ln for ln, _c in ps.describe_tile(*at)[0])
-    col, a = going.tint(g, slice(0, m.w), slice(0, m.h))
-    assert (a[~m.walk] >= 0.5).all() and a[m.walk & (m.cost_foot <= 100)].max() == 0
+
+def test_the_going_says_what_stops_you_and_what_slows_you_and_x_tints_the_lot():
+    import tcod
+    from fow import going
+    from fow.render import Camera, draw_map
+    g = field()
+    ps = play(g)
+    m = g.map
+    for x, key in ((20, "tree"), (22, "jungle"), (24, "cliff")):
+        m.set(x, 10, key)
+    m.refresh()
+    m.visible[:] = m.explored[:] = True
+    assert going.words(g, 16, 10) is None               # open grass: nothing to say
+    assert going.words(g, 20, 10)[1] == going.words(g, 24, 10)[1] == going.BLOCKED
+    assert going.words(g, 22, 10)[1] in (going.SLOW, going.STRUGGLE)
+    ps.app.show_numbers = True
+    assert any("×" in ln for ln, _c in ps.describe_tile(22, 10)[0])      # (how many times as long)
+    _col, a = going.tint(g, slice(0, m.w), slice(0, m.h))
+    assert (a[~m.walk] >= 0.5).all() and a[m.walk & (m.cost_foot <= 100)].max() == 0 and a[22, 10] > 0
     ps.cmd_going()
     assert ps.going_on()
-    import tcod
-    con = tcod.console.Console(80, 50, order="F")
-    draw_map(con, g, Camera(), 0, going=True)
+    draw_map(tcod.console.Console(80, 50, order="F"), g, Camera(), 0, going=True)
     ps.cmd_going()
     assert not ps.going_on()
-    # landmarks by country: each map gets a few, and they're the objectives
+
+
+def test_every_country_generates_its_own_landmarks_to_fight_over():
+    """Windmills, stations, châteaux, forts, shrines, lighthouses: each map gets a few, and they're objectives."""
+    import random
+    from fow import floors, landmarks as L, tiles as T
+    from fow.mapgen import Gen
     want = {("farmland", "summer", "fr"): ("the windmill", "the station", "the halt", "the château", "the cemetery",
                                            "the water tower", "the brickworks", "the radar station",
                                            "the landing strip", "the railway line", "the railway cutting"),
@@ -1595,8 +1627,7 @@ def test_landmarks_and_the_going():
                         fort=1, lang=lang, east=lang == "ru", theatre="x", roads=["N", "S"], installations=[])
             gen = Gen(spec)
             mp = gen.run()
-            pois = [p[0] for p in gen.poi]
-            found += any(any(n in q for n in names) for q in pois)
+            found += any(any(n in q for n in names) for q, *_ in gen.poi)
             assert mp.objectives
         assert found >= 3, (b, lang)
     # a lighthouse on the bluff above a beach; towers you climb have open tops
@@ -1609,124 +1640,6 @@ def test_landmarks_and_the_going():
     assert L.lighthouse(gen) and any(bb[4] == "lighthouse" for bb in gen.m.buildings)
     assert {"lighthouse", "tower", "keep"} <= floors.OPEN_TOP
     assert T.ID["oil_tank"] in T.EXPLODE and not T.WALK[T.ID["boxcar"]] and T.WALK[T.ID["platform"]]
-
-
-def test_waiting_goes_quickly():
-    # Exercise batching against a deterministic frame clock, with every real
-    # world turn still running. CI hardware speed belongs in benchmarks, not
-    # this assertion about how the waiting loop batches and interrupts turns.
-    import itertools
-    from unittest.mock import patch
-    ticks = itertools.count()
-    with patch('fow.play.time.perf_counter', new=lambda: next(ticks)*.001):
-        _check_waiting_goes_quickly()
-
-
-def _check_waiting_goes_quickly():
-    """Z: a set time, until something happens, until orders - every second simulated, many to a frame; a new
-    order stops it; without a watch the choices go by feel; aboard a quiet ship Z lets the hours go by."""
-    from fow.play import Key, PlayState
-    from fow.skysea_exit import to_land
-    fa = FakeApp()
-    g = Game("bocage44", "usa", role="rifleman", seed=3, setup={"battlefield": "standard"})
-    ps = PlayState(fa, g)
-    fa.states = [ps]
-    p = g.player
-    g.map = None
-    to_land(g, next(s for s in g.strategic.sectors() if s.control == p.side and s.installs(p.side, "motor_pool")))
-    ps.popups = []
-    ps.cmd_wait()
-    labels = [o[0] for o in ps.popups[-1].options]
-    assert ("15 minutes" in labels) == (p.has_tool("watch") is not None)
-    assert any("new orders" in lab for lab in labels) and any(k in " ".join(labels) for k in ("first light", "dark"))
-    ps.popups[-1].sel = 1                          # five minutes / a few minutes
-    ps.popup_select()
-    t0, frames = g.turn, 0
-    while ps.auto_wait > 0 and frames < 300:
-        ps.anim, ps.anim_next = 0, 0
-        ps.tick()
-        frames += 1
-    assert ps.auto_wait == 0 and ps.wait is None
-    assert g.turn - t0 >= 20 and (g.turn - t0) / max(1, frames) > 3, (g.turn - t0, frames)
-    # new orders end a wait
-    ps.begin_wait("event", 3600)
-    ps.tick()
-    sup = next(a for a in g.actors if a.side == p.side and a.alive and a is not p and a.rank > p.rank)
-    g.duty.give(g, "dig", sup)
-    for _ in range(40):
-        if ps.auto_wait <= 0:
-            break
-        ps.anim, ps.anim_next = 0, 0
-        ps.tick()
-    assert ps.auto_wait == 0 and any("New orders" in m.text or "catches your attention" in m.text
-                                     for m in list(g.messages)[-6:])
-    # z: a minute
-    t0 = g.turn
-    ps.cmd_rest()
-    while ps.auto_wait > 0:
-        ps.anim, ps.anim_next = 0, 0
-        ps.tick()
-    assert 0 < g.turn - t0 <= 61
-    # aboard a quiet ship, Z is the long fast-forward again
-    g2 = Game("okinawa45", "usa", role="sailor", seed=3,
-              setup={"battlefield": "standard", "service": "navy", "scenario": "sea:convoy"})
-    fa2 = FakeApp()
-    ps2 = PlayState(fa2, g2)
-    fa2.states = [ps2]
-    ps2.on_key(Key(char="Z"))
-    assert ps2.__dict__.get("ff_until") or ps2.popups
-
-
-def test_parked_aircraft_are_full_size():
-    """Aircraft on the ground are as big as they were (a B-17 sixteen tiles across), each tile the part it is;
-    they're named when you look, kept with the sector when you leave it - and so are the hills and the floors."""
-    import random
-    import numpy as np
-    from fow import parked as PK, tiles as T
-    from fow import shipyard as SY
-    from fow.skysea import Ship
-    from fow.skysea_exit import to_land
-    assert PK.box("bf109", 0) == (5, 5) and PK.box("b17", 0)[0] >= 15 and PK.box("f6f", 1, True) == (5, 3)
-    S, L, g = PK.grid("he111")
-    flat = [c for row in g for c in row]
-    assert flat.count("ac_engine") >= 4 and flat.count("ac_body") >= L - 1 and flat.count("ac_wing") >= 6
-    # an airfield behind our lines
-    g = Game("bocage44", "usa", role="rifleman", seed=3, setup={"battlefield": "standard"})
-    p = g.player
-    s0 = next(s for s in g.strategic.sectors() if s.control == p.side and s.installs(p.side, "motor_pool"))
-    s0.installations = [["airfield", p.side, True]]
-    s0.saved = None
-    g.map = None
-    to_land(g, s0)
-    m = g.map
-    recs = m.__dict__.get("parked") or []
-    assert len(recs) >= 3
-    rec = recs[0]
-    assert rec["w"] * rec["h"] >= 20 and rec["model"] not in PK.CARRIER_OK      # (no carrier types ashore in France)
-    parts = PK.cells(rec["model"], rec["x"], rec["y"], rec["facing"], rec["folded"])
-    assert all(T.DEFS[int(m.t[x, y])].key == k for x, y, k in parts)
-    bx, by = next((x, y) for x, y, k in parts if k == "ac_body")
-    assert "parked" in PK.describe(m, bx, by) and not T.WALK[m.t[bx, by]]
-    wx, wy = next(((x, y) for x, y, k in parts if k == "ac_wing"), (None, None))
-    if wx is not None:
-        assert T.WALK[m.t[wx, wy]] and T.COST[m.t[wx, wy]] > 150
-    # it burns: a fuselage destroyed goes up and leaves a wreck
-    from fow.combat import damage_tile
-    damage_tile(g, bx, by, 10000)
-    assert T.DEFS[int(m.t[bx, by])].key == "ac_wreck" and g.pending_explosions
-    # leave the sector and come back: the aircraft, the hills and the floors are all still there
-    elev = m.elev.copy()
-    storeys = dict(m.__dict__.get("storeys") or {})
-    g._save_map()
-    m2 = g._load_map(s0)
-    assert len(m2.__dict__.get("parked") or []) == len(recs)
-    assert np.allclose(m2.elev, elev) and dict(m2.__dict__.get("storeys") or {}) == storeys
-    # a carrier's flight deck: the air group spotted aft, wings folded
-    ship = Ship("essex", "allies", "usa", 0, 0, 0, rng=random.Random(1))
-    decks, _order, _fr = SY.build(ship, random.Random(2))
-    fl = decks["flight"].map.__dict__.get("parked") or []
-    assert len(fl) >= 12 and all(r["folded"] or r["model"] == "sbd" for r in fl)
-    assert any(r["model"] in ("sbd", "sb2c") for r in fl) and any(r["model"] == "tbf" for r in fl)
 
 
 if __name__ == "__main__":

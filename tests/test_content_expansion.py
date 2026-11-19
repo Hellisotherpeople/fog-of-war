@@ -1,36 +1,26 @@
-"""More of the war: the added arms, SS formations, historical sites, tableaux and the drill.
-
-    python -m pytest tests/test_content_expansion.py
-"""
+"""More of the war: the added arms, SS formations, historical sites, tableaux and the drill."""
 from __future__ import annotations
 
-import os
-import sys
+from scene import Game, field, play
 
-from test_smoke import Game, FakeApp  # noqa: F401  (isolated saves and headless SDL first)
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from fow import icons  # noqa: E402
-from fow.data.items import ITEMS  # noqa: E402
-from fow.data.notable import NOTABLE  # noqa: E402
-from fow.play import PlayState  # noqa: E402
+from fow import icons
+from fow.data.items import ITEMS
+from fow.data.notable import NOTABLE
+from fow.entities import Item
 
 
 def test_late_war_arms_exist_and_draw():
-    for tid in ("avt40", "dt29", "mp41r", "stg45", "type2_smg", "mas40", "f4u" if "f4u" in ITEMS else "m1917_enfield"):
+    for tid in ("avt40", "dt29", "mp41r", "stg45", "type2_smg", "mas40", "m1917_enfield"):
         assert tid in ITEMS
-        from fow.entities import Item
         assert icons.item_key(Item(tid))
 
 
 def test_ss_formations_are_their_own_service():
     for k in ("de_lssah", "de_hj", "de_dasreich", "de_char"):
         assert NOTABLE[k]["service"] == "ss"
-    g = Game("bocage44", "germany", "rifleman", seed=1,
-             setup={"battlefield": "standard", "scenario": "front", "service": "army", "unit": "notable:de_hj"})
-    assert g.player.service == "ss"
-    assert "Hitlerjugend" in g.player.unit
+    g = field(nation="germany", scenario="front", service="army", unit="notable:de_hj")
+    assert g.player.service == "ss"                     # (the formation decides it, whatever was asked for)
+    assert NOTABLE["de_hj"]["div"] in g.player.unit
 
 
 def test_historical_sites_and_tableaux_build():
@@ -50,10 +40,9 @@ def test_historical_sites_and_tableaux_build():
 
 
 def test_drill_runs_its_lessons():
-    from fow.entities import Item
     g = Game("bocage44", "usa", "rifleman", seed=7,
              setup={"battlefield": "standard", "scenario": "drill", "drill": "basic", "service": "army"})
-    ps = PlayState(FakeApp(), g)
+    ps = play(g)
     p, d = g.player, g.drill
     assert g.setup.get("seamless") is False
     assert len([a for a in g.actors if a.ai.get("drill_target")]) == 3
@@ -89,7 +78,7 @@ def test_drill_runs_its_lessons():
     ps.inv_screen = None
     g.drill_map = True
     d.update(ps)
-    target = next(a for a in g.actors if a.ai.get("drill_target"))
+    target = next(a for a in g.actors if a.ai.get("drill_target"))      # (three of them stand there: counted above)
     p.x, p.y = target.x, target.y
     d.update(ps)
     assert d.done and ps.popups
@@ -98,4 +87,7 @@ def test_drill_runs_its_lessons():
 def test_drill_role_trial_has_its_own_lesson():
     g = Game("bocage44", "usa", "medic", seed=8,
              setup={"battlefield": "standard", "scenario": "drill", "drill": "role", "service": "army"})
-    assert any("instructor" in text for text, _ in g.drill.steps)
+    from fow.drill import BASIC, ROLE_TRIALS
+    lessons = [text for text, _check in g.drill.steps]
+    assert len(lessons) == len(BASIC) + len(ROLE_TRIALS["medic"])
+    assert all(text in lessons for text, _check, _stage in ROLE_TRIALS["medic"])

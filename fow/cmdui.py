@@ -456,7 +456,7 @@ def choose_target(ps, kind, squads, cb, start, label=None, cmd=False):
     g = ps.game
     props = proposals(g, kind, squads, start)
     mode_data = {"cb": cb, "cmd": cmd, "label": label or ORDER_TEXT.get(kind, kind),
-                 "props": [q[1] for q in props]}
+                 "props": [q[1] for q in props], "kind": kind, "squads": list(squads)}
     if not props:
         ps.enter_mode("order_target", start, mode_data)
         return

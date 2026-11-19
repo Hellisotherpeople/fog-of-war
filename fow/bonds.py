@@ -61,7 +61,7 @@ def new_man(game, a, sq, why="replacement", green=True) -> None:
     p = game.player
     if p is not None and sq is p.squad:
         game.msg(f"A replacement comes up to the section: {' '.join([a.rank_short, a.name])}. "
-                 f"He's green. Nobody's spoken to him yet.", "info")
+                 f"{a.He}'s green. Nobody's spoken to {a.him} yet.", "info")
 
 
 def settle(game, a) -> None:
@@ -75,7 +75,7 @@ def settle(game, a) -> None:
         a.morale = min(100.0, a.morale + 8)
         p = game.player
         if p is not None and sq is p.squad:
-            game.msg(f"{a.last_name} isn't the new man any more. He's one of the section.", "good")
+            game.msg(f"{a.last_name} isn't the new {a.man} any more. {a.He}'s one of the section.", "good")
 
 
 def replacements(game, sq, most=5) -> int:

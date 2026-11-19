@@ -1,12 +1,14 @@
-"""Spoken dialogue remains readable without tying the interface to the simulation clock."""
+"""Spoken dialogue remains readable without tying the interface to the simulation clock - and a bubble you
+can read is a line you can hear, unless it is visibly marked as unvoiced."""
 import pickle
+from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
 import numpy as np
 import tcod
 
-from test_command_realism import scene, soldier
-from test_smoke import FakeApp
+from scene import command_field, soldier
+from scene import FakeApp
 from fow import speech
 from fow.audio import Audio, SR
 from fow.constants import SCREEN_H, SCREEN_W, VIEW_H, VIEW_W
@@ -19,8 +21,31 @@ def console_text(con):
     return "\n".join("".join(chr(c) for c in row) for row in con.ch.T)
 
 
+def deviceless(clip=None):
+    """The real voice policy with no device, subprocess, model download or cloud dependency."""
+    audio = Audio.__new__(Audio)
+    audio.settings, audio.enabled = {}, True
+    audio.voice_wait, audio.voice_until = [], []
+    bank = Mock()
+    bank.request.return_value = bank.vocal.return_value = clip
+    audio._bank = Mock(return_value=bank)
+    audio.play = Mock()
+    return audio, bank
+
+
+@contextmanager
+def clock(now):
+    """One wall clock for the screen and the speakers."""
+    with patch("fow.audio.time.time", return_value=now), patch("fow.speech.time.monotonic", return_value=now):
+        yield
+
+
+def voices(g):
+    return [e for e in g.audio_events if e[0] == "voice"]
+
+
 def test_speech_is_readable_after_many_turns_with_sound_disabled_and_then_expires():
-    g = scene()
+    g = command_field()
     a = soldier(g, 12, 10)
     app = FakeApp()
     app.settings.update(sound=False, voices=False)
@@ -42,43 +67,97 @@ def test_speech_is_readable_after_many_turns_with_sound_disabled_and_then_expire
     assert "_speech_captions" not in pickle.loads(pickle.dumps(g)).__dict__
 
 
-def test_delayed_voice_playback_keeps_text_for_the_whole_clip():
-    g = scene()
-    a = soldier(g, 12, 10)
+def test_a_slow_voice_keeps_its_text_for_the_clip_and_one_that_never_comes_is_marked():
+    g = command_field()
+    late, never = soldier(g, 12, 10), soldier(g, 12, 16)
     g.map.visible[:] = True
     g.audio_events.clear()
-    a.say("Watch the road!", g.turn)
+    late.say("Watch the road!", g.turn)
+    never.say("Mind the wire!", g.turn)
     g._collect_speech()
     con = tcod.console.Console(SCREEN_W, SCREEN_H, order="F")
-    with patch("fow.speech.time.monotonic", return_value=100):
+    audio, bank = deviceless()
+    rendered = {}
+    bank.request.side_effect = lambda spk, text, *a, **k: rendered.get(text)
+    with clock(100):
         speech.draw(con, g, Camera())
-    audio = Audio.__new__(Audio)           # no device, subprocess, model download or cloud dependency
-    audio.voice_wait = [(999, g.audio_events[-1])]
-    audio.voice_until = []
-    bank = Mock()
-    bank.request.return_value = None
-    audio._bank = Mock(return_value=bank)
-    audio.play = Mock()
-    with patch("fow.audio.time.time", return_value=101):
+        audio._voice_events(g, g.player, voices(g))
+    assert not audio.play.called and len(audio.voice_wait) == 2       # both still with the synthesiser
+    rendered["Watch the road!"] = np.zeros(SR * 8, dtype=np.float32)  # a slow first synthesis, and a long clip
+    with clock(101.5):
         audio._retry_voices(g, g.player)
-    assert not audio.play.called and audio.voice_wait
-    # A slow first synthesis can outlive the original text completely.
-    con.clear()
-    with patch("fow.speech.time.monotonic", return_value=110):
-        speech.draw(con,g,Camera())
-    assert "Watch the road!" not in console_text(con)
-    bank.request.return_value = np.zeros(SR * 8, dtype=np.float32)
-    with patch("fow.audio.time.time", return_value=111), patch("fow.speech.time.monotonic", return_value=111):
+    assert audio.play.call_count == 1 and len(audio.voice_wait) == 1
+    with clock(103):                                                  # the other has kept everyone waiting too long
         audio._retry_voices(g, g.player)
-    assert audio.play.called
-    con.clear()
-    with patch("fow.speech.time.monotonic", return_value=118):
+        con.clear()
         speech.draw(con, g, Camera())
-    assert "Watch the road!" in console_text(con)
+    heard, lost = g._speech_captions
+    assert not audio.voice_wait and audio.play.call_count == 1
+    assert heard.voiced and lost.voiced is False and lost.style == "unvoiced" and lost.hold <= speech.UNHEARD
+    assert "Watch the road!" in console_text(con) and "Mind the wire!" in console_text(con)
+    con.clear()
+    with clock(108):                                                  # long past both reading times
+        speech.draw(con, g, Camera())
+    assert "Watch the road!" in console_text(con) and "Mind the wire!" not in console_text(con)
+
+
+def test_when_eight_men_speak_at_once_every_bubble_is_heard_or_visibly_unvoiced():
+    g = command_field()
+    men = [soldier(g, 11 + i, 10 + i % 2) for i in range(8)]
+    g.map.visible[:] = True
+    g.audio_events.clear()
+    for i, man in enumerate(men):
+        man.say(f"Man {i} here!", g.turn, tone="urgent" if i == 7 else None)   # (the farthest gives an order)
+    g._collect_speech()
+    captions = list(g._speech_captions)
+    assert len(captions) == len(voices(g)) == 8
+    audio, _bank = deviceless(np.zeros(int(SR * .8), dtype=np.float32))        # every clip ready at once
+    with clock(200):
+        audio._voice_events(g, g.player, voices(g))
+    at_once, most = audio.play.call_count, len(audio.voice_until)
+    assert at_once == 3 and captions[7].voiced                # three at a time, and the order is one of them
+    with clock(200.1):                                        # another order, with three voices in the air
+        g.turn += 1
+        g.audio_events.clear()
+        men[0].say("On me!", g.turn, tone="urgent")
+        g._collect_speech()
+        captions.append(g._speech_captions[-1])
+        audio._voice_events(g, g.player, voices(g))
+    assert audio.play.call_count == at_once + 1               # heard over them, as your own voice would be
+    for tick in range(2, 40):
+        with clock(200 + tick * .1):
+            audio._retry_voices(g, g.player)
+            most = max(most, len(audio.voice_until))
+    assert not audio.voice_wait and most <= 4
+    assert all(c.voiced is not None for c in captions)        # heard, or marked: never an ordinary silent bubble
+    assert sum(bool(c.voiced) for c in captions) > at_once + 1    # those that waited their turn were heard late
+    quiet = [c for c in captions if c.voiced is False]
+    assert quiet and all(c.style == "unvoiced" and c.hold <= speech.UNHEARD for c in quiet)
+
+
+def test_fast_time_leaves_no_ordinary_bubble_without_a_voice():
+    g = command_field()
+    ps = PlayState(FakeApp(), g)
+    watched, skipped, last = soldier(g, 12, 10), soldier(g, 12, 16), soldier(g, 20, 12)
+    g.map.visible[:] = True
+    g.audio_events.clear()
+    watched.say("Keep your head down!", g.turn)
+    g._collect_speech()
+    speech.draw(tcod.console.Console(SCREEN_W, SCREEN_H, order="F"), g, Camera())
+    g.audio_events.clear()                         # a second you watched: on the screen, its voice with the speakers
+    g.turn += 1
+    skipped.say("Mind the wire!", g.turn)
+    g._collect_speech()
+    ps._skip_replay()                              # a second that went by between frames
+    g.turn += 1
+    last.say("Hold up here!", g.turn)
+    g._collect_speech()                            # the second the frame ends on
+    assert {c.key[0] for c in g._speech_captions} == {watched.id, last.id}
+    assert {e[7]["sid"] for e in voices(g)} == {last.id}
 
 
 def test_hidden_and_distant_speakers_do_not_reveal_identity_or_position():
-    g = scene()
+    g = command_field()
     hidden = soldier(g, 13, 10, nation="germany")
     far = soldier(g, 60, 50, nation="germany")
     g.map.visible[:] = False
@@ -98,7 +177,7 @@ def test_hidden_and_distant_speakers_do_not_reveal_identity_or_position():
 
 
 def test_vehicle_crew_and_radio_have_visible_captions():
-    g = scene()
+    g = command_field()
     app = FakeApp()
     PlayState(app, g)
     crew = soldier(g, 10, 10)
@@ -121,7 +200,7 @@ def test_vehicle_crew_and_radio_have_visible_captions():
 
 
 def test_effects_queue_cannot_silence_audible_speech_in_a_busy_battle():
-    g = scene()
+    g = command_field()
     a = soldier(g,12,10)
     g.audio_events.clear()
     for _ in range(400):
@@ -133,7 +212,7 @@ def test_effects_queue_cannot_silence_audible_speech_in_a_busy_battle():
 
 
 def test_long_bubbles_wrap_at_zoomed_map_edges_without_overwriting_panels():
-    g = scene()
+    g = command_field()
     a = soldier(g, 12, 10)
     b = soldier(g, 13, 10)
     g.map.visible[:] = True
@@ -157,8 +236,8 @@ def test_long_bubbles_wrap_at_zoomed_map_edges_without_overwriting_panels():
     assert np.all(con.ch[:, VIEW_H:] == ord(" "))
 
 
-def test_text_survives_when_a_translation_has_no_synthesized_voice():
-    g = scene()
+def test_words_with_no_voice_stay_readable_and_are_marked_unvoiced():
+    g = command_field()
     a = soldier(g, 12, 10)
     g.map.visible[:] = True
     g.audio_events.clear()
@@ -166,12 +245,17 @@ def test_text_survives_when_a_translation_has_no_synthesized_voice():
     g._collect_speech()
     con = tcod.console.Console(SCREEN_W, SCREEN_H, order="F")
     speech.draw(con, g, Camera())
-    assert "The bridge is mined." in console_text(con)
-    assert not any(e[0] == "voice" for e in g.audio_events)
+    caption = g._speech_captions[-1]
+    assert "The bridge is mined." in console_text(con) and not voices(g)
+    assert caption.voiced is False and caption.style == "unvoiced" and caption.hold >= 3.5   # pale, but left to be read
+    g.__dict__["_prefs"] = {"voices": False}       # with the voices off every bubble is silent: none is singled out
+    a.say("The road is clear.", g.turn, voice="", tone="talk")
+    g._collect_speech()
+    assert g._speech_captions[-1].voiced is None
 
 
 def test_many_distant_voices_cannot_displace_an_audible_nearby_line():
-    g = scene()
+    g = command_field()
     a = soldier(g,12,10)
     g.audio_events.clear()
     a.say("Stay with me!",g.turn)

@@ -482,7 +482,8 @@ def field(d, game, a, name, fmt):
     if name == "town":
         return _life(a)["town"] or None
     if name == "sweet":
-        return _life(a)["partner"] or None
+        # (the lines with a sweetheart in them are a man's about his girl: a woman keeps hers to herself)
+        return None if a.female else _life(a)["partner"] or None
     if name == "nick":
         st = game.__dict__.get("renown")                    # (renown.title, without starting the record)
         return st["nick"] if st and st.get("nick") and st.get("score", 0) >= 14 else None
@@ -1325,7 +1326,7 @@ def _idle(d, game, a, men, sq, t, rng, p):
         names = [k for k in THREADS if pool(a.nation, k)[0]]
         if names:
             k = names[(a.id * 7 + d.seed) % len(names)]
-            if k == "th_letter" and not lf["partner"]:
+            if k == "th_letter" and (not lf["partner"] or a.female):
                 k = names[(a.id * 7 + d.seed + 1) % len(names)]
             m.thread = [k, 0, t]
     if m.thread is not None and t >= m.thread[2]:

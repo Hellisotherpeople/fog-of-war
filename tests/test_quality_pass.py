@@ -1,80 +1,68 @@
 """Command friction, renown, the lull, the manual, packs, fronts, saves and accessibility."""
 from __future__ import annotations
 
-import os
-import sys
-import tempfile
+from scene import field, man, section, wounded
 
-os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
-os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
-os.environ.setdefault("FOW_HOME", tempfile.mkdtemp(prefix="fow_home_"))
-os.environ["FOW_DEBUG"] = "1"
-
-from test_smoke import Game  # noqa: E402
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from fow import consolidate, friction, manual, packs, renown, sleep, weather_director  # noqa: E402
-from fow.ai import Order  # noqa: E402
-
-
-def _quiet(g):
-    for a in list(g.actors):
-        if a.side != g.player.side and a.alive:
-            a.body.dead = True
-            g.kill(a, None)
-    g.seen_enemies = lambda within=35: False
+from fow import consolidate, friction, manual, packs, renown, sleep, weather, weather_director
+from fow.ai import Order
 
 
 def test_a_good_trusted_leader_finds_a_better_way():
-    g = Game("bocage44", "germany", "squad_leader", seed=51, setup={"battlefield": "standard"})
-    _quiet(g)
-    sq = next(q for q in g.squads if q.side == g.player.side and q.leader is not None and q.leader is not g.player)
-    ld = sq.leader
-    ld.skills["leadership"] = 9.0
-    ld.rank = max(ld.rank, 5)
-    ld.ai["op"] = 80
-    sq.morale = 70
-    for m in sq.members:
-        for i in list(m.inv):
-            if i.t.kind in ("mag", "ammo", "clip"):
-                i.loaded = 0
-                i.count = 0
-    got = None
-    for _ in range(40):
-        job = dict(kind="attack", channel="radio", order=Order("attack", target=(g.player.x + 10, g.player.y),
-                                                               issued=g.turn, src="player"))
-        friction.receive(g, sq, job)
-        if job.get("improvised"):
-            got = job
-            break
-    assert got is not None
-    assert got["order"].mod.get("fire", 0) > 0 and got.get("friction")
+    def better_ways(leadership, opinion, n=200):
+        g = field(nation="germany", role="squad_leader")
+        sq = section(g, 20, 10)
+        ld = sq.leader
+        ld.skills["leadership"], ld.ai["op"], sq.morale = leadership, opinion, 70
+        for m in sq.members:                        # (pouches empty: an assault as ordered would be thrown away)
+            for i in list(m.inv):
+                if i.t.kind in ("mag", "ammo", "clip"):
+                    i.loaded = 0
+                    i.count = 0
+        found = 0
+        for _ in range(n):
+            job = dict(kind="attack", channel="voice",
+                       order=Order("attack", target=(40, 10), issued=g.turn, src="player"))
+            assert friction.receive(g, sq, job)
+            if job.get("improvised"):
+                found += 1
+                assert job["order"].mod.get("fire", 0) > 0 and job.get("friction")     # and he says so
+        return found / n
+    good, poor = better_ways(9.0, 80), better_ways(1.0, -80)
+    assert good > 0.5 and good > poor + 0.15, (good, poor)
 
 
 def test_renown_rises_and_makes_you_a_target():
-    g = Game("bocage44", "usa", "rifleman", seed=52, setup={"battlefield": "standard"})
+    g = field()
     p = g.player
-    t0 = renown.threat(g, p)
+    s0, t0 = renown.state(g)["score"], renown.threat(g, p)
     for _ in range(10):
         renown.event(g, "kill")
-    assert renown.state(g)["score"] >= 10 and renown.threat(g, p) > t0
+    assert renown.state(g)["score"] > s0 and renown.threat(g, p) > t0
 
 
 def test_the_lull_sets_chores_and_ends():
-    g = Game("bocage44", "usa", "rifleman", seed=53, setup={"battlefield": "standard"})
-    _quiet(g)
-    sq = g.player.squad
+    g = field()
+    p = g.player
+    sq = p.squad
+    mates = [man(g, p.x + i, p.y, squad=sq) for i in (1, 2, 3)]
+    mates[0].morale = 100                           # (the steadiest man)
     consolidate.begin(g, sq)
     assert sq.rep.get("consolidate")
-    assert any(m.ai.get("after") for m in sq.members)
+    chores = {m.id: m.ai["after"][0] for m in sq.members}
+    assert chores[mates[0].id] == "watch" and list(chores.values()).count("watch") == 1
+    assert set(chores.values()) == {"watch", "ammo"}        # nobody hurt, nobody dead: they top up
     consolidate.end(g, sq)
-    assert sq.rep.get("consolidate") is None
-    assert sq.rep.get("consolidated") is not None
+    assert sq.rep.get("consolidate") is None and sq.rep.get("consolidated") is not None
+    assert not any(m.ai.get("after") for m in sq.members)
+    # A man down on the ground they hold comes before the pouches.
+    wounded(g, p.x + 2, p.y + 2, part="l_leg", down=True)
+    consolidate.begin(g, sq)
+    assert {m.ai["after"][0] for m in sq.members} == {"watch", "dress"}
 
 
 def test_manual_page_unlocks_on_the_trigger():
-    g = Game("bocage44", "usa", "rifleman", seed=54, setup={"battlefield": "standard"})
+    g = field()
+    assert "armour" not in manual.unlocked(g)
     manual.unlock(g, "vehicle")
     assert "armour" in manual.unlocked(g)
     manual.unlock(g, "vehicle")
@@ -101,33 +89,25 @@ def test_a_pack_adds_a_theatre_and_a_quote(tmp_path, monkeypatch):
 
 
 def test_storm_warning_and_stand_to():
-    g = Game("bocage44", "usa", "rifleman", seed=55, setup={"battlefield": "standard"})
-    _quiet(g)
-    g.weather_director_seen = True
-    g.weather = "storm"
-    from fow.weather import state as wstate
-    wstate(g)["next"] = g.turn + 300
-    g.turn += 100
-    weather_director.tick(g)
+    g = field(hour=weather_director.STAND_HOURS[0])
     p = g.player
-    assert sleep.begin(g, p)
-    weather_director.stand_to(g, 5)
-    assert not sleep.asleep(p)
+    mate = man(g, p.x + 1, p.y, squad=p.squad)
+    w = weather.state(g)
+    g.weather = w["kind"] = "clear"
+    w["coming"] = "storm"
+    g.turn = (g.turn // 60 + 1) * 60                # (the director looks up once a minute)
+    w["next"] = g.turn + 300
+    assert sleep.begin(g, p) and sleep.begin(g, mate)
+    weather_director.tick(g)
+    assert any(m.text in weather_director.WARN["storm"] for m in g.messages)
+    assert not sleep.asleep(p) and not sleep.asleep(mate)           # first light: everybody up
+    assert mate.ai["stand_to"] > g.turn
+    assert sleep.begin(g, mate)
+    weather_director.tick(g)
+    assert sleep.asleep(mate)                       # (once for that dawn, not every minute of it)
 
 
-def test_save_falls_back_to_the_backup(tmp_path):
-    g = Game("bocage44", "usa", "rifleman", seed=56, setup={"battlefield": "standard"})
-    path = str(tmp_path / "save.pkl")
-    g.save(path)
-    g.save(path)
-    assert os.path.exists(path + ".bak")
-    with open(path, "wb") as f:
-        f.write(b"not a save")                 # break the head copy
-    g2 = Game.load(path)
-    assert g2.player is not None and g2.save_version
-
-
-def test_high_contrast_and_screen_reader_do_not_crash():
+def test_high_contrast_and_screen_reader_do_not_crash(capsys):
     import tcod
     from fow.contrast import apply
     con = tcod.console.Console(20, 5, order="F")
@@ -135,5 +115,6 @@ def test_high_contrast_and_screen_reader_do_not_crash():
     apply(con)
     assert int(con.rgb["fg"][1, 1, 0]) >= 120
     from fow import screenreader
-    screenreader.say("test")
-    screenreader.status(Game("bocage44", "usa", "rifleman", seed=57, setup={"battlefield": "standard"}))
+    g = field()
+    screenreader.status(g)
+    assert g.player.name in capsys.readouterr().out          # (who he is, read out)

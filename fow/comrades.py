@@ -451,7 +451,7 @@ def ask(game, a, kind, key, text, short, ttl=45, pri=2, gap=90, **data):
     _tell(game, a, line, "warn" if pri <= 1 else "shout")     # (what can't wait stops a march or a rest, once)
     if st.get("hinted", 0) < 2 and not game.__dict__.get("autopilot"):
         st["hinted"] = st.get("hinted", 0) + 1
-        game.msg("(Space: a nod - yes.  E: answer him.  Or let it pass.)", "info")
+        game.msg(f"(Space: a nod - yes.  E: answer {a.him}.  Or let it pass.)", "info")
     a.ai["talking"] = game.turn + min(ttl, 8)      # (he waits on you a moment)
     return q
 
@@ -600,7 +600,7 @@ def _job_mag(game, a, b, job, vis, near_enemy):
             speak(game, a, "c_grudge" if job.get("grudge") else "c_mag", "shout")
             if b.is_player:
                 _narrate(game, f"{a.rank_short} {a.last_name} " + ("throws" if d > 1 else "hands") +
-                         f" you ammunition for your {w.t.name}." + (" He takes his time about it."
+                         f" you ammunition for your {w.t.name}." + (f" {a.He} takes {a.his} time about it."
                                                                      if job.get("grudge") else ""))
             return 100
     from .ai import path_step
@@ -1184,7 +1184,7 @@ def quiet_hour(game, sq, men) -> bool:
             credit(game, a, b, 1, "shared his ammunition")
             note(game, "ammo", a, b)
             if b.is_player:
-                _narrate(game, f"{a.rank_short} {a.last_name} counts his clips, and passes one across to you.")
+                _narrate(game, f"{a.rank_short} {a.last_name} counts {a.his} clips, and passes one across to you.")
             return True
     # ---- food and water: a second ration, a canteen that isn't nearly dry
     for need, tool, key, kind in (("hunger", "ration", "c_food", "food"), ("thirst", "canteen", "c_water", "water")):
@@ -1383,9 +1383,9 @@ def _ans_share(game, q, a, yes, how):
     if a is None or not a.alive:
         return
     if yes and cheb(a, p) <= 6 and share(game, a, p, q["data"]["tool"]):
-        _narrate(game, f"{q['name']} " + {"ration": "digs a ration out of his pack for you.",
+        _narrate(game, f"{q['name']} " + {"ration": f"digs a ration out of {a.his} pack for you.",
                                            "cigarettes": "lights one and hands it to you."}.get(
-            q["data"]["tool"], "passes you his canteen."))
+            q["data"]["tool"], f"passes you {a.his} canteen."))
         PP.like(game, a, 1.5, "you took what he offered")
     elif yes is False:
         speak(game, a, "c_suit")

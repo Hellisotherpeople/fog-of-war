@@ -72,6 +72,7 @@ def build(game, kind="pow"):
     game.map.refresh()
     game.__dict__["camp"] = dict(kind=kind, x=cx, y=cy, rect=(x0, y0, w, h), prisoners=0, dead=0,
                                  labour=0.0, next=game.turn + 60, log=[])
+    game.remove_from_map(game.player)             # (off the spot he stood on, before he stands on another)
     game.player.x, game.player.y = cx, y0 - 2
     from .spawn import place
     place(game, p, cx, y0 - 2, 4)

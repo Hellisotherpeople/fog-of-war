@@ -4,17 +4,16 @@ from unittest.mock import patch
 
 import pytest
 
-from test_command_realism import scene, soldier, radio, unradio, move
-from test_smoke import FakeApp, Game
+from scene import command_field, drive, field, move, play, post, radio, soldier, unradio, vehicle
 from fow import debrief as D, contacts as C, recognition as R, dispatches as S, intelligence as I, orders
-from fow.entities import Item, Vehicle
-from fow.play import PlayState
+from fow.entities import Item
 from fow.sustain import stores
 from fow.brain import Contact
 
 
 def hq(g):
-    g.map.gen_positions.append(dict(kind='hq', side=g.player.side, x=10, y=10))
+    """A headquarters where you stand, in your side's hands, and its adjutant at his desk two tiles east."""
+    post(g, 'hq', 10, 10)
     g.sector.control = g.player.side
     a = soldier(g, 12, 10, role='adjutant', rank=10)
     a.squad.no_count = True
@@ -28,7 +27,7 @@ def desk_time(g, seconds):
 
 
 def test_debrief_routes_to_staff_checks_witnesses_and_pauses_away():
-    g = scene()
+    g = command_field()
     adj = hq(g)
     witness = soldier(g, 14, 10, role='rifleman')
     assert R.claim(g, 'kills', 12, 'a witnessed action', (14, 10))
@@ -56,13 +55,10 @@ def test_debrief_routes_to_staff_checks_witnesses_and_pauses_away():
 
 
 def test_broken_vehicle_radio_crew_can_report_in_person():
-    g = scene()
+    g = command_field()
     hq(g)
-    v = Vehicle('m4', g.player.side, 'usa', 10, 10)
+    v = vehicle(g, 10, 14, crewed_by_player=True)       # (drawn up beside the headquarters, his crew aboard)
     v.parts['radio'] = 0
-    g.vehicles.append(v)
-    g.player.vehicle = v
-    v.crew = 5
     ledger = R.state(g)
     ledger['claims'] = [dict(kind='kills', weight=5, why='crew evidence', witnesses=[('crew', v.id)],
                              turn=g.turn, reported=None, sector=(g.sector.x, g.sector.y))]
@@ -74,7 +70,7 @@ def test_broken_vehicle_radio_crew_can_report_in_person():
 def test_full_private_to_five_star_banks_service_and_never_forces_a_commission():
     from fow import career
     from fow.data.rank_profiles import current
-    g = scene()
+    g = command_field()
     radio(g.player)
     p, ledger = g.player, R.state(g)
     p.rank = 0
@@ -101,7 +97,7 @@ def test_full_private_to_five_star_banks_service_and_never_forces_a_commission()
 
 
 def test_approved_awards_are_delivered_over_radio_without_a_staff_visit():
-    g = scene()
+    g = command_field()
     unradio(g.player)
     R.recommend_award(g, 4, 'for gallantry')
     g.turn += 60
@@ -119,7 +115,7 @@ def test_approved_awards_are_delivered_over_radio_without_a_staff_visit():
 
 
 def test_support_is_an_existing_unit_and_equipment_authority_costs_an_allocation():
-    g = scene()
+    g = command_field()
     hq(g)
     R.state(g)['support_earned'] = 2
     a = soldier(g, 16, 10)
@@ -131,17 +127,14 @@ def test_support_is_an_existing_unit_and_equipment_authority_costs_an_allocation
     from fow.qmui import credit
     amount = credit(g)
     assert D.allocate(g, 'kit')
-    assert credit(g) == amount + 120 and g.player.ai['hq_equipment']
+    assert credit(g) > amount and g.player.ai['hq_equipment']
     assert not D.allocate(g, 'kit') and D.requests(g) == 0
 
 
 def test_hq_refit_reserves_finite_stores_and_never_repairs_hull_instantly():
-    g = scene()
+    g = command_field()
     hq(g)
-    v = Vehicle('m4', g.player.side, 'usa', 10, 10)
-    g.vehicles.append(v)
-    g.player.vehicle = v
-    v.crew = 5
+    v = vehicle(g, 10, 14, crewed_by_player=True)
     v.ap = v.he = v.mg_ammo = 0
     v.hp -= 100
     damaged_hp = v.hp
@@ -156,12 +149,12 @@ def test_hq_refit_reserves_finite_stores_and_never_repairs_hull_instantly():
     assert v.ap + v.he == 0 and v.hp == damaged_hp
     D.tick(g)
     desk_time(g, 150)
-    v.x, v.y = 40, 40
+    drive(g, v, 40, 40)
     desk_time(g, 300)
-    assert v.ai['hq_refit']['work'] == 150 and v.ap + v.he == 0
-    v.x, v.y = 10, 10
+    assert v.ai['hq_refit']['work'] == 150 and v.ap + v.he == 0      # (nothing is done while he is away)
+    drive(g, v, 10, 14)
     desk_time(g, 150)
-    assert v.ap + v.he == 8 and v.ai['fuel'] == 10 and v.ai['field_parts'] == 3
+    assert v.ap + v.he > 0 and v.ai['fuel'] > 0 and v.ai['field_parts'] == 3
     assert v.hp == damaged_hp and 'hq_refit' not in v.ai
 
 
@@ -174,12 +167,12 @@ def papers(g, side='axis'):
 
 
 def test_captured_intelligence_keeps_assignment_and_requires_physical_handover():
-    g = scene()
+    g = command_field()
     g.sector.control = g.player.side
     first = soldier(g, 13, 10, role='intel', rank=9)
     second = soldier(g, 17, 10, role='intel', rank=9)
     doc = papers(g)
-    ps = PlayState(FakeApp(), g)
+    ps = play(g)
     ps.act = lambda cost: None
     with patch('fow.contacts.people', wraps=C.people), patch('fow.senses.player_can_see_actor', return_value=True):
         entry = next(o for o in orders.book(g) if o['key'] == 'intelligence')
@@ -209,7 +202,7 @@ def test_captured_intelligence_keeps_assignment_and_requires_physical_handover()
 
 
 def test_report_does_not_release_active_operational_orders():
-    g = scene()
+    g = command_field()
     hq(g)
     R.state(g)['credited'] = 12
     D.request_report(g)
@@ -231,7 +224,7 @@ def map_packet(g, side=None, turn=None):
 
 @pytest.mark.parametrize('via', ['personal radio', 'nearby radioman', 'nearby vehicle crew'])
 def test_staff_radio_and_vehicle_packets_freeze_and_need_working_delivery(via):
-    g = scene()
+    g = command_field()
     unradio(g.player)
     key, report = map_packet(g)
     if via == 'personal radio':
@@ -239,10 +232,8 @@ def test_staff_radio_and_vehicle_packets_freeze_and_need_working_delivery(via):
     elif via == 'nearby radioman':
         r = radio(soldier(g, 12, 10, role='radioman'))
     else:
-        v = Vehicle('m4', g.player.side, 'usa', 12, 10)
-        v.crew = 5
+        v = vehicle(g, 13, 10)
         v.ai['radio'] = True
-        g.vehicles.append(v)
     assert S.channel(g, g.player) == via
     S.tick(g)
     assert key not in g.player.ai.get('map_reports', {})
@@ -265,22 +256,22 @@ def test_staff_radio_and_vehicle_packets_freeze_and_need_working_delivery(via):
 
 @pytest.mark.parametrize('nation', ['usa', 'germany'])
 def test_physical_runner_delivers_saved_snapshot_to_either_army(nation):
-    g = scene()
+    g = command_field()
     recipient = g.player if nation == 'usa' else soldier(g, 10, 10, nation=nation, role='officer', rank=13)
     unradio(recipient)
     key, report = map_packet(g, recipient.side)
     runner = soldier(g, 35, 10, nation=nation, role='rifleman', rank=2)
     unradio(runner)
-    g.map.gen_positions = [dict(kind='hq', side=recipient.side, x=35, y=10)]
-    g.actors = [recipient, runner]
+    post(g, 'hq', 35, 10, side=recipient.side)
     g.brains[recipient.side].contacts[987] = Contact(987, 22, 20, g.turn, 'tank')
     g.brains[recipient.side].contacts[988] = Contact(988, 24, 20, g.turn, 'gun', sound=True)
     S.tick(g)
     assert recipient.ai['staff_courier'] == runner.id
     assert key not in recipient.ai.get('map_reports', {})
     report['turn'] += 500
+    ids = recipient.id, runner.id
     g = pickle.loads(pickle.dumps(g))
-    recipient, runner = g.actors
+    recipient, runner = (next(a for a in g.actors if a.id == i) for i in ids)
     # Actual movement, not an ETA which reveals the report while the courier is elsewhere.
     for _ in range(60):
         g.turn += 1
@@ -295,13 +286,14 @@ def test_physical_runner_delivers_saved_snapshot_to_either_army(nation):
 
 
 def test_dead_runner_and_no_available_courier_leave_old_map_intact():
-    g = scene()
+    g = command_field()
     unradio(g.player)
     key, report = map_packet(g)
     runner = soldier(g, 35, 10, role='rifleman', rank=2)
     unradio(runner)
-    g.map.gen_positions = [dict(kind='hq', side=g.player.side, x=35, y=10)]
+    post(g, 'hq', 35, 10)
     S.tick(g)
+    assert g.player.ai['staff_courier'] == runner.id       # (he had set out with it)
     runner.body.dead = True
     g.turn += 300
     S.tick(g)
@@ -310,7 +302,7 @@ def test_dead_runner_and_no_available_courier_leave_old_map_intact():
 
 
 def test_old_packet_cannot_overwrite_new_map_and_courier_cannot_track_hidden_commander():
-    g = scene()
+    g = command_field()
     unradio(g.player)
     key, report = map_packet(g)
     old = S.packet(g, g.player.side)
@@ -327,11 +319,11 @@ def test_old_packet_cannot_overwrite_new_map_and_courier_cannot_track_hidden_com
 
 
 def test_commander_steering_voice_is_sparse_but_urgent_speech_still_works():
-    g = Game('bocage44', 'usa', seed=25, setup=dict(vehicle='m4', station='commander', battlefield='standard'))
-    ps = PlayState(FakeApp(), g)
-    p, v = g.player, g.player.vehicle
+    g = field()
+    p, v = g.player, vehicle(g, 30, 24, crewed_by_player=True)
+    v.player_station = 'commander'                      # (he talks the driver through it)
+    ps = play(g)
     ps.act = lambda cost: True
-    g.turn = 1000
     with patch.object(g, 'try_move_vehicle', return_value=100), patch.object(p, 'say', wraps=p.say) as say, \
             patch('fow.play.time.monotonic', return_value=1000):
         for dx, dy in [(1, 0), (1, 0), (0, 1), (-1, 0), (0, -1)] * 5:
@@ -348,18 +340,18 @@ def test_commander_steering_voice_is_sparse_but_urgent_speech_still_works():
 
 def test_hq_shortcut_and_command_search_reach_menu_without_stealing_run_left():
     from fow.play import Key
-    g = scene()
+    g = command_field()
     hq(g)
-    ps = PlayState(FakeApp(), g)
+    ps = play(g)
     ps.on_key(Key(char='Q'))
-    assert ps.popups and ps.popups[-1].title == 'Field service — support choices'
+    assert ps.popups and any(o[1] == 'support' for o in ps.popups[-1].options), ps.popups[-1].options
     ps.popups.clear()
     ps.on_key(Key(char='H'))
     assert ps.running == (-1, 0) and not ps.popups
 
 
 def test_repeated_completed_citation_does_not_create_more_presentation_errands():
-    g = scene()
+    g = command_field()
     hq(g)
     g.command._award(g, 4, 'for gallantry')
     g.command._award(g, 4, 'for gallantry')

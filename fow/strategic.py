@@ -341,9 +341,11 @@ class Strategic:
         lat, dep = self._axes(x, y)
         return self.attacker if dep < self._boundary(lat) else self.defender
 
-    def _make(self, x, y):
-        """A sector nobody has needed until now."""
-        from .world import noise, place_name, region
+    def _roll(self, x, y):
+        """What the sector at (x, y) is, before anyone has needed it: the dice it's made with (part thrown),
+        and the lie of it.  The same answer whenever it's asked, so the ground can be read off a place the
+        war hasn't reached yet (terrain.py)."""
+        from .world import noise, region
         th = self.th
         rng = random.Random(hash((self.seed, x, y)) & 0x7FFFFFFF)
         lang, pal = region(th.get("id", ""), self.w, self.h, x, y)
@@ -363,17 +365,44 @@ class Strategic:
                 b = biomes[idx][0]
             if b in ("abbey", "sea", "beach"):
                 b = "hills"
-        c = Sector(x, y, b)
-        c.seed = rng.randint(1, 2 ** 30)
-        c.lang = lang
+        d = dict(biome=b, seed=rng.randint(1, 2 ** 30), lang=lang, inland="farmland", sea_edge=None, river=None)
         for f in th.get("features", []):
             if f[0] == "beach" and not sea and self._sea_at(x + DIRS[f[1]][0], y + DIRS[f[1]][1]):
-                c.inland = b if b not in ("town", "city_ruins") else "bocage" if th["climate"] == "summer" else "farmland"
-                c.sea_edge = f[1]
-                c.biome = "beach"
+                d["inland"] = b if b not in ("town", "city_ruins") else "bocage" if th["climate"] == "summer" else "farmland"
+                d["sea_edge"] = f[1]
+                d["biome"] = "beach"
             elif f[0] == "river" and not sea:
                 if (f[1] == "v" and x == f[2]) or (f[1] == "h" and y == f[2]):
-                    c.river = f[1]
+                    d["river"] = f[1]
+        return rng, d
+
+    def country_at(self, x, y) -> dict:
+        """The country at (x, y) for the ground's purposes, whether or not the sector has been made."""
+        c = self.cells.get((x, y))
+        if c is not None:
+            hf = c.__dict__.get("homefront")
+            return dict(biome=c.biome, seed=c.seed, lang=getattr(c, "lang", None), inland=c.inland,
+                        sea_edge=c.sea_edge, river=c.river, river_pos=c.river_pos,
+                        ruin=hf["damage"] * .25 if hf else None)
+        _, d = self._roll(x, y)
+        if d["biome"] not in ("sea", "beach"):
+            # what the home front will make of it (homefront.prepare), worked out the same way
+            from .homefront import country
+            lateral, depth = self._axes(x, y)
+            d["biome"] = country(d["biome"], abs(depth - self._formula_boundary(lateral)),
+                                 random.Random(d["seed"] + 4187))
+        return d
+
+    def _make(self, x, y):
+        """A sector nobody has needed until now."""
+        from .world import place_name
+        rng, d = self._roll(x, y)
+        sea = d["biome"] == "sea"
+        lang = d["lang"]
+        c = Sector(x, y, d["biome"])
+        c.seed = d["seed"]
+        c.lang = lang
+        c.inland, c.sea_edge, c.river = d["inland"], d["sea_edge"], d["river"]
         c.name = "open water" if sea else place_name(lang, rng)
         c.control = self.predict_control(x, y)
         self.cells[(x, y)] = c
@@ -1142,6 +1171,7 @@ class Strategic:
             stores(s, prev)
             stores(s, side)
         s.control = side
+        self.__dict__["rev"] = self.__dict__.get("rev", 0) + 1     # (the line has moved: front.py reads it again)
         self._fd = None
         if prev != side:
             s.captured_tick = self.ticks

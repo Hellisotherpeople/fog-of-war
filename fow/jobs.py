@@ -49,6 +49,11 @@ NARRATE = {
 SILENT = frozenset(("fight", "march", "hold", "lead", "crew", "down", "out", "alone", "lull", "ride"))
 
 
+def _about(a, text):
+    from .women import about
+    return about(a, text)
+
+
 def card(game, kind, text, target=None, why="") -> None:
     """Put the current job on the panel, and say so once when it changes."""
     old = game.__dict__.get(CARD) or {}
@@ -64,7 +69,7 @@ def card(game, kind, text, target=None, why="") -> None:
             prefs = game.__dict__.get("_prefs") or {}
             note = NARRATE.get(kind) if prefs.get("autopilot_narrate", True) else None
             game.msg(f"You get on with the job: {text[0].lower() + text[1:]}" +
-                     (f" - he {note}" if note else ""), "info")
+                     (_about(game.player, f" - he {note}") if note else ""), "info")
 
 
 def clear(game):
@@ -126,7 +131,7 @@ def _survival(game, a, vis, near_enemy):
     he is doing on the panel."""
     from .needs import act as needs_act
     return needs_act(game, a, vis, a.squad, near_enemy,
-                     tell=lambda kind, text, target=None: card(game, kind, text, target))
+                     tell=lambda kind, text, target=None: card(game, kind, _about(a, text), target))
 
 
 def _medical_low(a) -> bool:
@@ -840,7 +845,8 @@ def _section_card(game, a, vis, sq, near_enemy):
     chore = a.ai.get("chore")
     if chore is not None and chore[1] > game.turn:
         from .garrison import CHORE_WORD
-        return card(game, "hold", f"Holding the position - {CHORE_WORD.get(chore[0], 'standing to')}")
+        return card(game, "hold", _about(game.player,
+                                         f"Holding the position - {CHORE_WORD.get(chore[0], 'standing to')}"))
     if sq.state in ("hold", "idle", "dig") or sq.arrived:
         return card(game, "hold", "Holding the position" + (" with your section" if lead else ""))
     if sq.state in ("retreat", "rout"):
@@ -936,7 +942,7 @@ def _own_order(game, a, vis, sq, near_enemy, o):
                     card(game, "orders", f"Going to the {who.role_name.lower()}", (who.x, who.y))
                     return c
             return _hand_back(game, sig, f"You're in front of the {who.role_name.lower()}, and what you say to "
-                                         f"him is yours to say.")
+                                         f"{who.him} is yours to say.")
         return None
     nav = navigation(game)
     if nav is None or waits:

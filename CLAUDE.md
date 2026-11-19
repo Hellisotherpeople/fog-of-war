@@ -4,13 +4,27 @@ A WWII roguelike on python-tcod. About 83,000 lines of Python in `fow/`, so read
 
 - **Where things are:** the module map at the end of `docs/ARCHITECTURE.md` (one line per module). Content is
   data in `fow/data/` (items, vehicles, nations, theatres); item pictures are painters in `fow/icons.py`.
+- **The ground has no squares.** `terrain.py` answers for any world coordinate; `mapgen.Gen` makes a piece
+  from those answers, so a piece must come out the same however the ground is cut (`tests/test_world_without_boxes.py`
+  checks it tile for tile). A new layer reads the world (`self.noise`, `self.rand`, `self.cid`/`c.land`), never
+  `self.rng` or the sheet's edges; only what stands wholly inside one sheet (a landmark, a depot) may use them.
+  The line between the sides is `game.front()` (`front.py`), not an edge of anything. An order's effect is
+  settled in `maneuver.py` and drawn by `planview.py`: change both together, so what is shown stays what happens.
+  The war map is `sitmap.py` (what the player's map has been told, never the truth).
+- **People look like themselves:** `looks.of(a)` is a person's face and build (seeded from who he is, never from
+  `game.rng`); `faces.py` paints the portrait from it, `figures.py` the map figure. A new state a face should
+  show goes in `looks.state`. Who is a woman is `women.py` (a roll by nation, post, unit and year from
+  `data/women.py`, never a name); everyone's body is `a.physique` (`physique.py`: height, mass, strength), and
+  what a body can carry, drag or hold steady comes from it, not from sex.
 - **Biggest files** (read them in ranges, and grep first): `play.py` (in-battle input and UI), `game.py` (turn
   loop, sound, saves), `ui.py` (app shell, menus), `ai.py` (squad, soldier and vehicle AI), `mapgen.py`.
 - **Headless:** `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`, and always `FOW_HOME=<scratch dir>` so a run
   never touches the real save in `~/.fogofwar`. `docs/DEVELOPMENT.md` has a runnable snippet and `FakeApp`.
-- **Tests:** `.venv/bin/python -m pytest -q tests` (parallel by default, about 30 seconds; `-n0` for serial
+- **Tests:** `.venv/bin/python -m pytest -q tests` (parallel by default, about 40 seconds; `-n0` for serial
   debugging, `--deselect tests/test_smoke.py::test_every_theatre_starts_and_runs` skips the slowest one).
-  After interface or AI changes also run `tools/fuzz.py bocage44,kursk43 1 300`.
+  After interface or AI changes also run `tools/fuzz.py bocage44,kursk43 1 300`. A test builds the situation
+  it is about with `tests/scene.py` (`field()`, `tank()`, `wounded()`, `post()`...), never "seed N happens to
+  have one"; keep tests few and about behaviour, not prose or tuning numbers.
 - **New content:** drills live in `doctrine.py` (nation/rank/skill gated, mods read by `ai.py`); camps in `camp.py`;
   politics in `politics.py`; quotes in `quotes.py`; autopilot trades and survival in `jobs.py` (the player only,
   called from `ai.soldier_act`), every man's food, water, dressings and sleep in `needs.py` (one loop for NPCs and

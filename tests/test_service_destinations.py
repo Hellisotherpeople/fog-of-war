@@ -3,12 +3,10 @@ from unittest.mock import patch
 
 import pytest
 
-from test_command_realism import scene, soldier, move
-from test_smoke import FakeApp
+from scene import command_field, drive, move, play, post, soldier, vehicle
+from test_service_navigation import prepare_post
 from fow import contacts, debrief, orders, recognition, service
-from fow.entities import Vehicle
 from fow.intelligence import distance
-from fow.play import PlayState
 
 
 def unmapped(g):
@@ -21,20 +19,20 @@ def unmapped(g):
 
 def post_with_staff(g, kind, role, x=40, y=20):
     g.sector.control = g.player.side
-    g.map.gen_positions = [dict(kind=kind, side=g.player.side, x=x, y=y, rect=(x - 8, y - 6, 16, 12))]
+    post(g, kind, x, y, half=7)
     a = soldier(g, x + 2, y + 1, role=role, rank=9)
     a.squad.no_count = True
     return a
 
 
-@pytest.mark.parametrize('kind,post,role', [('repairs', 'motor_pool', 'motor_sergeant'),
-                                            ('supply', 'depot', 'quartermaster'),
-                                            ('medical', 'aid', 'surgeon')])
-def test_marked_post_visit_survives_walking_up_before_staff_are_in_sight(kind, post, role):
+@pytest.mark.parametrize('kind,place,role', [('repairs', 'motor_pool', 'motor_sergeant'),
+                                             ('supply', 'depot', 'quartermaster'),
+                                             ('medical', 'aid', 'surgeon')])
+def test_marked_post_visit_survives_walking_up_before_staff_are_in_sight(kind, place, role):
     """Approaching a marked post: its staff are not yet in view. That is not a lost appointment."""
-    g = scene()
+    g = command_field()
     unmapped(g)
-    staff = post_with_staff(g, post, role)
+    staff = post_with_staff(g, place, role)
     g.map.visible[:] = False
     g.map.visible[40, 20] = True              # the post itself is in view; its staff are not
     key = contacts.request(g, kind)
@@ -57,7 +55,7 @@ def test_marked_post_visit_survives_walking_up_before_staff_are_in_sight(kind, p
 
 
 def test_person_assigned_at_a_post_is_not_lost_when_line_of_sight_breaks():
-    g = scene()
+    g = command_field()
     staff = post_with_staff(g, 'motor_pool', 'motor_sergeant')
     contacts.request(g, 'repairs')
     ticket = g.player.ai['contact_orders']['repairs']
@@ -79,7 +77,7 @@ def test_person_assigned_at_a_post_is_not_lost_when_line_of_sight_breaks():
 
 
 def test_hq_visit_can_be_completed_at_a_marked_headquarters_desk():
-    g = scene()
+    g = command_field()
     adj = post_with_staff(g, 'hq', 'adjutant', 30, 12)
     contacts.request(g, 'hq')
     order = debrief.entry(g)
@@ -96,43 +94,31 @@ def test_hq_visit_can_be_completed_at_a_marked_headquarters_desk():
 
 
 def test_repair_service_order_points_at_the_fitters_not_only_the_post_centre():
-    g = scene()
+    g = command_field()
     sarge = post_with_staff(g, 'motor_pool', 'motor_sergeant')
-    v = Vehicle('m4', g.player.side, 'usa', 15, 30)
-    v.player_crewed, v.player_station = True, 'driver'
-    v.crew_actors = [g.player]
-    g.player.vehicle = v
-    g.player.x, g.player.y = v.pos
-    g.vehicles = [v]
-    g.place_vehicle(v)
+    v = vehicle(g, 15, 30, crewed_by_player=True)
     g.player.ai['service_order'] = dict(kind='repair', vehicle=v.id, issued=g.turn, authority=g.player.rank,
                                         who='your crew', how='inspection', text='Take the vehicle to the motor pool.')
     entry = service.entry(g)
     assert entry['point'][:2] == (40, 20)
-    ps = PlayState(FakeApp(), g)
-    with patch('fow.service.drive_step') as drive:
-        label, action = service.plan(ps)
-        action()
-    assert drive.called and 'repair workshop' in label
-    # Arrived: the plan is to wait for the fitters' work, at the post.
-    g.lift_vehicle(v)
-    v.x, v.y = 38, 22
-    g.player.x, g.player.y = v.pos
-    g.place_vehicle(v)
-    label, _ = service.plan(ps)
-    assert 'fitters' in label
+    ps = play(g)
+    with patch('fow.service.drive_step') as step, patch.object(ps, 'begin_wait') as wait:
+        service.plan(ps)[1]()
+        assert step.called and step.call_args.args[1] == (40, 20) and not wait.called
+        # Arrived: the plan is to wait for the fitters' work, at the post.
+        drive(g, v, 38, 22)
+        g.player.x, g.player.y = v.pos
+        step.reset_mock()
+        service.plan(ps)[1]()
+        assert wait.called and not step.called
 
 
 def test_remote_destination_is_not_offered_from_an_unmarked_sheet():
     """Without a map or an HQ visit, posts on other cells are not known."""
-    g = scene()
+    g = command_field()
     g.sector.control = g.player.side
     goal = g.strategic.at(g.sector.x + 2, g.sector.y, create=True)
-    goal.control = g.player.side
-    from fow.gamemap import GameMap
-    m = GameMap(g.map_w, g.map_h, 1)
-    m.gen_positions = [dict(kind='motor_pool', side=g.player.side, x=20, y=20)]
-    g.__dict__.setdefault('_destination_maps', {})[(goal.x, goal.y)] = m
+    prepare_post(g, goal, 'motor_pool')
     g.player.ai['map_reports'] = {}
     assert service.destination(g, ('motor_pool', 'factory')) is None
     g.player.ai['map_reports'] = {(goal.x, goal.y): dict(control=g.player.side,
@@ -141,7 +127,7 @@ def test_remote_destination_is_not_offered_from_an_unmarked_sheet():
 
 
 def test_unknown_staff_in_view_are_found_and_staff_beyond_sight_are_not_a_target():
-    g = scene()
+    g = command_field()
     unmapped(g)
     medic = soldier(g, 30, 10, role='medic')
     with patch('fow.senses.player_can_see_actor', return_value=False):

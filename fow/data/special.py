@@ -84,12 +84,17 @@ SPECIAL = {
                            desc="Sailors ashore in their black peacoats: 'the black death'."),
     "night_witches": dict(name="Night Witches", nations=["ussr"], years=(1942.4, 1946), theatres=None, ai=0.0,
                           role="bomber_pilot", weapons=[], kit={}, traits=["brave"], skill=1, morale=15,
-                          scenario="air:attack", aircraft="po2", unit="588th Night Bomber Regiment", flags=["female"],
-                          desc="Women flying wood-and-canvas Po-2 biplanes over German lines every night, engines cut."),
-    "women_snipers": dict(name="Soviet women snipers", nations=["ussr"], years=(1942.5, 1946), theatres=None, ai=0.0,
-                          role="sniper", weapons=["mosin_pu"], kit={}, traits=["crack_shot"], skill=2, morale=10,
+                          scenario="air:attack", aircraft="po2", unit="588th Night Bomber Aviation Regiment",
+                          renamed=[(1943.09, "46th Guards Night Bomber Aviation Regiment")], flags=["female"],
+                          desc="Women flying wood-and-canvas Po-2 biplanes over German lines every night, engines cut. "
+                               "The Germans' name for them; the regiment was made Guards in February 1943."),
+    "women_snipers": dict(name="Soviet women snipers", nations=["ussr"], years=(1943.5, 1946), theatres=None, ai=0.0,
+                          role="sniper", weapons=["mosin_pu"], kit={}, traits=[], skill=2, morale=10,
                           scenario="sniper", unit="Central Women's Sniper Training School", flags=["female"],
-                          desc="Two thousand trained; Lyudmila Pavlichenko alone was credited with 309 kills."),
+                          desc="Volunteers, picked, and six months and more on the ranges before they saw the "
+                               "front: some two thousand passed out of the school from the summer of 1943. Before "
+                               "it there were only the few who had learned elsewhere - Lyudmila Pavlichenko, "
+                               "credited with 309, among them."),
     "maquis": dict(name="Maquis", nations=["france"], years=(1943, 1945), theatres=None, ai=0.0, role="partisan",
                    weapons=["sten", "lee_no4"], kit={"civvies": 1}, traits=["camouflaged"], skill=0, morale=10,
                    scenario="partisans", unit="Maquis, Forces Françaises de l'Intérieur", flags=["disguise"],

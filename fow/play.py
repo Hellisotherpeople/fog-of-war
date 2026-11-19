@@ -306,9 +306,7 @@ class PlayState:
                                f"THROW: pick the spot, t/Enter throw, c cook ({self.cook}s), Esc cancel")),
                     "look": "LOOK: move cursor, Esc done",
                     "nearby": "AROUND YOU: everything you can see and hear, nearest first (the list is on the right)",
-                    "order_target": f"ORDER ({(self.pending or {}).get('label', 'squad')}): pick the spot"
-                                    f"{', Tab the suggested places' if (self.pending or {}).get('props') else ''}, "
-                                    f"Enter confirm, Esc cancel",
+                    "order_target": self._order_hint_line(),
                     "radio_target": "FIRE MISSION: pick the target, Enter confirm, Esc cancel",
                     "flare_target": "FLARE: pick where to fire it, Enter confirm",
                     "place": "PLACE: choose an adjacent tile (direction key)",
@@ -609,7 +607,12 @@ class PlayState:
         ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
         if not sprites:
             mc = self._mapcon if getattr(self, "_mapcon", None) is not None else con
-            if self.mode in ("target", "throw", "flare_target", "radio_target", "order_target"):
+            pl = self.order_plan() if self.mode == "order_target" else None
+            if pl is not None:
+                from . import planview
+                from .anim import now
+                planview.cells(mc, self.cam, pl, now())
+            elif self.mode in ("target", "throw", "flare_target", "radio_target", "order_target"):
                 draw_line(mc, g, self.cam, ox, oy, cx, cy)
             draw_cursor(mc, self.cam, cx, cy)
         lines, title = self.describe_tile(cx, cy, targeting=self.mode == "target")
@@ -814,7 +817,7 @@ class PlayState:
                 if worst < 0.95 and d < 20:
                     lines.append(("wounded" if worst > 0.4 else "badly wounded", (240, 140, 80)))
                 if a.suppression > 50 and not friend:
-                    lines.append(("keeping his head down", UI_DIM))
+                    lines.append((f"keeping {a.his} head down", UI_DIM))
                 if getattr(a, "z", 0) > 0:
                     from .actions import floor_word
                     lines.append((f"up on {floor_word(g, a)}", (230, 200, 140)))
@@ -989,27 +992,10 @@ class PlayState:
             return ()
         a = g.soldier_at.get((x, y))
         if a is not None and player_can_see_actor(g, a):
+            from . import looks
             p = g.player
             side = "own" if a is p else "friend" if a.side == p.side else "enemy"
-            flags = []
-            worst = min(a.body.hp[k] / max(1, a.body.max[k]) for k in a.body.hp)
-            if a.body.dead:
-                flags.append("dead")
-            elif a.downed:
-                flags.append("down")
-            if worst < 0.75:
-                flags.append("blood")
-            if any(a.body.part_bleeding(k) in ("bandaged", "tourniquet") for k in a.body.hp):
-                flags.append("bandage")
-            if a.body.burning:
-                flags.append("burn soot")
-            if getattr(a.body, "temp", 37.0) < 35.8:
-                flags.append("pale")
-            if a.ai.get("sleeping") is not None:
-                flags.append("eyes")
-            if a.has_tool("brassard"):
-                flags.append("medic")
-            out = [(f"face|{a.nation}|{a.role}|{','.join(flags)}|{side}", 9, 7)]
+            out = [(looks.portrait(g, a, side), 9, 7)]       # (his own face, and how he is today)
             if a.weapon is not None and a.weapon.t.kind == "gun" and (d < 25 or g.player_binoculars):
                 wid = icons.item_key(a.weapon)
                 if wid:
@@ -1019,11 +1005,15 @@ class PlayState:
         if items:
             top = min(items, key=lambda i: {"gun": 0, "explosive": 1, "grenade": 1, "melee": 2}.get(i.t.kind, 3))
             if top.t.kind == "corpse":
+                from . import looks
                 from .entities import visible_body_items
+                was = looks.fallen(g, top)                   # (the face he had: a body is still somebody)
+                out = [(looks.portrait(g, was, "friend" if was.side == g.player.side else "enemy"), 9, 7)] if was else []
                 for kit, _loc in visible_body_items(top, d):
-                    if kit.t.kind == "gun":
-                        return ((icons.item_key(kit), 12, 3),) if icons.item_key(kit) else ()
-                return ()
+                    if kit.t.kind == "gun" and icons.item_key(kit):
+                        out.append((icons.item_key(kit), 12, 3))
+                        break
+                return tuple(out)
             k = icons.item_key(top)
             return ((k, 12, 3),) if k else ()
         v = g.vehicle_at.get((x, y))
@@ -1449,6 +1439,11 @@ class PlayState:
         ev = g.__dict__.get("audio_events")
         if ev:
             g.audio_events = [e for e in ev if e[0] != "voice"]
+        caps = g.__dict__.get("_speech_captions")
+        if caps:
+            # (nor shown: a bubble from a second nobody watched would be words with no voice coming.  One
+            # already on the screen stays its time - it was said in a second you saw)
+            caps[:] = [c for c in caps if c.expires is not None]
 
     def _orders_sig(self):
         """What orders you hold, and when each was given: a new one changes it."""
@@ -2658,6 +2653,8 @@ class PlayState:
         if st is None:
             return
         st["going"] = not st.get("going", False)
+        if st["going"]:
+            st["danger"] = False
         try:
             st.save()
         except Exception:
@@ -2667,9 +2664,78 @@ class PlayState:
                       "deeper, the slower. (X → Read the ground to stop)" if st["going"] else "You stop reading the ground.",
                       "info")
 
+    def cmd_danger(self):
+        """Read the danger: the same wash an order's plan is drawn over, kept on the map (X menu)."""
+        st = getattr(self.app, "settings", None)
+        if st is None:
+            return
+        st["danger"] = not st.get("danger", False)
+        if st["danger"]:
+            st["going"] = False                      # (one wash at a time: they'd hide each other)
+        try:
+            st.save()
+        except Exception:
+            pass
+        self.game.msg("You read the danger: amber where the enemy, as far as he's known, may see a man; red where "
+                      "he has it under his guns. Clear ground is only ground nobody has reported him watching. "
+                      "(X → Read the danger to stop)" if st["danger"] else "You stop reading the danger.", "info")
+
+    def danger_on(self) -> bool:
+        st = getattr(self.app, "settings", None)
+        return bool(st is not None and st.get("danger", False))
+
     def cmd_contacts(self):
         from .contacts import menu
         return menu(self)
+
+    def plan_given(self):
+        """The last order's plan, still pencilled on the map while the men carry it out (shifted with the frame)."""
+        pg = self.__dict__.get("_plan_given")
+        g = self.game
+        if pg is None or g.turn > pg["until"]:
+            return None
+        ls = g.__dict__.get("landscape")
+        now = ls.origin if ls is not None and ls.frame is g.map else (0, 0)
+        dx, dy = pg["origin"][0] - now[0], pg["origin"][1] - now[1]
+        if dx or dy:
+            p = dict(pg["plan"])
+            for k in ("target", "start", "end"):
+                if p.get(k):
+                    p[k] = (p[k][0] + dx, p[k][1] + dy)
+            p["route"] = [(x + dx, y + dy) for x, y in p.get("route") or ()]
+            if p.get("other"):
+                p["other"] = dict(p["other"], route=[(x + dx, y + dy) for x, y in p["other"]["route"]])
+            pg["plan"], pg["origin"] = p, now
+        return pg["plan"]
+
+    def _order_hint_line(self) -> str:
+        pend = self.pending or {}
+        s = f"ORDER ({pend.get('label', 'squad')}): "
+        from . import maneuver
+        if pend.get("kind") and pend.get("squads") and maneuver.shows(pend["kind"]):
+            return s + maneuver.words(self.game, self.order_plan()) + "  Enter orders it, Esc cancels."
+        return s + f"pick the spot{', Tab the suggested places' if pend.get('props') else ''}, Enter confirm, Esc cancel"
+
+    def order_plan(self, pend=None, cursor=None):
+        """What the order being chosen will do, as the section would carry it out (maneuver.py): worked out
+        once for each spot the cursor rests on."""
+        pend = pend if pend is not None else (self.pending or {})
+        cursor = cursor if cursor is not None else self.cursor
+        if not pend.get("kind") or not pend.get("squads") or cursor is None:
+            return None
+        key = (tuple(cursor), pend.get("side"), pend["kind"], self.game.turn)
+        hit = self.__dict__.get("_order_plan")
+        if hit is None or hit[0] != key:
+            from . import maneuver
+            try:
+                hit = (key, maneuver.plan(self.game, pend["squads"], pend["kind"], cursor, pend.get("side")))
+            except Exception:
+                import os
+                if os.environ.get("FOW_DEBUG"):
+                    raise
+                hit = (key, None)
+            self._order_plan = hit
+        return hit[1]
 
     def going_on(self) -> bool:
         st = getattr(self.app, "settings", None)
@@ -2783,7 +2849,7 @@ class PlayState:
             name = g.name_of(who) if who is not None else ""
             if k == "help" and who is not None:
                 act = lambda: self._patch_menu(who) if near(who) else None   # noqa: E731
-                return (f"go to {name} and patch him up" if not near(who) else f"patch up {name}",
+                return (f"go to {name} and patch {who.him} up" if not near(who) else f"patch up {name}",
                         lambda: self.start_travel(who.x, who.y, then=again(lambda: self._patch_menu(who), who),
                                                   stop_short=1) if not near(who) else act())
             if k == "ammo" and who is not None:
@@ -3349,6 +3415,12 @@ class PlayState:
         if key.sym == E.KeySym.TAB and self.mode == "target":
             self.cycle_target(-1 if key.shift else 1)
             return
+        if key.char == "s" and self.mode == "order_target" and (self.pending or {}).get("kind") and \
+                self.order_plan() is not None and self.order_plan().get("kind") == "flank":
+            pl = self.order_plan()
+            if pl is not None and pl.get("other"):
+                self.pending["side"] = -pl["side"]       # the other way round
+            return
         if key.sym == E.KeySym.TAB and self.mode == "order_target" and (self.pending or {}).get("props"):
             # step the cursor through the proposed places (the objectives, the enemy positions you know of)
             props = self.pending["props"]
@@ -3413,6 +3485,18 @@ class PlayState:
             return
         if mode == "order_target":
             cb = pend.get("cb")
+            from . import maneuver as _mv
+            shown = self.order_plan(pend, cursor)
+            if shown is not None:
+                # the plan stays pencilled on the ground while it is carried out
+                ls = g.__dict__.get("landscape")
+                self._plan_given = dict(plan=shown, origin=ls.origin if ls is not None and ls.frame is g.map else (0, 0),
+                                        until=g.turn + 240)
+            if _mv.base_kind(pend.get("kind")) == "flank":
+                pl = shown
+                for sq in pend.get("squads") or ():
+                    # (the way round the player was shown is the way the order asks for)
+                    sq.__dict__.setdefault("rep", {})["flank_side"] = pl["side"] if pl else pend.get("side")
             if cb:
                 cb(cursor)
         if mode == "radio_target":
@@ -3933,7 +4017,7 @@ class PlayState:
                 return
             who.ai["captor"] = p.id
             g.duty.good["prisoner"] += 1
-            g.msg(f"{cap(g.name_of(who))} lets go of his rifle. He's yours - and he can't walk.", "good")
+            g.msg(f"{cap(g.name_of(who))} lets go of {who.his} rifle. {who.He}'s yours - and {who.he} can't walk.", "good")
             return self.act(80)
         if what == "patch_enemy":
             return self._patch_menu(who)
@@ -3941,19 +4025,19 @@ class PlayState:
             searched = who.ai.get("searched")
             opts = []
             if not searched:
-                opts.append(("Search and disarm him (most of a minute)", "search", (200, 220, 150), True))
+                opts.append((f"Search and disarm {who.him} (most of a minute)", "search", (200, 220, 150), True))
             order = who.ai.get("pw_order", "follow")
             opts += [("Follow me" + (" (now)" if order == "follow" else ""), "follow", None, True),
                      ("Sit down and wait here" + (" (now)" if order == "stay" else ""), "stay", None, True),
                      ("Walk back to our lines on your own", "rear", None, True)]
             near = [o for o in g.actors if o.side == p.side and o.active and not o.is_player and
                     max(abs(o.x - p.x), abs(o.y - p.y)) <= 6]
-            opts.append(("Hand him over to a comrade to take back", "handover", None, bool(near)))
+            opts.append((f"Hand {who.him} over to a comrade to take back", "handover", None, bool(near)))
             if who.downed:
-                opts.append(("Carry him", "carry", None, p.carrying is None))
-            lines = [(f"{'Searched' if searched else 'Not searched yet - watch his hands'}. "
+                opts.append((f"Carry {who.him}", "carry", None, p.carrying is None))
+            lines = [(f"{'Searched' if searched else f'Not searched yet - watch {who.his} hands'}. "
                       f"{'Wounded. ' if who.body.worst_wound() is not None else ''}"
-                      f"Bring him within sight of our rear, or to a command post, aid post or depot.", UI_DIM)]
+                      f"Bring {who.him} within sight of our rear, or to a command post, aid post or depot.", UI_DIM)]
             self.open_popup(Popup(f"Prisoner: {g.name_of(who)}", opts, self._screen_anchor(), lines=lines),
                             lambda v: self._prisoner_order(who, v))
 
@@ -3973,16 +4057,17 @@ class PlayState:
             who.ai["pw_order"] = v
             who.say({"follow": "Ja, ja...", "stay": "...", "rear": "..."}.get(v, "...") if who.nation == "germany" else "",
                     g.turn, 2)
-            g.msg({"follow": "You wave him along behind you.", "stay": "You push him down: 'Sit. Stay.'",
-                   "rear": "You point him back toward our lines and give him a shove. He goes - for now."}[v], "info")
+            g.msg({"follow": f"You wave {who.him} along behind you.", "stay": f"You push {who.him} down: 'Sit. Stay.'",
+                   "rear": f"You point {who.him} back toward our lines and give {who.him} a shove. "
+                           f"{who.He} goes - for now."}[v], "info")
             return self.act(50)
         if v == "handover":
             o = PW.hand_over(g, p, who)
             if o is None:
-                g.msg("There's nobody near enough to hand him to.", "info")
+                g.msg(f"There's nobody near enough to hand {who.him} to.", "info")
                 return
-            o.say({"usa": "I got him.", "uk": "Right, come on, you."}.get(o.nation, ""), g.turn, 2)
-            g.msg(f"You hand {g.name_of(who)} over to {o.rank_short} {o.last_name}, who marches him off to the rear.",
+            o.say({"usa": f"I got {who.him}.", "uk": "Right, come on, you."}.get(o.nation, ""), g.turn, 2)
+            g.msg(f"You hand {g.name_of(who)} over to {o.rank_short} {o.last_name}, who marches {who.him} off to the rear.",
                   "info")
             return self.act(80)
         if v == "carry":
@@ -4000,14 +4085,14 @@ class PlayState:
             g.duty.good["prisoner"] += 1
             g.duty.rep += 2
             g.command.merit += 1
-            g.msg(f"You take {g.name_of(who)} prisoner. He'll follow you - search him, and bring him back to our "
-                  f"lines. (right-click him for more)", "good")
+            g.msg(f"You take {g.name_of(who)} prisoner. {who.He}'ll follow you - search {who.him}, and bring "
+                  f"{who.him} back to our lines. (right-click {who.him} for more)", "good")
             return self.act(80)
         if what == "give_ammo":
             from .ammo import hand_over
             n = hand_over(g, p, who, who.weapon)
             g.msg(f"You pass {g.name_of(who)} {n} lot{'s' if n != 1 else ''} of ammunition." if n else
-                  "You've nothing that fits his weapon.", "good" if n else "info")
+                  f"You've nothing that fits {who.his} weapon.", "good" if n else "info")
             return self.act(120) if n else None
         if what == "give_dressing":
             src = p.find(lambda i: i.tid == "bandage") or p.medical("bandage")
@@ -4040,7 +4125,7 @@ class PlayState:
             g.duty.rep += 1
             who.say(g.rng.choice(["Thanks, pal.", "God bless you.", "Lifesaver."]) if translate.in_english(who)
                     else "", g.turn, tone="talk")
-            g.msg(f"You light a cigarette for {g.name_of(who)}. His hands stop shaking a little.", "info")
+            g.msg(f"You light a cigarette for {g.name_of(who)}. {who.His} hands stop shaking a little.", "info")
             return self.act(90)
 
     def _carry_choice(self, what):
@@ -4074,22 +4159,22 @@ class PlayState:
         s = MED.skill(p)
         opts = []
         if MED.can_help(g, p, who):
-            opts.append((f"Treat him ({MED.skill_name(s)})", "treat", None, True))
+            opts.append((f"Treat {who.him} ({MED.skill_name(s)})", "treat", None, True))
         if s >= MED.SURGEON and MED.at_aid_post(g, p) and MED.needs_surgery(who.body):
             t = MED.surgery_time(who.body)
             opts.append((f"Operate (about {max(10, t // 60)} minutes)", "operate", (230, 200, 140), True))
         if who.downed and p.carrying is None and p.vehicle is None:
-            opts.append(("Carry him out (to the aid station, or to cover)", "carry", None, True))
+            opts.append((f"Carry {who.him} out (to the aid station, or to cover)", "carry", None, True))
         if who.body.wounds or who.body.effective_pain() > 50:
             # a dressing lying there, the dead man's morphine: what's within reach will do as well as your own
             for i, pos, h in self.within_reach():
                 if i.t.kind == "medical" and max(abs(pos[0] - who.x), abs(pos[1] - who.y)) <= 2:
-                    opts.append((f"Use the {i.name} {'on the dead man' if h is not None else 'lying there'} on him",
+                    opts.append((f"Use the {i.name} {'on the dead man' if h is not None else 'lying there'} on {who.him}",
                                  ("near", i, pos, h), (240, 200, 120), True))
                     if len(opts) > 8:
                         break
         if not opts:
-            g.msg("You've nothing on you that would help him.", "warn")
+            g.msg(f"You've nothing on you that would help {who.him}.", "warn")
             return
         if len(opts) == 1 and opts[0][1] == "treat":
             return self._patch_up(who)
@@ -4107,12 +4192,12 @@ class PlayState:
         if what == "carry":
             c = A.pick_up(g, p, who)
             if c is None:
-                g.msg("You can't get a grip on him from here.", "info")
+                g.msg(f"You can't get a grip on {who.him} from here.", "info")
                 return
             post = MED.nearest_aid(g, p)
             if post is not None:
                 from .senses import direction_word
-                g.msg(f"The aid station is {direction_word(post[0] - p.x, post[1] - p.y)} of you. (B to put him down)",
+                g.msg(f"The aid station is {direction_word(post[0] - p.x, post[1] - p.y)} of you. (B to put {who.him} down)",
                       "info")
             return self.act(c)
         if what == "operate":
@@ -4456,7 +4541,7 @@ class PlayState:
             if C.mgs_for(v, "gunner"):
                 gun.append(("v", "the machine gun" if not vt.main else "the coaxial machine gun"))
             seat_keys = {
-                "driver": [("move keys", "drive (off the map edge: on into the next sector)")],
+                "driver": [("move keys", "drive (the country goes on: there is no edge to it)")],
                 "gunner": gun,
                 "loader": [("r", "hurry the next round"), ("F", "change the round")],
                 "loader2": [("r", "hurry the next round"), ("F", "change the round")],
@@ -5218,6 +5303,7 @@ class PlayState:
             return self.act(100)
         if tool == "shave":
             p.morale = min(100, p.morale + 3)
+            p.ai["shaved"] = g.clock                         # (and it shows: looks.stubble)
             g.msg("You shave in a mess tin of cold water. You look like a man again - an old one.", "info")
             return self.act(600)
         if tool == "sewing":
@@ -5735,26 +5821,27 @@ class PlayState:
         if adj and who.side == p.side and who.active and who.role == "intel":
             opts.insert(0, ("Report to the intelligence officer", "intel", (220, 200, 140), True))
         if adj and who.side != p.side and who.state == "surrendered" and who.ai.get("captor") != p.id:
-            opts.insert(0, ("Take him prisoner", "take_prisoner", (200, 220, 150), True))
+            opts.insert(0, (f"Take {who.him} prisoner", "take_prisoner", (200, 220, 150), True))
         if adj and who.side != p.side and who.state == "surrendered" and who.ai.get("captor") == p.id:
             opts.insert(0, ("Your prisoner...", "prisoner", (200, 220, 150), True))
         if adj and who.side != p.side and not who.ai.get("civilian") and who.state == "ok" and who.downed and who.body.conscious:
-            opts.insert(0, ("Take the wounded man prisoner", "take_wounded", (200, 220, 150), True))
+            opts.insert(0, (f"Take the wounded {who.man} prisoner", "take_wounded", (200, 220, 150), True))
         if adj and who.side != p.side and not who.ai.get("civilian") and who.state == "ok" and p.vehicle is None and player_can_see_actor(g, who):
             # hand to hand: each move and the odds as you'd judge them (melee.py)
             from . import melee as ML
+            from .women import about
             for k, mv in enumerate(ML.moves_for(g, p, who)):
-                opts.insert(k, (f"{ML.MOVES[mv]['name']} ({ML.odds_word(ML.odds(g, p, who, mv))})",
+                opts.insert(k, (f"{about(who, ML.MOVES[mv]['name'])} ({ML.odds_word(ML.odds(g, p, who, mv))})",
                                 ("melee", mv), (240, 150, 120), True))
         if adj and who.side != p.side and who.state == "surrendered" and who.body.worst_wound() is not None and \
                 (p.medical("bandage") is not None or p.medical("tourniquet") is not None):
-            opts.append(("Patch him up (he's a prisoner)", "patch_enemy", None, True))
+            opts.append((f"Patch {who.him} up ({who.he}'s a prisoner)", "patch_enemy", None, True))
         if who is not None and who is not p and max(abs(mx - p.x), abs(my - p.y)) <= 2 and who.alive and \
                 (who.side == p.side or who.ai.get("civilian") or who.state == "surrendered" or who.downed) and player_can_see_actor(g, who):
             opts.insert(0, (f"Talk to {who.him}" + (" (E)" if adj else ""), "chat", (220, 210, 170), True))
         if who is not None and who is not p and (who.side == p.side or who.state == "surrendered") and \
                 player_can_see_actor(g, who):
-            opts.append(("His chain of command", "chain", None, True))
+            opts.append((f"{who.His} chain of command", "chain", None, True))
         if max(abs(mx - p.x), abs(my - p.y)) == 1 and p.vehicle is None and m.in_bounds(mx, my) and m.see[mx, my]:
             opts.append(("Lean out this way (peek)", "peek", None, True))
         if m.in_bounds(mx, my) and m.water[mx, my] >= 1 and max(abs(mx - p.x), abs(my - p.y)) <= 3 and \

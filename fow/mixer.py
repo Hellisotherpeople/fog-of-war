@@ -150,8 +150,9 @@ class Mixer:
                 _, mono, gl, gr, delay, tag = c
                 self.voices.append(_Voice(mono, gl, gr, self.clock + int(delay * SR), tag))
                 if len(self.voices) > MAX_VOICES:
-                    # the quietest sound already playing gives way (and fades rather than stops)
-                    live = [v for v in self.voices if v.fade is None and v.start <= self.clock]
+                    # the quietest sound already playing gives way (and fades rather than stops) - but never
+                    # a man's voice: a quiet word under a barrage was always the first to go, mid-sentence
+                    live = [v for v in self.voices if v.fade is None and v.start <= self.clock and v.tag != "voices"]
                     if live:
                         min(live, key=lambda v: max(v.gl, v.gr)).fade = FADE
             elif c[0] == "loop":

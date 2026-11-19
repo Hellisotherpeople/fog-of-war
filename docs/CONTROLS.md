@@ -419,17 +419,22 @@ anything else. Only ground you have seen can be marked.
 
 | key | |
 |---|---|
-| direction keys | move the cursor a sector (Shift, `HJKLUN`: five) |
-| Home or `@` | back to your sector |
-| `z` | wide view / detail |
-| click a sector | select it |
+| direction keys | move the pencil across the sheet (Shift, `HJKLUN`: faster) |
+| Home or `@` | back to where you stand |
+| `z` | nearer, the usual, the whole front |
+| click | put the pencil there |
 | Esc, Enter, `m`, `q`, or a click off the map | close |
 
-In command of sectors (colonels and up):
+The sheet is one map of the country, not a board of squares: woods, towns, roads and rivers where they
+are, a blue and a red wash for whose ground it is as last reported (strongest at the line), the line
+itself, a counter for each unit and an arrow for each order. The unit whose ground the pencil is on is
+outlined, and described on the right. Off your map sheet there is only the table.
+
+In command (colonels and up):
 
 | key | |
 |---|---|
-| `a` | attack a neighbouring sector (pick it, Enter; Esc cancels) |
+| `a` | attack the neighbouring unit's ground (pick it, Enter; Esc cancels) |
 | `r` | move reserves |
 | `d` | dig in and hold |
 | `p` | artillery priority |

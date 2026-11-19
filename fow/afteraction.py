@@ -106,9 +106,9 @@ def report(game, killer=None):
         if getattr(killer, "vt", None) is not None:
             tail.append((0, f"A {killer.vt.name} was firing at you.", "fact"))
         elif getattr(killer, "visible", False) or killer in (getattr(game.player, "visible", ()) or ()):
-            tail.append((0, "He was in your sight when he fired.", "fact"))
+            tail.append((0, f"{killer.He} was in your sight when {killer.he} fired.", "fact"))
         else:
-            tail.append((0, "He was not in your sight when he fired.", "infer"))
+            tail.append((0, f"{killer.He} was not in your sight when {killer.he} fired.", "infer"))
     final = (end, "You died of your wounds.", "fact")
     result = [(a, t, k) for a, t, k in lines] + tail + [final]
     game.death_advice = _advice(result, game)
@@ -151,7 +151,8 @@ REMARKS = (
 
 
 def remark(game):
-    return REMARKS[game.turn % len(REMARKS)]
+    from .women import about
+    return about(game.player, REMARKS[game.turn % len(REMARKS)])
 
 
 def render(con, x, y, width, lines):

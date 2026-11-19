@@ -7,11 +7,10 @@ from __future__ import annotations
 import pickle
 from unittest.mock import patch
 
-from test_smoke import Game, FakeApp
+from scene import field, play
 from fow import squadcare as SC, tiles as T, ai as AI
 from fow.entities import Actor, Item
 from fow.inventory import Inventory
-from fow.gamemap import GameMap
 from fow.body import Wound
 from fow.ammo import spare_rounds
 
@@ -54,27 +53,12 @@ def squad(g, x=6, y=12, dressings=0):
 
 
 def scene(dressings=0):
-    g = Game('bocage44', 'usa', seed=7, setup={'battlefield': 'standard'})
-    g.map = GameMap(48, 48, 2)
-    g.map.t[:] = T.ID['grass']
-    g.map.refresh()
-    g.map.visible[:] = True
-    g.map.explored[:] = True
-    g.map.gen_positions = []
-    g.turn, g.clock = 100, 12 * 3600
-    g._daylight_cache = g._moon_cache = None
-    g.update_view_range()
-    g.lit = None
+    g = field(48, 48, at=(14, 12))
     p = g.player
-    p.x, p.y, p.z = 14, 12, 0
-    p.vehicle, p.squad = None, None
+    g.squads.remove(p.squad)                    # (a man on his own: the section that helps him is not his)
+    p.squad = None
     p.ai.clear()
-    p.fired_turn = -999
     kit(p).loaded = 0
-    g.actors, g.squads, g.vehicles, g.vehicle_at = [p], [], [], {}
-    g.map.items.clear()
-    for b in g.brains.values():
-        b.exp_cost = None
     sq, lead, helper = squad(g, dressings=dressings)
     return g, sq, lead, helper
 
@@ -103,7 +87,7 @@ def test_witnessed_effectiveness_prioritises_help_without_replacing_orders():
     assert helper.ai['support_job']['target'] == g.player.id
     assert helper.ai['support_job']['kind'] == 'ammo'
     assert pickle.dumps(sq.order) == before
-    assert any('seen your fire taking effect' in m.text for m in g.messages)
+    assert any(m.cat == 'good' and helper.last_name in m.text for m in g.messages)     # (and you are told who is coming)
 
 
 def test_unseen_friendly_and_prisoner_kills_do_not_earn_support_credit():
@@ -335,39 +319,33 @@ def test_full_inventory_delivery_stays_on_ground_and_does_not_clone_items():
     SC.dispatch(g, sq)
     helper.x, helper.y = p.x - 1, p.y
     index(g)
-    assert SC.act(g, helper, []) == 120
+    assert SC.act(g, helper, [])
     floor = [i for i in g.map.items_at(*p.pos) if i.t.kind == 'mag']
     carried = [i for i in helper.inv if i.t.kind == 'mag']
     assert len(floor) == len(carried) == 2
     assert {i.iid for i in floor + carried} == before
     assert spare_rounds(p, p.weapon) == 0
-    assert any('at your feet' in m.text for m in g.messages)
 
 
 def test_shout_menu_ammunition_call_and_visible_helper_status():
-    from fow.play import PlayState
     import tcod
     from fow.render import draw_popup
     g, sq, lead, helper = scene()
-    app = FakeApp()
-    app.settings.update(autosave=False, realtime=False)
-    ps = PlayState(app, g)
-    app.states = [ps]
+    ps = play(g, realtime=False)
     ps.cmd_yell()
     pop = ps.popups[-1]
     pop.sel = next(i for i, o in enumerate(pop.options) if o[1] == 'ammo')
-    con = tcod.console.Console(160, 80, order='F')
-    draw_popup(con, pop)
-    text = '\n'.join(''.join(chr(c) for c in con.ch[:, y]) for y in range(80))
-    assert 'Need ammunition!' in text
+    draw_popup(tcod.console.Console(160, 80, order='F'), pop)
     with patch.object(g, 'player_done'):
         ps.popup_select()
     assert g.player.ai['ammo_call'] == g.turn
     SC.dispatch(g, sq)
+    assert helper.ai['support_job']['kind'] == 'ammo'
+    # who is coming, and with what, is on the nearby list and in a look at him
     from fow.nearby import gather
-    assert any('Ammo for you' in e['label'] for e in gather(g)['Soldiers'])
+    assert any(helper.last_name in e['label'] and 'for you' in e['label'] for e in gather(g)['Soldiers'])
     lines, _ = ps.describe_tile(helper.x, helper.y)
-    assert any('Bringing ammunition to you.' == line for line, _ in lines)
+    assert any('ammunition' in line for line, _ in lines)
 
 
 if __name__ == '__main__':

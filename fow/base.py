@@ -131,7 +131,7 @@ def spawn_staff(game, rec):
         sq.no_count = True
         sq.order = Order("hold", target=pt, radius=2)
         sq.arrived = True
-        a = make_soldier(game, nat, role, rank=GRADE.get(role, 3))
+        a = make_soldier(game, nat, role, rank=GRADE.get(role, 3), post=rec.get("kind"))
         a.squad = sq
         a.ai["post"] = pt
         a.ai["base"] = rec.get("name", "the base")
@@ -454,7 +454,10 @@ def _clerk_choice(ps, who, v):
         for _ in range(n):
             it = Item("letter")
             home = rng.choice(HOME.get(p.nation, HOME["usa"]))
-            it.data = dict(text=rng.choice(LETTER).format(who=rng.choice(WHO), home=home, news=rng.choice(NEWS)))
+            sender = rng.choice(WHO)
+            if p.female:                              # (a husband, a young man: not a wife)
+                sender = {"your wife": "your husband", "your girl": "your young man"}.get(sender, sender)
+            it.data = dict(text=rng.choice(LETTER).format(who=sender, home=home, news=rng.choice(NEWS)))
             if p.add_item(it) is None:
                 g.map.add_item(p.x, p.y, it)
         g.msg(f"{who.last_name} hands you {n} letter{'s' if n != 1 else ''}. (a to read)", "good")
@@ -708,9 +711,9 @@ def _chaplain_choice(ps, who, v, tags):
         rec = g.command.__dict__.setdefault("record", [])
         for it in keeps[:3]:
             rec.append(f"{g.datetime_str()}: carried {it.data.get('from_dead', 'a dying man')}'s last things home.")
-        where = keeps[0].data.get("for", "his family")
+        where = keeps[0].data.get("for", "the family")
         g.msg(f"{who.last_name} wraps {'them' if len(keeps) > 1 else 'it'} in a field-service envelope and writes the "
-              f"address: {where}. 'It'll get there. You did right by him.'", "good")
+              f"address: {where}. 'It'll get there. You did right by them.'", "good")
         return ps.act(300)
     if v == "tags":
         names = [t.data.get("name") or t.data.get("owner") for t in tags]

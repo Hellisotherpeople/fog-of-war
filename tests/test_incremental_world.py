@@ -1,5 +1,4 @@
 """Exact cache invalidation and zero-copy terrain shifts preserve a changing world."""
-from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import patch
 import numpy as np
@@ -27,7 +26,7 @@ def test_sight_cache_survives_unrelated_damage_but_invalidates_crossed_blocks():
 
 
 def test_equal_route_inputs_reuse_results_and_terrain_changes_recompute():
-    from test_command_realism import scene
+    from scene import command_field as scene
     g=scene()
     brain=g.brains[g.player.side]
     brain.contacts.clear()
@@ -73,10 +72,11 @@ def fresh_window(self,old,old_origin,origin,size,layers):
 
 
 def test_reused_terrain_matches_full_rebuild_through_travel_mutation_save_and_return():
-    from test_streaming import world,reframe
+    from test_streaming import generated,reframe
     import pickle
-    g,ps,land=world(radius=96)
-    reference=deepcopy(g)
+    g,reference=generated(),generated()          # (the same battle twice over)
+    # (the men on the field at the start: ground made later is peopled by each copy for itself, under its own numbers)
+    first={a.id for a in g.actors}
     for step,(dx,dy) in enumerate(((24,0),(24,12),(-24,-12),(110,0),(-140,36),(24,-36))):
         for game in (g,reference):
             x,y=game.player.pos
@@ -90,7 +90,8 @@ def test_reused_terrain_matches_full_rebuild_through_travel_mutation_save_and_re
             reframe(reference,reference.landscape,dx,dy)
         for name in streaming.LAYERS+('walk','see','cost_foot','cover_dir'):
             np.testing.assert_array_equal(getattr(g.map,name),getattr(reference.map,name),err_msg=f'{step} {name}')
-        assert [(a.id,a.pos,a.alive) for a in g.actors]==[(a.id,a.pos,a.alive) for a in reference.actors]
+        assert [(a.id,a.pos,a.alive) for a in g.actors if a.id in first]==\
+            [(a.id,a.pos,a.alive) for a in reference.actors if a.id in first]
         if step==2:
             assert g.landscape._terrain_window.reused>0
             g=pickle.loads(pickle.dumps(g))
@@ -98,12 +99,11 @@ def test_reused_terrain_matches_full_rebuild_through_travel_mutation_save_and_re
 
 
 def test_objective_observer_query_includes_vehicle_crew_and_live_eligibility():
-    from test_command_realism import scene,soldier,radio
+    from scene import command_field, objective, soldier, radio
     from fow.entities import Vehicle
     from fow.intelligence import objective_owner
-    g=scene()
-    ob=g.map.objectives[0]
-    ob.x,ob.y,ob.owner=40,40,g.player.side
+    g=command_field()
+    ob=objective(g,40,40,owner=g.player.side)
     crew=soldier(g,40,41)
     crew.vehicle=Vehicle('m4',crew.side,crew.nation,40,41)
     radio(crew)

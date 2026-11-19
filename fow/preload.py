@@ -71,9 +71,8 @@ def _warm(mode):
 
 def _pictures(fonts):
     """Paint every picture the interface can name, at a size big enough to be scaled down sensibly."""
-    from . import icons, tiles as T
+    from . import icons, looks, tiles as T
     from .data.items import ITEMS
-    from .data.nations import NATIONS
     from .entities import Item
     keys = []
     for tid in ITEMS:
@@ -86,11 +85,9 @@ def _pictures(fonts):
     for tid in range(T.NUM):
         for v in range(4):
             keys.append(f"ground|{tid}|{v}")
-    for n in NATIONS:
-        for role in ("rifleman", "squad_leader", "medic", "lmg_gunner", "officer", "tank_crew"):
-            for flags in ("", "blood,soot", "down"):
-                for side in ("friend", "enemy"):
-                    keys.append(f"face|{n}|{role}|{flags}|{side}")
+    # (faces are not here: every man has his own, painted the first time he is looked at - a hundredth of a
+    # second.  One is painted so that first look doesn't also pay for loading the painter)
+    keys.append(looks.preview(1, "usa"))
     keys += ["unit:rifle|#a0a0a0", "unit:mg|#a0a0a0", "unit:tank|#a0a0a0",
              "doll|head:1:torso:1:l_arm:1:r_arm:1:l_leg:1:r_leg:1"]
     for k in keys:

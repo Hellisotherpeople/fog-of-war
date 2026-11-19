@@ -64,8 +64,8 @@ def brave(game, actor, kind, target=None):
     lead = actor.squad.leader if actor.squad is not None else None
     if lead is not None and lead is not actor and lead.active and game.rng.random() < 0.55:
         line = {"kill_close": "Good shooting! Keep at 'em!",
-                "charge": "That's it! With him!",
-                "rescue": "Get him in - cover them!",
+                "charge": f"That's it! With {actor.him}!",
+                "rescue": f"Get {actor.him} in - cover them!",
                 "hold": "Hold there! Steady!",
                 "stand": "Stand to! Nobody moves!"}.get(kind)
         if line:
@@ -73,7 +73,7 @@ def brave(game, actor, kind, target=None):
     if kind in ("rescue", "charge", "kill_close"):
         p = game.player
         own = {"kill_close": f"{actor.rank_short} {actor.last_name} drops one at close range and stays up. "
-                             f"The men round him steady.",
+                             f"The men round {actor.him} steady.",
                "rescue": f"{actor.rank_short} {actor.last_name} goes out under fire. The section steadies "
                          f"and the fire comes back on it.",
                "charge": f"{actor.rank_short} {actor.last_name} takes the lead in. The line follows."}[kind]
@@ -108,8 +108,8 @@ def cowardly(game, actor, kind="break"):
         witnessed(game, actor, "break", None, friends)        # (and what they think of him afterwards)
         if actor.is_player and friends:
             game.msg("You run. They saw you go.", "warn")
-    _say_if_player(game, actor, f"{actor.rank_short} {actor.last_name} throws his rifle down and runs. "
-                                f"Somebody near you follows him with his eyes.", "warn")
+    _say_if_player(game, actor, f"{actor.rank_short} {actor.last_name} throws {actor.his} rifle down and runs. "
+                                f"Somebody near you follows {actor.him} with his eyes.", "warn")
 
 
 def officer_surrenders(game, actor):
@@ -133,8 +133,8 @@ def officer_surrenders(game, actor):
                 m.ai["resolve"] = game.turn
                 m.ai["cohesion_hit"] = game.turn + 120
     if game.player is not None and game.player.side == actor.side:
-        game.msg(f"{actor.rank_full} {actor.last_name} has his hands up. Men along the line are looking "
-                 f"at him instead of their front.", "warn")
+        game.msg(f"{actor.rank_full} {actor.last_name} has {actor.his} hands up. Men along the line are looking "
+                 f"at {actor.him} instead of their front.", "warn")
         if actor.is_player:
             game.duty.rep -= 12
     # sections nearby lose the thread of what they were doing until a leader picks it up again

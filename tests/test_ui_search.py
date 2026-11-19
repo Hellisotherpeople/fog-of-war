@@ -4,7 +4,7 @@ from unittest.mock import patch
 import tcod
 import tcod.event as E
 
-from test_smoke import FakeApp
+from scene import FakeApp
 from test_identity_loot_ballistics import scene, corpse_scene
 from fow.constants import SCREEN_W, SCREEN_H
 from fow.play import Key
@@ -132,7 +132,6 @@ def test_inventory_search_keeps_unsearched_pockets_hidden_and_only_focuses_item(
 
 def test_map_search_includes_only_known_locations_and_never_issues_order():
     g, play, _ = scene()
-    g.map.gen_positions = []
     state = OvermapState(play.app, g)
     state.has_map, state.map_range = False, 0
     known = g.sector
