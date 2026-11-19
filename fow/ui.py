@@ -3913,6 +3913,15 @@ class OvermapState:
                         x, y = cell(ax, ay)
                         if inside(x, y):
                             con.print(x, y, "•", fg=(255, 236, 170))
+        # an order being chosen: its arrow, from the unit that gets it to the ground under the pencil
+        if self.mode and self.src is not None and (self.src.x, self.src.y) != (self.cx, self.cy):
+            wd = g.world()
+            col = (255, 150, 110) if self.mode == "attack" else (150, 195, 255)
+            path = sitmap.arrow_path(wd.cell(self.src.x, self.src.y).hub, wd.cell(self.cx, self.cy).hub, 16)
+            for n, (ax, ay) in enumerate(path):
+                x, y = cell(ax, ay)
+                if inside(x, y):
+                    con.print(x, y, "•" if (n - phase) % 4 else "●", fg=col)
         # the pencil
         x, y = cell(self.wx, self.wy)
         if inside(x, y):

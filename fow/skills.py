@@ -603,19 +603,6 @@ def gift(a) -> dict:
     return g if g is not None else endow(a)
 
 
-def settle_old(a) -> None:
-    """A man from a save made before this: he keeps the skills he has (the player knows him by them);
-    only his nerve and his head, which nothing recorded, are drawn now."""
-    d = a.__dict__
-    if "gift" in d:
-        return
-    s = d.pop("skills", None)
-    g = endow(a)                                   # (with no skills to move, endow only draws the man)
-    if s is not None:
-        d["skills"] = s
-    g["talent"] = g["eye"] = g["train"] = 0.0
-
-
 def refresh(a) -> None:
     """Forget what was worked out (a test or a screen that has just changed him)."""
     a.__dict__.pop("_eff", None)
