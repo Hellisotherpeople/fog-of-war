@@ -116,16 +116,20 @@ def _draw_menu(ps, qm):
 
 
 def _draw_list(ps, qm, kinds):
+    from . import ammo as AM
+    from .entities import Item
     g = ps.game
     p = g.player
     stock, mult, supply = L.stock(g, p.side)
     opts = []
-    my_cals = {i.t.cal for i in p.inv if i.t.kind == "gun" and i.t.cal}
+    my_guns = [i for i in p.inv if i.t.kind == "gun" and i.t.cal]
     for t in stock:
         if t.kind not in kinds:
             continue
-        if t.kind in ("mag", "clip", "ammo") and t.cal not in my_cals:
-            continue                    # only what fits your guns
+        if t.kind in ("mag", "clip", "ammo"):
+            probe = Item(t.id, 1)
+            if not any(AM.compatible(probe, gun) for gun in my_guns):
+                continue                    # only what actually fits your guns
         ok, why = L.rank_ok(p, t)
         pr = L.price(t, mult)
         label = f"{t.name} - {pr}" + ("" if ok else f"   ({why})")
@@ -141,6 +145,7 @@ def _draw_list(ps, qm, kinds):
 
 def _draw(ps, qm, t, kinds):
     from .entities import Item
+    from .inventory import stack_max
     g = ps.game
     p = g.player
     stock, mult, supply = L.stock(g, p.side)
@@ -153,7 +158,7 @@ def _draw(ps, qm, t, kinds):
         return _draw_list(ps, qm, kinds)
     n = 1
     if t.kind == "ammo":
-        n = 30
+        n = min(30, stack_max(t))
     elif t.kind == "medical" and t.med == "bandage":
         n = 2
     it = Item(t.id, n)
@@ -162,7 +167,8 @@ def _draw(ps, qm, t, kinds):
         return _draw_list(ps, qm, kinds)
     add_credit(g, -pr)
     from .sustain import take, category
-    take(g.sector, p.side, category(t), 1)
+    sec = g.sector_at(qm.x, qm.y) if hasattr(g, "sector_at") else g.sector
+    take(sec or g.sector, p.side, category(t), 1)
     g.msg(f"You sign for a {it.name}. (-{pr} credit)", "info")
     ps.act(60)
     _draw_list(ps, qm, kinds)

@@ -114,7 +114,7 @@ def search(game, p, a):
             game.map.add_item(p.x, p.y, it)
     if not any(i.tid == "paybook" for i in papers):
         pb = Item("paybook")
-        pb.data = dict(owner=a.name, unit=getattr(a, "unit", ""), nation=a.nation, rank=a.rank_short)
+        pb.data = dict(owner=a.name, unit=getattr(a, "unit", ""), nation=a.nation, rank=a.rank_short, side=a.side)
         if p.add_item(pb) is None:
             game.map.add_item(p.x, p.y, pb)
         papers.append(pb)
@@ -138,7 +138,7 @@ def treachery_tick(game):
     for a in game.actors:
         if a.state != "surrendered" or a.ai.get("searched") or not a.alive or not a.body.conscious or a.downed:
             continue
-        if max(abs(a.x - p.x), abs(a.y - p.y)) > 3:
+        if a.z != p.z or max(abs(a.x - p.x), abs(a.y - p.y)) > 3:
             continue
         rate = TREACHERY.get(a.nation, 0.0015)
         armed = any(i.t.kind in ("grenade", "gun") for i in a.inv)

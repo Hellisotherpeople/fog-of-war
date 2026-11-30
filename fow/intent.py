@@ -189,7 +189,7 @@ def update(game, sq):
                     return
             intent["maneuvered"] = True
             c = contacts[0]
-            kind = "suppress" if sq.kind in ("mg", "atgun") else "flank" if tactic == "flank" else "attack"
+            kind = "suppress" if sq.kind in ("mg", "at", "atgun") else "flank" if tactic == "flank" else "attack"
             _order(game, sq, kind, (c["x"], c["y"]) if kind != "attack" else target)
             sq.rep["initiative_note"] = f"{profile(sq.nation)[0]}: supporting the assigned attack."
     elif mission == "screen" and contacts:

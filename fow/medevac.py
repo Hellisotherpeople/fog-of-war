@@ -98,44 +98,110 @@ def _source(game, side):
     return arrival_point(game, e, game.rng, depth=(1, 3)), "the rear"
 
 
-def call(ps):
-    """The radio call: a litter team sets out."""
-    from .ai import Order
+def needs_medical_attention(game) -> bool:
+    """True when the player's wounds genuinely warrant proper medical attention (medic, aid post, or medevac)."""
+    p = game.player
+    if p is None or not p.alive or game.__dict__.get("domain", "land") != "land" or game.map is None:
+        return False
+    from . import medical as MED
+    b = p.body
+    if _hurt(p):
+        return True
+    if b.bleed_rate() >= 1.8 or b.infection() >= 40.0 or b.__dict__.get("shock", 0.0) >= 60.0:
+        return True
+    if any(w.fracture and not b.splinted_at(w.part) for w in b.wounds):
+        return True
+    return False
+
+
+def critical_wounds(game) -> bool:
+    """True when wounds are life-threatening enough to supersede combat orders."""
+    p = game.player
+    if p is None or not p.alive:
+        return False
+    from . import medical as MED
+    b = p.body
+    return bool(p.downed or MED.should_evacuate(b) or MED.needs_surgery(b) or
+                b.bleed_rate() >= 3.0 or b.blood < 3000 or b.__dict__.get("shock", 0.0) >= 85.0)
+
+
+def care_target(game):
+    """Best medical destination on this ground: (x, y, label) for an aid station, medic, or evacuation."""
+    p = game.player
+    m = game.map
+    if p is None or m is None:
+        return None
+    from . import medical as MED
+    posts = MED.aid_posts(game, p.side)
+    need_post = MED.needs_surgery(p.body) or MED.should_evacuate(p.body) or p.body.infection() >= 40.0
+    if posts and need_post:
+        ax, ay, _ = min(posts, key=lambda r: math.hypot(r[0] - p.x, r[1] - p.y))
+        return (int(ax), int(ay), "Get to the aid post")
+    medics = [a for a in game.actors if a is not p and a.side == p.side and a.active and not a.downed and
+              a.vehicle is None and a.role in ("medic", "surgeon") and MED.can_help(game, a, p)]
+    if medics:
+        med = min(medics, key=lambda a: math.hypot(a.x - p.x, a.y - p.y))
+        if not posts or math.hypot(med.x - p.x, med.y - p.y) <= 45:
+            return (int(med.x), int(med.y), f"Seek {med.rank_short} {med.last_name} (medic)")
+    if posts:
+        ax, ay, _ = min(posts, key=lambda r: math.hypot(r[0] - p.x, r[1] - p.y))
+        return (int(ax), int(ay), "Get to the aid post")
+    if can_call(game)[0]:
+        return (int(p.x), int(p.y), "Call stretcher-bearers on radio")
+    e = game.home_edge(p.side)
+    if e is not None:
+        from .orders import exit_point
+        pt = exit_point(game, e)
+        if pt is not None:
+            return (int(pt[0]), int(pt[1]), "Fall back for medical attention")
+    return None
+
+
+def request(game) -> int | None:
+    """Headless radio call for stretcher-bearers (used by both UI and autopilot). Returns moves spent or None."""
+    from .ai import Order, Squad
     from .spawn import make_soldier, place
-    from .ai import Squad
-    g = ps.game
-    p = g.player
-    ok, why = can_call(g)
+    p = game.player
+    ok, why = can_call(game)
     if not ok:
-        g.msg(f"Radio: 'Negative on stretcher-bearers - {why}.'" if why.startswith(("the ", "you're"))
-              else f"You can't call for evacuation: {why}.", "radio")
-        return
-    src, where = _source(g, p.side)
+        if not game.__dict__.get("autopilot"):
+            game.msg(f"Radio: 'Negative on stretcher-bearers - {why}.'" if why.startswith(("the ", "you're"))
+                     else f"You can't call for evacuation: {why}.", "radio")
+        return None
+    src, where = _source(game, p.side)
     if src is None:
-        g.msg("Radio: 'Negative - there's no way to get to you from here.'", "radio")
-        return
-    nat = g.side_nation(p.side)
+        if not game.__dict__.get("autopilot"):
+            game.msg("Radio: 'Negative - there's no way to get to you from here.'", "radio")
+        return None
+    nat = game.side_nation(p.side)
     sq = Squad(p.side, nat, "litter", "litter team")
     sq.no_count = True
-    sq.order = Order("hold", target=src, issued=g.turn)
+    sq.order = Order("hold", target=src, issued=game.turn)
     ids = []
     for _ in range(TEAM):
-        a = make_soldier(g, nat, "medic")
+        a = make_soldier(game, nat, "medic")
         a.squad = sq
         sq.members.append(a)
-        place(g, a, src[0] + g.rng.randint(-2, 2), src[1] + g.rng.randint(-2, 2), 6)
+        place(game, a, src[0] + game.rng.randint(-2, 2), src[1] + game.rng.randint(-2, 2), 6)
         a.ai["litter"] = True
         ids.append(a.id)
     sq.leader = sq.members[0]
-    g.squads.append(sq)
+    game.squads.append(sq)
     d = math.hypot(src[0] - p.x, src[1] - p.y) * 2.2
     from .senses import direction_word
-    g.__dict__["medevac"] = dict(stage="coming", bearers=ids, called=g.turn, src=src, where=where, squad=sq.id)
-    g.msg(f"You: 'Man down, need a litter team at my position, over.' Radio: 'Stretcher-bearers on the way from "
-          f"{where} - {direction_word(src[0] - p.x, src[1] - p.y)}, about {int(round(d / 50.0) * 50) or 50} yards. "
-          f"Stay where you are and keep your head down.'", "radio")
-    g.update_orders(force=True)
-    ps.act(300)
+    game.__dict__["medevac"] = dict(stage="coming", bearers=ids, called=game.turn, src=src, where=where, squad=sq.id)
+    game.msg(f"You: 'Man down, need a litter team at my position, over.' Radio: 'Stretcher-bearers on the way from "
+             f"{where} - {direction_word(src[0] - p.x, src[1] - p.y)}, about {int(round(d / 50.0) * 50) or 50} yards. "
+             f"Stay where you are and keep your head down.'", "radio")
+    game.update_orders(force=True)
+    return 300
+
+
+def call(ps):
+    """The radio call: a litter team sets out."""
+    c = request(ps.game)
+    if c is not None:
+        ps.act(c)
 
 
 def order_line(game):

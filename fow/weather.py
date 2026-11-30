@@ -51,8 +51,15 @@ def sheltered(game, a):
         deck = ab.get("decks", {}).get(ab.get("deck"))
         if deck is not None:
             return not deck.weather
-    return m is not None and m.in_bounds(a.x, a.y) and T.FLOOR[m.t[a.x, a.y]] and \
-        not a.z > 0
+    if m is None or not m.in_bounds(a.x, a.y):
+        return False
+    if a.z < 0:
+        return True
+    if a.z > 0:
+        from .floors import tile_at as _ftile
+        fd = _ftile(m, a.x, a.y, a.z)
+        return bool(fd is not None and fd.key not in ("roof_slate", "parapet", "floor_hole"))
+    return bool(T.FLOOR[m.t[a.x, a.y]])
 
 
 def exposure(game, a):

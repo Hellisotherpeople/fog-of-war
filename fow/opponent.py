@@ -43,7 +43,86 @@ SCHOOL_WORD = {
     "japan": ("a night fighter who wants the bayonet and will not call off an attack", "banzai"),
     "usa": ("a careful, well-supported commander who prepares the ground before he moves on it", "fire"),
     "uk": ("a deliberate, dry man who plans by the book and does not hurry", "set_piece"),
+    "canada": ("a stubborn assault commander who leans hard on artillery and will not yield taken ground", "fire"),
+    "australia": ("an aggressive patrolman who likes the flanks and hates sitting in a trench", "flank"),
+    "newzealand": ("a steady, night-minded soldier who probes quietly before putting his weight in", "night"),
+    "india": ("a disciplined regular who holds a ridge cleanly and counter-attacks by company", "steady"),
+    "italy": ("a cautious officer short of transport and guns who waits for support that is slow to come", "cautious"),
+    "france": ("an artillery-trained officer who trusts fixed lines and prepared fire plans", "set_piece"),
+    "poland": ("a sharp, proud tactician who hits hard on the counter-stroke before the line settles", "counter"),
+    "finland": ("a forest fighter who works the flanks in the dark and lets the cold do half the work", "motti"),
+    "hungary": ("a regular officer trying to hold too much frontage with thin reserves", "thin"),
+    "romania": ("a careful commander who digs deep and asks headquarters for guns before moving", "cautious"),
+    "china": ("a patient, night-working commander who trades ground to draw a column thin", "attrition"),
 }
+
+
+def intel(game, side) -> dict:
+    """What the opposing side's intelligence has actually pieced together about `side`'s commander."""
+    st = state(game, side)
+    return st.setdefault("intel", dict(clues=[], school=False, flaw=False, tempo=False,
+                                       changes=0, last_turn=-1))
+
+
+def learn(game, side, kind: str, clue: str, source: str = "signals") -> bool:
+    """Record a confirmed intelligence clue about `side`'s commander without leaking unseen truth."""
+    st = state(game, side)
+    d = intel(game, side)
+    if kind == "school":
+        d["school"] = True
+    elif kind == "flaw" and st.get("flaw"):
+        d["flaw"] = True
+    elif kind == "tempo":
+        d["tempo"] = True
+    elif kind == "change":
+        d["changes"] = d.get("changes", 0) + 1
+        d["flaw"] = False
+    entry = f"{clue} ({source})"
+    if entry not in d["clues"]:
+        d["clues"].append(entry)
+        d["clues"] = d["clues"][-8:]
+        d["last_turn"] = game.turn
+        return True
+    return False
+
+
+def dossier_lines(game, side=None) -> list[tuple[str, tuple[int, int, int] | None]]:
+    """Readable intelligence summary on the enemy commander for the war map / command screens."""
+    if side is None:
+        p = getattr(game, "player", None)
+        if p is None:
+            return []
+        side = other_side(p.side)
+    st = state(game, side)
+    d = intel(game, side)
+    out = [("OPPOSING COMMANDER (INTEL)", (225, 195, 130))]
+    if not d["clues"] and not d["school"] and not d["tempo"]:
+        out.append(("Nothing confirmed yet. Listen to their radio net or question prisoners.", (145, 140, 125)))
+        return out
+    if d["school"]:
+        school_txt = SCHOOL_WORD.get(st.get("nation"), ("a competent, ordinary commander", "ordinary"))[0]
+        out.append((f"Profile: {school_txt}.", (215, 205, 175)))
+    if d["tempo"]:
+        bits = []
+        if st.get("push", 0.5) >= 0.68:
+            bits.append("pushes hard")
+        elif st.get("push", 0.5) <= 0.38:
+            bits.append("cautious")
+        if st.get("prep", 0.5) >= 0.65:
+            bits.append("heavy prep fire")
+        if st.get("night", 0.5) >= 0.65:
+            bits.append("active at night")
+        if st.get("relief", 0.5) >= 0.6:
+            bits.append("rotates tired units")
+        if bits:
+            out.append(("Habits: " + ", ".join(bits) + ".", (200, 195, 165)))
+    if d["flaw"] and st.get("flaw"):
+        out.append((f"Assessment: {FLAW_WORD[st['flaw']]}.", (235, 175, 125)))
+    if d.get("changes"):
+        out.append((f"Command changes observed: {d['changes']}.", (220, 180, 140)))
+    for c in d["clues"][-3:]:
+        out.append((f"  - {c}", (175, 170, 150)))
+    return out
 
 
 def state(game, side):
@@ -123,6 +202,9 @@ def note(game, side, what):
                      "headquarters tonight.", "radio")
         else:
             net(game, side, "all stations: change of command. Wait for orders.", important=True)
+            learn(game, side, "change", "Headquarters relieved their sector commander; new voice on the net", "signals")
+            from . import diary
+            diary.entry(game, "intel", "Signals caught a change of command on the enemy net tonight.")
 
 
 def net(game, side, text, important=False):
@@ -139,6 +221,16 @@ def net(game, side, text, important=False):
                 for a in game.near(p.x, p.y, 8))
     if heard and state(game, side).get("told_enemy", True):
         game.msg(f"Enemy net: {text}", "radio")
+        if side != p.side:
+            low = text.lower()
+            if "fire plan" in low:
+                learn(game, side, "tempo", "Pre-registered fire plan ordered before moving", "signals")
+            elif "patrol" in low:
+                learn(game, side, "tempo", "Frequent standing patrols out to feel the line", "signals")
+            elif "relieved" in low:
+                learn(game, side, "tempo", "Rotates and makes up battered sections promptly", "signals")
+            elif "change of command" in low:
+                learn(game, side, "change", "Sector commander replaced", "signals")
 
 
 def _rear(game, side):
@@ -238,7 +330,9 @@ def relieve(game, side, squads):
         return
     e = _rear(game, side)
     if e is not None:
-        sq.order = Order("move", target=sq.anchor(), radius=8, issued=game.turn)
+        from .spawn import edge_band_point
+        rear_pt = edge_band_point(game, e, game.rng, depth=(6, 16))
+        sq.order = Order("move", target=rear_pt, radius=8, issued=game.turn)
         sq.arrived = False
     sq.rep["relieved"] = game.turn
     sq.morale = min(100.0, sq.morale + 12)

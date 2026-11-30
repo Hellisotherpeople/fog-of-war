@@ -297,9 +297,9 @@ def _compile():
     _vs = sweep
 
 
-def viewshed(m, ox, oy, r, eye=1.6, tgt=1.2):
+def viewshed(m, ox, oy, r, eye=1.6, tgt=1.2, window_only=False):
     """The ground that isn't hidden by the lie of the land from an eye at (ox, oy), within r: a boolean array
-    the size of the map (True everywhere on a flat map)."""
+    the size of the map (True everywhere on a flat map), or (x0, x1, y0, y1, vis) if window_only."""
     if flat(m):
         return None
     if _vs is None:
@@ -316,6 +316,8 @@ def viewshed(m, ox, oy, r, eye=1.6, tgt=1.2):
         _vs(E, lx, ly, int(r), e0, float(tgt), vis)
     else:
         _sweep_numpy(E, lx, ly, int(r), e0, float(tgt), vis)
+    if window_only:
+        return x0, x1, y0, y1, vis
     out = np.ones((w, h), bool)
     out[x0:x1, y0:y1] = vis
     return out

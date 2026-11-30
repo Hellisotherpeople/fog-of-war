@@ -21,6 +21,9 @@ from .constants import (DIRS8, ENEMY_COLOR, FRIEND_COLOR, UI_DIM, UI_HI, UI_TEXT
 from .data.items import ITEMS
 from .data.nations import NATIONS
 from .entities import LOC_NAME, riding
+from .play_menus import PlayMenusMixin
+from .play_orders import PlayOrdersMixin
+from .play_target import PlayTargetMixin
 from .render import (Camera, Popup, apply_condition_filters, draw_cursor, draw_effects,
                      draw_entities, draw_line, draw_look_tooltip, draw_log, draw_map,
                      draw_overlays, draw_panel, draw_popup, draw_tooltip)
@@ -76,7 +79,7 @@ def m_tile(g, p, z=None):
 VD_AIM_WORD = {None: "where it will go in", "turret": "the turret", "hull": "the hull", "tracks": "the tracks"}
 
 
-class PlayState:
+class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
     def __init__(self, app, game):
         self.app = app
         self.game = game
@@ -193,23 +196,24 @@ class PlayState:
         except Exception:
             g.__dict__["_ctx_hint"] = None
         con.clear()
+        vw_c, vh_c = self._view_size(con)
         self.layers = None
         self.overlay = None
         if not p.body.conscious and not g.game_over:
             g.__dict__.pop("_speech_captions", None)
-            con.draw_rect(0, 0, VIEW_W, VIEW_H, ord(" "), bg=(0, 0, 0))
+            con.draw_rect(0, 0, vw_c, vh_c, ord(" "), bg=(0, 0, 0))
             t = ["...", "Voices, far away.", "Someone is shouting your name.", "Cold. So cold."]
-            con.print(VIEW_W // 2 - 10, VIEW_H // 2, t[(g.turn // 20) % len(t)], fg=(120, 60, 60))
+            con.print(vw_c // 2 - 10, vh_c // 2, t[(g.turn // 20) % len(t)], fg=(120, 60, 60))
             draw_panel(con, g)
             draw_log(con, g)
             return
         layered = gfx is not None          # the real window: the map is its own (zoomable) layer
         if layered:
-            vw, vh = gfx.map_view_size()
+            vw, vh = gfx.map_view_size(con)
             self.cam.configure(vw + 1, vh + 1, *gfx.map_scale())   # a spare column/row for smooth scrolling
             self._update_camera(g, gfx)
         else:
-            self.cam.configure(VIEW_W, VIEW_H)
+            self.cam.configure(vw_c, vh_c)
             self.map_offset = (0.0, 0.0)
             if self.mode in self.CURSOR_MODES and self.cursor:
                 if not self._cam_locked:
@@ -226,6 +230,7 @@ class PlayState:
             _anim.set_mode(getattr(self.app, "settings", None))      # Options > Animation, read once a frame
             self.layers = draw_sprite_layers(gfx.sprite_bank, g, self.cam, 4 - self.anim if self.anim else 0, self)
             top = tcod.console.Console(con.width, con.height, order="F")
+            top._ui_console = True
             top.rgba["bg"] = (0, 0, 0, 0)
             top.rgba["fg"] = (255, 255, 255, 255)
             self.overlay = top
@@ -241,6 +246,7 @@ class PlayState:
             if layered:
                 self.layers = [mapcon]
                 top = tcod.console.Console(con.width, con.height, order="F")
+                top._ui_console = True
                 top.rgba["bg"] = (0, 0, 0, 0)
                 top.rgba["fg"] = (255, 255, 255, 255)
                 self.overlay = top
@@ -266,7 +272,7 @@ class PlayState:
         zn = getattr(self, "_zoom_note", None)
         if zn is not None and time.monotonic() - zn[0] < 1.2:
             txt = f" zoom {int(round(zn[1] * 100))}% "
-            top.print(VIEW_W - len(txt) - 1, VIEW_H - 1, txt, fg=(20, 20, 20), bg=(200, 190, 140))
+            top.print(vw_c - len(txt) - 1, vh_c - 1, txt, fg=(20, 20, 20), bg=(200, 190, 140))
             self.cam_moving = True          # keep drawing until the note fades
         if self.cmd_show and not self.popups and self.mode != "order_target":
             self.cmd_show = False
@@ -328,9 +334,18 @@ class PlayState:
                 drill.draw(con, self)
 
     # ------------------------------------------------------------ the camera
+    def _view_size(self, con=None):
+        if con is not None:
+            from .constants import LOG_H, PANEL_W
+            self._vw = max(40, con.width - PANEL_W)
+            self._vh = max(20, con.height - LOG_H)
+            return self._vw, self._vh
+        return self.__dict__.get("_vw", VIEW_W), self.__dict__.get("_vh", VIEW_H)
+
     def _view_tiles(self, gfx):
         sx, sy = gfx.map_scale()
-        return VIEW_W / sx, VIEW_H / sy
+        vw_c, vh_c = self._view_size()
+        return vw_c / sx, vh_c / sy
 
     def _player_center(self, g):
         p = g.player
@@ -398,9 +413,10 @@ class PlayState:
         self._cam_t = now
         if (getattr(self.app, "settings", None) or {}).get("edge_scroll") and self._drag is None and not self.popups:
             mxt, myt = getattr(self, "mouse_txt", (-1, -1))
-            if 0 <= mxt < VIEW_W and 0 <= myt < VIEW_H:
-                ex = -1 if mxt < 1.5 else 1 if mxt > VIEW_W - 1.5 else 0
-                ey = -1 if myt < 1.0 else 1 if myt > VIEW_H - 1.0 else 0
+            vw_c, vh_c = self._view_size()
+            if 0 <= mxt < vw_c and 0 <= myt < vh_c:
+                ex = -1 if mxt < 1.5 else 1 if mxt > vw_c - 1.5 else 0
+                ey = -1 if myt < 1.0 else 1 if myt > vh_c - 1.0 else 0
                 if ex or ey:
                     base = list(self.view_center or tgt)
                     base[0] += ex * wv * 0.9 * dt
@@ -443,7 +459,8 @@ class PlayState:
     MINI_W, MINI_H = 40, 16
 
     def _mini_rect(self):
-        return VIEW_W - self.MINI_W - 1, 1, self.MINI_W, self.MINI_H
+        vw_c, _vh_c = self._view_size()
+        return vw_c - self.MINI_W - 1, 1, self.MINI_W, self.MINI_H
 
     def _draw_minimap(self, con):
         """The whole battlefield in a corner: ground you've seen, your men, what you can see of theirs, and
@@ -513,7 +530,7 @@ class PlayState:
         fx0 = cam.fx0 if cam.fx0 is not None else cam.x0
         fy0 = cam.fy0 if cam.fy0 is not None else cam.y0
         gfx = getattr(self.app, "gfx", None)
-        wv, hv = self._view_tiles(gfx) if gfx is not None else (VIEW_W, VIEW_H)
+        wv, hv = self._view_tiles(gfx) if gfx is not None else self._view_size()
         rx0, ry0 = int(max(0, fx0) // bw), int(max(0, fy0) // bh)
         rx1, ry1 = int(min(m.w - 1, fx0 + wv) // bw), int(min(m.h - 1, fy0 + hv) // bh)
         for xx in range(rx0, rx1 + 1):
@@ -673,7 +690,8 @@ class PlayState:
         x, y, bw, bh = box
         sw, sh = 14, 8
         sx = x + bw - sw
-        sy = y + bh if y + bh + sh <= VIEW_H else max(0, y - sh)
+        _vw_c, vh_c = self._view_size()
+        sy = y + bh if y + bh + sh <= vh_c else max(0, y - sh)
         con.draw_frame(sx, sy, sw, sh, clear=True, fg=(110, 100, 70), bg=(16, 15, 12))
         icons.pic(sx + 1, sy + 1, sw - 2, sh - 2, f"sight|{2 if e.downed else e.stance}|{cov // 10 * 10}|"
                   f"{int(pr * 100)}|{1 if scope else 0}|{round(daylight(g), 1)}", "over")
@@ -1149,8 +1167,9 @@ class PlayState:
         if not (getattr(self.app, "settings", None) or {}).get("edge_scroll"):
             return False
         mx, my = getattr(self, "mouse_txt", (-1, -1))
-        return 0 <= mx < VIEW_W and 0 <= my < VIEW_H and (mx < 1.5 or mx > VIEW_W - 1.5 or my < 1 or
-                                                          my > VIEW_H - 1)
+        vw_c, vh_c = self._view_size()
+        return 0 <= mx < vw_c and 0 <= my < vh_c and (mx < 1.5 or mx > vw_c - 1.5 or my < 1 or
+                                                      my > vh_c - 1)
 
     def _anim_speed(self):
         st = getattr(self.app, "settings", None) or {}
@@ -1841,8 +1860,8 @@ class PlayState:
             # on autopilot: A or Esc takes him back; looking, the map, the books and the help still work
             if key.char == "A" or key.sym == E.KeySym.ESCAPE:
                 return self.cmd_autopilot()
-            if key.char not in ("/", "?", "m", "M", "x", ";", "T", "@", "P", "V", "G", "C", "+", "-", "=", "X") and \
-                    key.sym not in (E.KeySym.F1, E.KeySym.F2, E.KeySym.F3, E.KeySym.F4, E.KeySym.F5, E.KeySym.HOME):
+            if key.char not in ("/", "?", "m", "M", "x", ";", "T", "@", "P", "V", "J", "K", "+", "-", "=") and \
+                    key.sym not in (E.KeySym.F1, E.KeySym.F2, E.KeySym.F3, E.KeySym.F4, E.KeySym.F5, E.KeySym.F6, E.KeySym.HOME):
                 g.msg("Your soldier's on autopilot. (A to take over)", "info")
                 return
         if self.inv_screen is not None:
@@ -1930,7 +1949,8 @@ class PlayState:
 
     def _map_at(self, ftx, fty):
         """Text-cell float coords -> world tile (or None outside the map view)."""
-        if ftx < 0 or fty < 0 or ftx >= VIEW_W or fty >= VIEW_H:
+        vw_c, vh_c = self._view_size()
+        if ftx < 0 or fty < 0 or ftx >= vw_c or fty >= vh_c:
             return None
         gfx = getattr(self.app, "gfx", None)
         if gfx is not None and self.cam.fx0 is not None:
@@ -1982,7 +2002,8 @@ class PlayState:
             return
         if self.realtime_busy() and button != 2:
             return
-        if button == 2 and self.inv_screen is None and not self.popups and 0 <= ftx < VIEW_W and 0 <= fty < VIEW_H:
+        vw_c, vh_c = self._view_size()
+        if button == 2 and self.inv_screen is None and not self.popups and 0 <= ftx < vw_c and 0 <= fty < vh_c:
             c = self.view_center or (tuple(self.cam_c) if self.cam_c else
                                      (self.cam.x0 + self.cam.vw / 2, self.cam.y0 + self.cam.vh / 2))
             self._drag = (ftx, fty, c[0], c[1])
@@ -2068,7 +2089,8 @@ class PlayState:
             self.popups[-1].move(-dy)
             return
         mx, my = getattr(self, "mouse_txt", (0, 0))
-        if 0 <= mx < VIEW_W and 0 <= my < VIEW_H:
+        vw_c, vh_c = self._view_size()
+        if 0 <= mx < vw_c and 0 <= my < vh_c:
             gfx = getattr(self.app, "gfx", None)
             wv, hv = self._view_tiles(gfx) if gfx is not None else (VIEW_W, VIEW_H)
             if dx or shift:
@@ -2796,6 +2818,21 @@ class PlayState:
         if foc and foc.startswith('contact:'):
             from .contacts import go
             return go(self, foc.split(':')[1])
+        if foc == "medical" and p.vehicle is None:
+            from . import medical as MED, medevac as MV
+            if MED.can_help(g, p, p) and p.body.bleed_rate() > 0.8:
+                return ("dress your wounds first", lambda: self.act(A.treat(g, p, p) or 100))
+            pt = navigation(g)
+            if pt is not None:
+                if max(abs(pt[0] - p.x), abs(pt[1] - p.y)) <= 1:
+                    if pt[2].startswith("Call stretcher") and MV.can_call(g)[0]:
+                        return ("call stretcher-bearers on the radio", lambda: MV.call(self))
+                    meds = [m for m in g.near(p.x, p.y, 2, p.side) if m is not p and m.active and
+                            m.role in ("medic", "surgeon") and MED.can_help(g, m, p)]
+                    if meds:
+                        return (f"get treated by {meds[0].rank_short} {meds[0].last_name}",
+                                lambda: self.act(MED.treat(g, meds[0], p) or 100))
+                return (pt[2].lower(), lambda: self.start_travel(pt[0], pt[1], stop_short=1))
         if foc == 'field' and p.vehicle is not None and g.field_order.get('journey'):
             pt = navigation(g)
             if pt:
@@ -2883,10 +2920,13 @@ class PlayState:
                 it = t.get("item")
 
                 def take():
-                    if it is not None and it in g.map.items_at(p.x, p.y):
-                        self._pickup(it)
-                        if it in p.inv:
-                            self.item_action(it, "wield")
+                    for xy in ((p.x, p.y), tgt):
+                        if it is not None and g.map.in_bounds(*xy) and it in g.map.items_at(*xy) and \
+                                max(abs(xy[0] - p.x), abs(xy[1] - p.y)) <= 1:
+                            self._pickup(it, x=xy[0], y=xy[1])
+                            if it in p.inv:
+                                self.item_action(it, "wield")
+                            return
                 return ("go to the gun and take it up", lambda: self.start_travel(tgt[0], tgt[1], then=take))
             if k == "down":
                 return ("get down", self.cmd_prone if p.stance != 2 else (lambda: None))
@@ -2953,6 +2993,63 @@ class PlayState:
                     edge = g.home_edge(p.side)
                     x, y = g._edge_exit_point(edge, (p.x, p.y), 6) if edge else (p.x, p.y)
                     return ("walk your prisoners back toward our lines", lambda: self.start_travel(x, y))
+            if k == "evac" and who is not None:
+                if p.carrying is who:
+                    from . import medical as MED
+                    posts = MED.aid_posts(g, p.side)
+                    if posts:
+                        ax, ay, _ = min(posts, key=lambda r: abs(r[0] - p.x) + abs(r[1] - p.y))
+                        return ("carry the casualty to the aid post", lambda: self.start_travel(ax, ay, stop_short=1))
+                pick = lambda: self.act(A.pick_up(g, p, who) or 100)  # noqa: E731
+                return (f"pick up {name}" if near(who) else f"go to {name} and carry {who.him} out",
+                        pick if near(who) else (lambda: self.start_travel(who.x, who.y, then=again(pick, who), stop_short=1)))
+            if k == "restock" and isinstance(tgt, tuple):
+                return ("go to the aid post to restock dressings",
+                        lambda: self.start_travel(tgt[0], tgt[1], stop_short=1))
+            if k == "wire" and isinstance(tgt, tuple):
+                def cut():
+                    for dx in (-1, 0, 1):
+                        for dy in (-1, 0, 1):
+                            wx, wy = tgt[0] + dx, tgt[1] + dy
+                            if g.map.in_bounds(wx, wy) and T.DEFS[int(g.map.t[wx, wy])].key == "wire" and \
+                                    max(abs(wx - p.x), abs(wy - p.y)) <= 1:
+                                c = A.cut_wire(g, p, wx, wy)
+                                if c:
+                                    self.act(c)
+                                return
+                return ("cut the wire", cut if max(abs(tgt[0] - p.x), abs(tgt[1] - p.y)) <= 1 else
+                        (lambda: self.start_travel(tgt[0], tgt[1], then=cut, stop_short=1)))
+            if k == "charge" and isinstance(tgt, tuple):
+                def plant():
+                    ch = next((i for i in p.inv if i.functional and i.t.kind == "explosive" and i.t.charge != "mine"), None)
+                    if ch is not None and max(abs(tgt[0] - p.x), abs(tgt[1] - p.y)) <= 1:
+                        c = A.place_charge(g, p, ch, tgt[0], tgt[1])
+                        if c:
+                            p.ai["last_charge"] = g.turn
+                            self.act(c)
+                return ("set a demolition charge", plant if max(abs(tgt[0] - p.x), abs(tgt[1] - p.y)) <= 1 else
+                        (lambda: self.start_travel(tgt[0], tgt[1], then=plant, stop_short=1)))
+            if k == "recover":
+                from . import maintenance as MT
+                v = next((v for v in g.vehicles if v.id == t.get("vid") and not v.dead), None)
+                if v is not None:
+                    help_ = lambda: MT.help_with(self, v)  # noqa: E731
+                    return (f"help recover the {v.vt.name}", help_ if v.near(p.x, p.y) <= 1 else
+                            (lambda: self._go_to_vehicle(v, help_)))
+            if k == "relay":
+                if who is not None:
+                    return (f"relay the message to {name}", lambda: self.start_travel(who.x, who.y, stop_short=1))
+                if isinstance(tgt, tuple):
+                    return ("relay the message", lambda: self.start_travel(tgt[0], tgt[1], stop_short=1))
+            if k == "rally" and who is not None:
+                def steady():
+                    if near(who):
+                        who.suppression = max(0.0, who.suppression - 25.0)
+                        who.morale = min(100.0, who.morale + 18.0)
+                        g.msg(f"You grab {name}'s shoulder and steady {who.him}.", "good")
+                        self.act(120)
+                return (f"steady {name}" if near(who) else f"go steady {name}",
+                        steady if near(who) else (lambda: self.start_travel(who.x, who.y, then=again(steady, who), stop_short=1)))
         from . import base as BASE
         if g.__dict__.get("ship_ashore"):
             pd = BASE.staff_here(g, "port_officer")
@@ -3376,360 +3473,7 @@ class PlayState:
                 self._rt_modal_action = False
                 self.reset_realtime_clock()
 
-    # ================================================================== targeting modes
-    def enter_mode(self, mode, cursor, pending=None):
-        self.mode = mode
-        self.cursor = cursor
-        self.pending = pending or {}
-        self.look_t = time.monotonic()
-
-    def mode_key(self, key: Key):
-        from . import marks as MK
-        g = self.game
-        if key.sym == E.KeySym.F1 or key.char == "?":
-            return self.cmd_help()                  # (the mode stays: help opens on the section for it)
-        if self.mode == "nearby":
-            return self._nearby_key(key)
-        mv = key.move()
-        if getattr(key, "ctrl", False) and mv:
-            gfx = getattr(self.app, "gfx", None)
-            wv, hv = self._view_tiles(gfx) if gfx is not None else (VIEW_W, VIEW_H)
-            return self.pan(mv[0] * wv * 0.25, mv[1] * hv * 0.25)
-        if key.sym == E.KeySym.F5:
-            self.minimap = not self.minimap
-            return
-        if key.char in ("+", "="):
-            return self.zoom(1)
-        if key.char == "-":
-            return self.zoom(-1)
-        if key.sym == E.KeySym.HOME:
-            self.recenter()
-            if self.cursor is not None:
-                p = g.player
-                self.cursor = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
-            return
-        if key.sym == E.KeySym.ESCAPE:
-            if self.mode == "look":
-                self.park_view()          # the view stays where you were looking (Home to come back)
-            self.mode = "normal"
-            self.cursor = None
-            self.pending = None
-            return
-        if self.mode == "look" and key.char in ("0",) + tuple(MK.KEY):
-            x, y = self.cursor
-            if key.char == "0":
-                n = MK.clear_at(g, x, y)
-                g.msg(f"You rub out {n} mark{'s' if n != 1 else ''}." if n else "Nothing marked there.", "info")
-            else:
-                MK.announce(g, x, y, MK.KEY[key.char], g.player)
-            return
-        if self.mode in ("place", "peek") and mv:
-            p = g.player
-            self.cursor = (p.x + mv[0], p.y + mv[1])
-            return self.mode_confirm()
-        if mv:
-            step = 5 if key.is_run() else 1
-            cx, cy = self.cursor
-            self.cursor = (max(0, min(g.map.w - 1, cx + mv[0] * step)), max(0, min(g.map.h - 1, cy + mv[1] * step)))
-            self.look_t = time.monotonic()
-            return
-        if key.sym == E.KeySym.TAB and self.mode == "target":
-            self.cycle_target(-1 if key.shift else 1)
-            return
-        if key.char == "s" and self.mode == "order_target" and (self.pending or {}).get("kind") and \
-                self.order_plan() is not None and self.order_plan().get("kind") == "flank":
-            pl = self.order_plan()
-            if pl is not None and pl.get("other"):
-                self.pending["side"] = -pl["side"]       # the other way round
-            return
-        if key.sym == E.KeySym.TAB and self.mode == "order_target" and (self.pending or {}).get("props"):
-            # step the cursor through the proposed places (the objectives, the enemy positions you know of)
-            props = self.pending["props"]
-            i = self.pending.get("prop_i", -1) + (-1 if key.shift else 1)
-            self.pending["prop_i"] = i % len(props)
-            self.cursor = tuple(props[i % len(props)])
-            return
-        if key.sym in (E.KeySym.RETURN, E.KeySym.KP_ENTER) or key.char in ("f", "t") and self.mode in ("target", "throw") \
-                or key.char == "." and self.mode != "look":
-            return self.mode_confirm()
-        if key.char == "a" and self.mode == "target":
-            return self.aim()
-        if key.char == "A" and self.mode == "target":
-            return self.aim(then_fire=True)
-        if key.char == "c" and self.mode == "throw":
-            self.cook = (self.cook + 1) % 4
-            g.msg(f"You'll hold it {self.cook} second{'s' if self.cook != 1 else ''} before throwing." if self.cook
-                  else "You'll throw it straight away.", "info")
-            return
-        if key.char in ("x", ";") and self.mode == "look":
-            self.park_view()
-            self.mode = "normal"
-            self.cursor = None
-
-    def mode_confirm(self):
-        g = self.game
-        mode = self.mode
-        cursor = self.cursor
-        pend = self.pending or {}
-        self.mode = "normal"
-        self.cursor = None
-        self.pending = None
-        if cursor is None:
-            return
-        if mode == "target":
-            return self.fire_at(*cursor, pend)
-        if mode == "throw":
-            it = pend.get("item")
-            if it is not None and it in g.player.inv:
-                cook = self.cook
-                self.cook = 0
-                return self.act(A.throw(g, g.player, it, cursor[0], cursor[1], cook))
-        if mode == "peek":
-            p = g.player
-            dx, dy = cursor[0] - p.x, cursor[1] - p.y
-            c = A.peek(g, p, dx, dy) if max(abs(dx), abs(dy)) == 1 else None
-            if c is None:
-                g.msg("There's nothing to lean out into that way - it's solid.", "info")
-                return
-            from .senses import direction_word
-            m = g.map
-            what = "out of the window" if T.WINDOW[m.t[cursor[0], cursor[1]]] else \
-                "over the top" if not m.walk[cursor[0], cursor[1]] else f"round to the {direction_word(dx, dy)}"
-            g.msg(f"You lean {what}, keeping most of yourself behind cover. (q or moving: back in)", "info")
-            return self.act(c)
-        if mode == "place":
-            it = pend.get("item")
-            p = g.player
-            if it is not None and it in p.inv and max(abs(cursor[0] - p.x), abs(cursor[1] - p.y)) == 1:
-                return self.act(A.place_charge(g, p, it, cursor[0], cursor[1]))
-            g.msg("You can only place a charge right next to you.", "info")
-            return
-        if mode == "order_target":
-            cb = pend.get("cb")
-            from . import maneuver as _mv
-            shown = self.order_plan(pend, cursor)
-            if shown is not None:
-                # the plan stays pencilled on the ground while it is carried out
-                ls = g.__dict__.get("landscape")
-                self._plan_given = dict(plan=shown, origin=ls.origin if ls is not None and ls.frame is g.map else (0, 0),
-                                        until=g.turn + 240)
-            if _mv.base_kind(pend.get("kind")) == "flank":
-                pl = shown
-                for sq in pend.get("squads") or ():
-                    # (the way round the player was shown is the way the order asks for)
-                    sq.__dict__.setdefault("rep", {})["flank_side"] = pl["side"] if pl else pend.get("side")
-            if cb:
-                cb(cursor)
-        if mode == "radio_target":
-            cb = pend.get("cb")
-            if cb:
-                cb(cursor)
-        if mode == "flare_target":
-            return self.act(A.fire_flare(g, g.player, cursor[0], cursor[1]))
-        if mode == "look":
-            # Enter while looking: walk there (finding a way through what you haven't seen)
-            self.mode = "normal"
-            self.cursor = None
-            return self.start_travel(cursor[0], cursor[1])
-
-    def visible_targets(self):
-        g = self.game
-        p = g.player
-        ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
-        ts = [a for a in g.actors if a.side != p.side and not a.ai.get("civilian") and a.alive and a.state == "ok" and a.vehicle is None
-              and player_can_see_actor(g, a)]
-        ts += [v for v in g.vehicles if v.side != p.side and not v.dead and g.map.visible[v.x, v.y]]
-        ts.sort(key=lambda e: (e.x - ox) ** 2 + (e.y - oy) ** 2)
-        return ts
-
-    def captive_blocks(self, what="that"):
-        """A prisoner under guard doesn't get to pick up a rifle; out of his sight, it's an escape."""
-        g = self.game
-        p = g.player
-        if p.state != "captive":
-            return False
-        pw = g.__dict__.get("pow") or {}
-        guard = next((a for a in g.actors if a.id == pw.get("guard") and a.active), None)
-        if guard is not None and max(abs(guard.x - p.x), abs(guard.y - p.y)) <= 10 and \
-                g.map.visible[guard.x, guard.y]:
-            g.msg("The guard's rifle is on you. Not now.", "warn")
-            return True
-        # nobody watching: this is the escape
-        p.state = "ok"
-        g.pow = None
-        g.msg("You're armed again - and a prisoner no longer, if you can get away with it.", "warn")
-        return False
-
-    def begin_target(self, mg=False):
-        g = self.game
-        p = g.player
-        if self.captive_blocks():
-            return
-        if p.vehicle is not None and p.vehicle.vt.aa and p.vehicle.player_crewed:
-            from . import aboard as AB
-            tg = AB.aa_targets(g, p.vehicle)
-            if tg:
-                opts = []
-                for ac, d in tg[:8]:
-                    how = {"dive": "diving", "strafe": "strafing", "bomb": "bombing", "torpedo": "torpedo run",
-                           "kamikaze": "COMING STRAIGHT IN"}.get(getattr(ac, "kind", ac.mode), ac.mode)
-                    opts.append((f"{ac.at.name} - {how}, {int(d * 2)} m", ac, (250, 170, 120), True))
-                self.open_popup(Popup("Fire at", opts, self._screen_anchor()),
-                                lambda ac: self.act(AB.fire_aa(g, p, p.vehicle, ac)) if ac is not None else None)
-                return
-        if not mg and g.support is not None and g.support.fires.player_mission(g) is not None and \
-                not self.visible_targets():
-            return self._fire_mission_round()          # nothing to shoot at here: f fires the mission
-        if p.vehicle is not None:
-            v = p.vehicle
-            if not v.player_crewed:
-                g.msg("You can't fire from here.", "info")
-                return
-            from . import crew as C
-            ok, why = C.can(v, "mg" if mg else "main")
-            if not ok:
-                g.msg(why + " (e to change seats)", "info")
-                return
-        else:
-            w = p.weapon
-            if w is None or w.t.kind != "gun":
-                g.msg("You have nothing to shoot with. (w to wield something)", "info")
-                return
-            if w.jammed:
-                g.msg(f"Your {w.t.name} is jammed! (r to clear it)", "warn")
-                return
-            if w.loaded <= 0 and w.t.cat not in ("mortar",):
-                if p.ammo_for(w) is not None:
-                    return self.cmd_reload()
-                g.msg(f"Your {w.t.name} is empty and you have nothing to load it with.", "warn")
-                return
-        self.target_list = self.visible_targets()
-        self.target_idx = 0
-        if self.target_list:
-            t = self.target_list[0]
-            cur = (t.x, t.y)
-        else:
-            ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
-            cur = (ox, oy)
-        self.enter_mode("target", cur, {"mg": mg})
-
-    def cycle_target(self, d):
-        if not self.target_list:
-            self.target_list = self.visible_targets()
-        if not self.target_list:
-            return
-        self.target_idx = (self.target_idx + d) % len(self.target_list)
-        t = self.target_list[self.target_idx]
-        self.cursor = (t.x, t.y)
-
-    def _aim_lines(self, w, tgt, x, y):
-        """How good your aim is on him, what another moment would buy, and what it costs."""
-        from .combat import AIM_WORD, aim_level, aim_time, max_aim
-        g = self.game
-        p = g.player
-        out = []
-        lvl = aim_level(p, x, y)
-        mx = max_aim(p, w.t)
-        spd = max(1, p.speed())
-        shot = (w.t.burst_cost if w.mode_name == "auto" else w.t.shot_cost) / spd
-        if lvl < mx:
-            keep = (p.aim_target, p.aim_turns)
-            p.aim_target, p.aim_turns = (x, y), lvl + 1
-            nxt = estimate_hit(g, p, w, tgt)
-            p.aim_target, p.aim_turns = (x, y), mx
-            best = estimate_hit(g, p, w, tgt)
-            p.aim_target, p.aim_turns = keep
-            t1 = aim_time(p, w.t) / spd
-            num = self.app.show_numbers
-            out.append((f"{AIM_WORD[lvl].capitalize()} - f fires ({shot:.1f}s)", (200, 210, 170)))
-            out.append((f"a: {AIM_WORD[lvl + 1]}" + (f" ~{int(nxt * 100)}%" if num else "") + f" (+{t1:.1f}s)",
-                        UI_DIM))
-            if mx > lvl + 1:
-                out.append((f"A: {AIM_WORD[mx]}, then fire" + (f" ~{int(best * 100)}%" if num else "")
-                            + f" ({t1 * (mx - lvl) + shot:.1f}s)", UI_DIM))
-        else:
-            out.append((f"{AIM_WORD[lvl].capitalize()} - the best you'll get. f fires ({shot:.1f}s)", (170, 230, 150)))
-        if p.recoil > 0.35:
-            out.append(("The muzzle's still coming down from the last shot.", (230, 170, 90)))
-        return out
-
-    def aim(self, then_fire=False):
-        """Take another moment over the sights (or all you need, then fire)."""
-        from .combat import aim_level, aim_time, max_aim
-        g = self.game
-        p = g.player
-        if self.cursor is None:
-            return
-        w = p.weapon
-        if p.vehicle is not None or w is None or w.t.kind != "gun":
-            return
-        cur = self.cursor
-        mx = max_aim(p, w.t)
-        tgt = g.soldier_at.get(cur) or g.vehicle_at.get(cur)
-        while True:
-            lvl = aim_level(p, *cur)
-            if lvl >= mx:
-                if not then_fire:
-                    g.msg("You have the best aim you'll get.", "info")
-                break
-            p.aim_target, p.aim_turns = cur, lvl + 1
-            hp0 = sum(p.body.hp.values())
-            sup0 = p.suppression
-            self.act(aim_time(p, w.t))
-            if not p.alive or not p.body.conscious:
-                return
-            self.mode, self.cursor = "target", cur
-            if tgt is not None and getattr(tgt, "vt", None) is None:
-                if not tgt.alive or (tgt.x, tgt.y) != cur:
-                    if tgt.alive and max(abs(tgt.x - cur[0]), abs(tgt.y - cur[1])) <= 1:
-                        cur = (tgt.x, tgt.y)           # follow him the step he took
-                        self.cursor = cur
-                    else:
-                        g.msg(f"{tgt.He}'s gone from your sights.", "warn")
-                        return
-            if sum(p.body.hp.values()) < hp0 or p.suppression > sup0 + 25:
-                g.msg("You flinch - the sight picture's gone.", "warn")
-                return
-            if not then_fire:
-                g.msg({1: f"You bring the sights onto {getattr(tgt, 'him', 'him')}.", 2: "You settle your breathing and take careful aim.",
-                       3: "You let half a breath out and hold it.", 4: "The crosshairs sit dead still."}
-                      .get(p.aim_turns, "You aim."), "info")
-                return
-        if then_fire:
-            self.mode, self.cursor = "normal", None
-            return self.fire_at(cur[0], cur[1], self.pending or {})
-
-    def fire_at(self, x, y, pend):
-        g = self.game
-        p = g.player
-        if p.vehicle is not None:
-            v = p.vehicle
-            if (x, y) in v.cells():
-                return
-            return self._crew_fire(v, x, y, bool(pend.get("mg")))
-        w = p.weapon
-        if (x, y) == (p.x, p.y):
-            return
-        tgt = g.soldier_at.get((x, y)) or g.vehicle_at.get((x, y))
-        if tgt is not None and getattr(tgt, "side", None) == p.side and getattr(tgt, "vt", None) is None:
-            g.msg("That's one of ours!", "warn")
-            return
-        if w.t.cat == "mortar":
-            d = math.hypot(x - p.x, y - p.y)
-            if d < w.t.min_rng:
-                g.msg("Too close for the mortar - you'd drop it on yourself.", "warn")
-                return
-            if d > w.t.rng:
-                g.msg("Out of the mortar's range.", "warn")
-                return
-            if p.ammo_for(w) is None:
-                g.msg("No bombs left.", "warn")
-                return
-        cost = A.fire(g, p, x, y, tgt)
-        if cost:
-            if w.t.cat in ("lmg", "hmg") and p.stance != 2 and not p.deployed:
-                g.msg("Firing the gun from the hip, you spray rounds everywhere.", "info")
-            return self.act(cost)
+    # targeting modes live in fow/play_target.py (PlayTargetMixin)
 
     # ================================================================== commands
     def zoom(self, steps, at_mouse=True):
@@ -3743,17 +3487,18 @@ class PlayState:
         mx, my = getattr(self, "mouse_txt", (-1, -1))
         fx0 = cam.fx0 if cam.fx0 is not None else cam.x0
         fy0 = cam.fy0 if cam.fy0 is not None else cam.y0
-        if at_mouse and 0 <= mx < VIEW_W and 0 <= my < VIEW_H:
+        vw_c, vh_c = self._view_size()
+        if at_mouse and 0 <= mx < vw_c and 0 <= my < vh_c:
             ftx, fty = mx, my
         elif self.mode in self.CURSOR_MODES and self.cursor and cam.on_screen(*self.cursor):
             ftx = (self.cursor[0] - fx0 + 0.5) * tx0
             fty = (self.cursor[1] - fy0 + 0.5) * ty0
         else:
-            ftx, fty = VIEW_W / 2, VIEW_H / 2
+            ftx, fty = vw_c / 2, vh_c / 2
         wx, wy = fx0 + ftx / tx0, fy0 + fty / ty0          # the world point under the anchor
         gfx.zoom_step(steps)
         tx1, ty1 = gfx.map_scale()
-        wv, hv = VIEW_W / tx1, VIEW_H / ty1
+        wv, hv = vw_c / tx1, vh_c / ty1
         c = (wx - ftx / tx1 + wv / 2, wy - fty / ty1 + hv / 2)
         self.view_center = c
         self.cam_c = list(c)                                 # a zoom doesn't glide: the point stays put
@@ -5103,7 +4848,14 @@ class PlayState:
             g.msg(f"You take the {t.name} in hand.", "info")
             return self.act(c)
         if act == "reload":
-            return self.cmd_reload()
+            if it is p.weapon:
+                return self.cmd_reload()
+            c = A.reload(g, p, gun=it)
+            if c is None:
+                g.msg("You have no ammunition that fits it.", "info")
+                return
+            g.msg(f"You reload the {t.name}.", "info")
+            return self.act(c)
         if act == "count":
             it.known_rounds = True
             g.msg(f"You count {it.loaded} rounds.", "info")
@@ -5139,12 +4891,19 @@ class PlayState:
         if act == "use":
             return self.use_tool(it)
         if act == "wear":
-            p.remove_item(it)
-            p.helmet = it
-            g.msg(f"You put on the {t.name}.", "info")
-            from .actions import _enemy_helmet_warning
-            _enemy_helmet_warning(g, p, it)
-            return self.act(150)
+            if t.slot == "head":
+                old = p.helmet
+                p.remove_item(it)
+                p.helmet = it
+                if old is not None and old is not it:
+                    if p.add_item(old) is None:
+                        old.where = "ground"
+                        g.map.add_item(p.x, p.y, old)
+                g.msg(f"You put on the {t.name}.", "info")
+                from .actions import _enemy_helmet_warning
+                _enemy_helmet_warning(g, p, it)
+                return self.act(150)
+            return self.act(100)
         if act == "unwear":
             p.invent.slots["head"] = None
             placed = False
@@ -5652,9 +5411,8 @@ class PlayState:
         t = it.t
         opts = []
         if t.kind in ("gun", "melee"):
-            slot = "holster" if t.kind == "gun" and t.cat == "pistol" else "primary"
-            cur = p.invent.slots.get(slot) or p.invent.slots.get("secondary") if slot == "primary" else \
-                p.invent.slots.get(slot)
+            slot = "melee" if t.kind == "melee" else ("holster" if t.cat == "pistol" else "primary")
+            cur = p.invent.slots.get(slot) or (p.invent.slots.get("secondary") if slot == "primary" else None)
             if cur is not None:
                 opts.append((f"Drop your {cur.name} and take the {it.name}", ("swap", it, cur, x, y), UI_HI, True))
             if p.invent.hands is None:
@@ -5730,6 +5488,13 @@ class PlayState:
         g = self.game
         p = g.player
         if it == "none":
+            if p.weapon is not None and p.invent.hands is p.weapon:
+                held = p.invent.hands
+                p.invent.hands = None
+                if p.add_item(held) is None:
+                    held.where = "ground"
+                    g.map.add_item(p.x, p.y, held)
+                    g.msg(f"No room to stow the {held.name}, so you set it down.", "info")
             p.weapon = None
             return self.act(80)
         return self.item_action(it, "wield")
@@ -5816,735 +5581,5 @@ class PlayState:
             return self.use_where_it_lies(it, pos, h, "self" if it.t.kind == "medical" else "use")
         self.open_popup(Popup("Use", opts, self._screen_anchor()), pick)
 
-    # ---------------------------------------------------------------- context menu (right click)
-    def context_menu(self, mx, my, sx, sy):
-        g = self.game
-        p = g.player
-        m = g.map
-        opts = [("Look", "look", None, True)]
-        who = g.soldier_at.get((mx, my))
-        if who is not None and who is not p and who in self._wounded_near():
-            opts.insert(0, (f"Patch up {g.name_of(who)}", "patch", (240, 200, 120), True))
-        adj = who is not None and who is not p and max(abs(mx - p.x), abs(my - p.y)) <= 1
-        if adj and who.side == p.side and who.active:
-            from .ammo import hand_over_possible
-            w = who.weapon
-            if w is not None and w.t.kind == "gun" and w.t.cal and hand_over_possible(p, w):
-                opts.append((f"Give {who.him} ammunition for {who.his} {w.t.name}", "give_ammo", (200, 220, 150), True))
-            if p.medical("bandage") is not None:
-                opts.append((f"Give {who.him} a field dressing", "give_dressing", None, True))
-            if p.grenades():
-                opts.append((f"Give {who.him} a grenade", "give_grenade", None, True))
-            if p.find(lambda i: i.t.tool == "cigarettes") is not None:
-                opts.append((f"Offer {who.him} a cigarette", "give_smoke", None, True))
-        if adj and who.side == p.side and who.active and who.role in ("adjutant", "clerk", "mp", "armourer", "cook",
-                                                                        "chaplain", "politruk", "motor_sergeant",
-                                                                        "ops_officer",
-                                                                        "port_officer", "surgeon"):
-            opts.insert(0, (f"Talk to the {who.role_name.lower()}", "talk", (220, 200, 140), True))
-        if adj and who.side == p.side and who.active and who.role == "quartermaster":
-            opts.insert(0, ("Trade with the quartermaster", "qm", (220, 200, 140), True))
-        if adj and who.side == p.side and who.active and who.role == "intel":
-            opts.insert(0, ("Report to the intelligence officer", "intel", (220, 200, 140), True))
-        if adj and who.side != p.side and who.state == "surrendered" and who.ai.get("captor") != p.id:
-            opts.insert(0, (f"Take {who.him} prisoner", "take_prisoner", (200, 220, 150), True))
-        if adj and who.side != p.side and who.state == "surrendered" and who.ai.get("captor") == p.id:
-            opts.insert(0, ("Your prisoner...", "prisoner", (200, 220, 150), True))
-        if adj and who.side != p.side and not who.ai.get("civilian") and who.state == "ok" and who.downed and who.body.conscious:
-            opts.insert(0, (f"Take the wounded {who.man} prisoner", "take_wounded", (200, 220, 150), True))
-        if adj and who.side != p.side and not who.ai.get("civilian") and who.state == "ok" and p.vehicle is None and player_can_see_actor(g, who):
-            # hand to hand: each move and the odds as you'd judge them (melee.py)
-            from . import melee as ML
-            from .women import about
-            for k, mv in enumerate(ML.moves_for(g, p, who)):
-                opts.insert(k, (f"{about(who, ML.MOVES[mv]['name'])} ({ML.odds_word(ML.odds(g, p, who, mv))})",
-                                ("melee", mv), (240, 150, 120), True))
-        if adj and who.side != p.side and who.state == "surrendered" and who.body.worst_wound() is not None and \
-                (p.medical("bandage") is not None or p.medical("tourniquet") is not None):
-            opts.append((f"Patch {who.him} up ({who.he}'s a prisoner)", "patch_enemy", None, True))
-        if who is not None and who is not p and max(abs(mx - p.x), abs(my - p.y)) <= 2 and who.alive and \
-                (who.side == p.side or who.ai.get("civilian") or who.state == "surrendered" or who.downed) and player_can_see_actor(g, who):
-            opts.insert(0, (f"Talk to {who.him}" + (" (E)" if adj else ""), "chat", (220, 210, 170), True))
-        if who is not None and who is not p and (who.side == p.side or who.state == "surrendered") and \
-                player_can_see_actor(g, who):
-            opts.append((f"{who.His} chain of command", "chain", None, True))
-        if max(abs(mx - p.x), abs(my - p.y)) == 1 and p.vehicle is None and m.in_bounds(mx, my) and m.see[mx, my]:
-            opts.append(("Lean out this way (peek)", "peek", None, True))
-        if m.in_bounds(mx, my) and m.water[mx, my] >= 1 and max(abs(mx - p.x), abs(my - p.y)) <= 3 and \
-                g.sector.sea_edge is not None:
-            opts.append(("Signal a boat to take you out to the fleet", "fleet", (140, 190, 255), True))
-        if m.in_bounds(mx, my) and (mx, my) != (p.x, p.y) and (not m.explored[mx, my] or (
-                (m.walk[mx, my] or T.DOOR[m.t[mx, my]]) and m.water[mx, my] < 2 and (mx, my) not in g.vehicle_at)):
-            opts.append(("Go there" + ("" if m.explored[mx, my] else " (find a way)"), "go", None, True))
-        if p.weapon is not None and p.weapon.t.kind == "gun" or p.vehicle is not None:
-            opts.append(("Fire at it", "fire", None, True))
-        if any(i.t.kind == "grenade" for i in p.inv):
-            opts.append(("Throw a grenade there", "throw", None, True))
-        if self._can_radio():
-            opts.append(("Call artillery on it", "arty", (240, 170, 90), True))
-        fg = p.has_tool("flaregun")
-        if fg is not None:
-            opts.append(("Fire a flare over it" + ("" if fg.uses > 0 else " (no cartridges left)"), "flare", None,
-                         fg.uses > 0))
-        if p.squad is not None and p.squad.player_led:
-            opts.append(("Order the squad there", "order_move", None, True))
-            opts.append(("Order an assault on it", "order_attack", None, True))
-        # a vehicle: getting in (or onto it), out of it, and keeping it going
-        veh = g.vehicle_at.get((mx, my))
-        if veh is not None and not veh.dead:
-            from . import maintenance as MT
-            if p.vehicle is veh:
-                opts.insert(0, ("Jump down off it" if riding(p) else f"Get out of the {veh.vt.name}",
-                                "veh_exit", (200, 220, 150), True))
-            elif p.vehicle is None and veh.near(p.x, p.y) <= 1 and (veh.side == p.side or veh.abandoned or veh.crew == 0):
-                why = self._why_not_enter(veh)
-                inside = veh.vt.seats or p.role == "tank_crew" or veh.crew < veh.vt.crew or veh.abandoned
-                label = f"Get in the {veh.vt.name}" if inside else f"Climb onto the {veh.vt.name}'s hull and ride"
-                opts.insert(0, (label + (f" ({why})" if why else ""), "veh_enter", (200, 220, 150), why is None))
-                if veh.side == p.side:
-                    jobs = MT.repairs(veh)
-                    if jobs:
-                        opts.insert(1, (f"Help fix {MT.REPAIR_WORD[jobs[0]]}", "veh_help", (220, 200, 140), True))
-                    carrying = (p.invent.hands is not None and p.invent.hands.tid == "shell_crate") or \
-                        any(i.tid == "shell_crate" for i in p.inv)
-                    if MT.shells_short(veh) > 0 and carrying:
-                        opts.insert(1, ("Hand up the shells", "veh_shells", (220, 200, 140), True))
-                    if MT.is_supply_truck(veh):
-                        opts.insert(1, (f"Take a crate of shells ({veh.ai.get('cargo', 0)} rounds on the truck)",
-                                        "veh_crate", (220, 200, 140), p.invent.hands is None))
-        # our own men and machines: nothing on the list to shoot them with (you still can - aim with f)
-        mine = (veh is not None and not veh.dead and veh.side == p.side) or \
-            (who is not None and who is not p and who.side == p.side and who.state == "ok")
-        if mine or veh is not None:
-            opts = [o for o in opts if not (o[1] == "peek" or mine and o[1] in ("fire", "throw", "arty", "flare"))]
-        self.open_popup(Popup("", opts, (sx, sy)), lambda v: self._context(v, mx, my))
-
-    def _context(self, v, x, y):
-        g = self.game
-        if isinstance(v, tuple) and v[0] == "melee":
-            who = g.soldier_at.get((x, y))
-            if who is not None and who.alive and max(abs(x - g.player.x), abs(y - g.player.y)) <= 1:
-                return self.act(A.melee(g, g.player, who, v[1]))
-            return
-        if v == "fleet":
-            return self._to_the_fleet()
-        if v in ("veh_enter", "veh_exit", "veh_help", "veh_shells", "veh_crate"):
-            from . import maintenance as MT
-            veh = g.vehicle_at.get((x, y)) or g.player.vehicle
-            if veh is None:
-                return
-            if v == "veh_enter":
-                return self._enter_vehicle(veh)
-            if v == "veh_exit":
-                return self._vehicle_choice(veh, ("exit", None))
-            if v == "veh_help":
-                return MT.help_with(self, veh)
-            if v == "veh_shells":
-                return MT.hand_up(self, veh)
-            return MT.take_crate(self, veh)
-        if v == "chain":
-            who = g.soldier_at.get((x, y))
-            if who is not None:
-                from .ui import ChainState
-                self.app.push(ChainState(self.app, g, who))
-            return
-        if v == "talk":
-            who = g.soldier_at.get((x, y))
-            if who is not None:
-                from .base import talk
-                talk(self, who)
-            return
-        if v == "chat":
-            who = g.soldier_at.get((x, y))
-            if who is not None:
-                from .talk import open_talk
-                open_talk(self, who)
-            return
-        if v in ("qm", "intel"):
-            who = g.soldier_at.get((x, y))
-            if who is not None:
-                from .qmui import open_intel, open_quartermaster
-                return open_quartermaster(self, who) if v == "qm" else open_intel(self, who)
-        if v in ("prisoner", "take_wounded", "patch_enemy"):
-            who = g.soldier_at.get((x, y))
-            if who is not None:
-                return self._prisoner(who, v)
-        if v in ("give_ammo", "give_dressing", "give_grenade", "give_smoke", "take_prisoner"):
-            who = g.soldier_at.get((x, y))
-            if who is not None:
-                return self._give(who, v)
-        if v == "patch":
-            who = g.soldier_at.get((x, y))
-            if who is not None:
-                self._patch_menu(who)
-        elif v == "peek":
-            self.enter_mode("peek", (x, y))
-            self.mode_confirm()
-        elif v == "look":
-            self.enter_mode("look", (x, y))
-        elif v == "go":
-            self.start_travel(x, y)
-        elif v == "fire":
-            self.begin_target()
-            if self.mode == "target":
-                self.cursor = (x, y)
-                self.mode_confirm()
-        elif v == "throw":
-            gr = [i for i in g.player.inv if i.t.kind == "grenade"]
-            if gr:
-                self.act(A.throw(g, g.player, gr[0], x, y, 0))
-        elif v == "arty":
-            self._fire_mission((x, y))
-        elif v == "flare":
-            c = A.fire_flare(g, g.player, x, y)
-            if c is None:
-                g.msg("Click. The flare pistol's empty.", "info")
-            self.act(c)
-        elif v == "order_move":
-            self._order_move((x, y))
-        elif v == "order_attack":
-            self._order_attack((x, y))
-
-    # ---------------------------------------------------------------- squad orders
-    def cmd_follow_me(self):
-        """F9: the one order every leader gives.  Your own section first, or the nearest unit you can reach."""
-        g = self.game
-        p = g.player
-        sq = p.squad
-        if sq is None or sq.gone:
-            # alone: the nearest section that will take it from you
-            near = [s for s in g.squads if s.side == p.side and not s.gone
-                    and max(abs((s.anchor() or (999, 999))[0] - p.x), abs((s.anchor() or (999, 999))[1] - p.y)) <= 6
-                    and g.command.authority(g, s)[0]]
-            if not near:
-                return g.msg("There's nobody at hand to follow you.", "info")
-            sq = min(near, key=lambda s: max(abs(s.anchor()[0] - p.x), abs(s.anchor()[1] - p.y)))
-        sq.player_led = True
-        sq.leader = p
-        ok, why = g.command.authority(g, sq)
-        if not ok:
-            return g.msg(why, "warn")
-        sent, fails = g.command.issue(g, [sq], "follow", drill="follow_me")
-        if not sent:
-            g.msg(fails[0][1] if fails else "Nobody hears you.", "warn")
-            return
-        self._following_order = None
-        self.act(60)
-
-    def cmd_cover_me(self):
-        """F10: the section holds and shoots at what it knows while you cross.  One key, no menu."""
-        g = self.game
-        p = g.player
-        sq = p.squad
-        if sq is None or sq.gone or not sq.player_led:
-            return g.msg("You're not leading a section. (O for orders, or F9 to take one on.)", "info")
-        sent, fails = g.command.issue(g, [sq], "hold", drill="cover_me")
-        if not sent:
-            return g.msg(fails[0][1] if fails else "Nobody hears you.", "warn")
-        p.say("Cover me - I'm crossing!", g.turn, 3, tone="scream")
-        g.msg("You shout: 'Cover me - I'm crossing!'", "shout")
-        g.emit_sound(p.x, p.y, 55, "scream", "Cover me", p.side, p)
-        for m in sq.members:
-            if m is not p and m.active and not m.downed:
-                m.ai["cover_for"] = g.turn + 90
-                m.suppression = max(0, m.suppression - 8)
-        self.act(40)
-
-    def _withdrawal_point(self):
-        """A piece of cover behind the section, away from what's shooting.  None if there isn't one."""
-        g = self.game
-        p = g.player
-        m = g.map
-        sq = p.squad
-        fo = p.ai.get("fired_on") or (sq.__dict__.get("fired_from") if sq is not None else None)
-        threat = None
-        if fo is not None and g.turn - fo[2] <= 30:
-            threat = (fo[0], fo[1])
-        else:
-            seen = [a for a in g.actors if a.side != p.side and a.alive and m.in_bounds(a.x, a.y) and m.visible[a.x, a.y]]
-            if seen:
-                a = min(seen, key=lambda a: max(abs(a.x - p.x), abs(a.y - p.y)))
-                threat = (a.x, a.y)
-        if threat is not None:
-            ux, uy = p.x - threat[0], p.y - threat[1]
-        else:
-            ux, uy = {"N": (0, 1), "S": (0, -1), "W": (1, 0), "E": (-1, 0)}.get(g.home_edge(p.side), (0, 1))
-        d = max(1.0, math.hypot(ux, uy))
-        ux, uy = ux / d, uy / d
-        best = None
-        for r in range(6, 15):
-            for side in (0, -1, 1, -2, 2):
-                x = int(round(p.x + ux * r - uy * side * r * 0.35))
-                y = int(round(p.y + uy * r + ux * side * r * 0.35))
-                if not m.in_bounds(x, y) or not m.walk[x, y] or m.water[x, y] >= 1:
-                    continue
-                if (x, y) in g.soldier_at or (x, y) in g.vehicle_at:
-                    continue
-                if not m.explored[x, y] and not m.visible[x, y]:
-                    continue
-                score = m.cover[x, y] + m.conceal[x, y] * 0.25 - r * 0.6
-                if best is None or score > best[0]:
-                    best = (score, x, y)
-        return None if best is None else (best[1], best[2])
-
-    def cmd_withdraw_with_me(self):
-        """F11: break contact by bounds, smoke between the enemy and you, rally behind cover."""
-        g = self.game
-        p = g.player
-        sq = p.squad
-        if sq is None or sq.gone or not sq.player_led:
-            return g.msg("You're not leading a section. (O for orders, or F9 to take one on.)", "info")
-        point = self._withdrawal_point()
-        if point is None:
-            return g.msg("There's no cover behind to pull the section back on.", "info")
-        from . import marks as MK
-        MK.place(g, point[0], point[1], "rally", p)
-        sent, fails = g.command.issue(g, [sq], "retreat", point, drill="break_contact")
-        if not sent:
-            return g.msg(fails[0][1] if fails else "Nobody hears you.", "warn")
-        p.say("Break contact - back there! Move!", g.turn, 3, tone="scream")
-        g.msg("You shout: 'Break contact - back to cover! With me!'", "shout")
-        g.emit_sound(p.x, p.y, 55, "scream", "Break contact", p.side, p)
-        self.start_travel(point[0], point[1])
-        self.act(40)
-
-    def cmd_command(self):
-        from .cmdui import open_command
-        open_command(self)
-
-    def cmd_cancel_order(self):
-        g = self.game
-        p = g.player
-        sq = p.squad
-        if sq is None or not sq.player_led or sq.order.kind in ("hold", "follow"):
-            g.msg("No order to cancel.", "info")
-            return
-        from .orders import cancel_current
-        cancel_current(sq)
-        q = len(sq.rep.get("queue") or [])
-        g.msg("Order cancelled - hold where you are." + (f" ({q} queued order(s) dropped)" if q else ""), "info")
-        self.act(60)
-
-    def cmd_orders(self, queue=False):
-        g = self.game
-        p = g.player
-        sq = p.squad
-        self._queue_mode = bool(queue)
-        if queue and (sq is None or not sq.player_led):
-            g.msg("You're not leading anyone to queue orders for.", "info")
-            return
-        if sq is None or not sq.player_led:
-            from .cmdui import command_units
-            chain, others = command_units(g)
-            if chain or others:
-                return self.cmd_command()
-            g.msg("You're not in command of anyone. (C shows who you could order.)", "info")
-            return
-        roe = sq.order.roe
-        opts = [("Follow me!", "follow", None, True),
-                ("Cover me while I cross (F10)", "cover", (245, 225, 140), True),
-                ("Break contact - get us out (F11)", "withdraw", (150, 220, 140), True),
-                ("Hold here - take cover!", "hold", None, True),
-                ("Advance to...", "move", None, True), ("Assault...", "attack", (240, 170, 90), True),
-                ("Flank...", "flank", None, True), ("Suppress...", "suppress", None, True),
-                ("Dig in", "dig", None, True), ("Ambush - down, and hold your fire", "ambush", None, True),
-                ("Rally on... (fall back in pairs, by bounds)", "rally", (150, 220, 140), True),
-                ("Fall back!", "retreat", None, True),
-                ("Fire at will" + (" (now)" if roe == "free" else ""), "roe_free", (180, 200, 230), True),
-                ("Return fire only" + (" (now)" if roe == "return" else ""), "roe_return", (180, 200, 230), True),
-                ("Hold your fire" + (" (now)" if roe == "hold" else ""), "roe_hold", (180, 200, 230), True)]
-        from . import marks as MK
-        fall = MK.nearest(g, p.x, p.y, "rally", 90, p.side)
-        if fall is not None:
-            i = next(i for i, o in enumerate(opts) if o[1] == "rally")
-            opts.insert(i + 1, (f"Rally on the marker ({fall[0] * 2} m)", ("rally_at", (fall[1], fall[2])),
-                                (150, 220, 140), True))
-        opts.append(("Tasks... (scavenge, the wounded, prisoners, a hand for the tanks)", "tasks", (220, 200, 140),
-                     True))
-        from .cmdui import command_units
-        chain, others = command_units(g)
-        if [x for x in chain if x is not sq] or others:
-            opts.append(("Command other units... (C)", "command", (200, 180, 120), True))
-        if not queue and sq is not None and sq.player_led:
-            # (O is typed with Shift, so "Shift+O" was never a second key: the queue is asked for here)
-            opts.append(("And after that... (give the order that follows this one)", "then", (200, 180, 120), True))
-        self.open_popup(Popup("Orders - what follows the present one" if queue else "Orders", opts,
-                              self._screen_anchor()), self._order)
-
-    def _order(self, what):
-        g = self.game
-        p = g.player
-        sq = p.squad
-        if what == "then":
-            return self.cmd_orders(queue=True)
-        if self.__dict__.get("_queue_mode") and isinstance(what, tuple) and what[0] == "rally_at":
-            from .orders import queue_order
-            queue_order(sq, "rally", what[1], 4)
-            g.msg(f"You point out the marker: 'Rally there, after this.' ({len(sq.rep['queue'])} queued)", "shout")
-            self._queue_mode = False
-            return self.act(30)
-        if self.__dict__.get("_queue_mode") and what in ("move", "attack", "flank", "suppress", "rally"):
-            from .cmdui import choose_target
-            from .orders import queue_order
-
-            def put(pos):
-                queue_order(sq, what, pos, 4)
-                p.say("Next, over there!", g.turn)
-                g.msg(f"You point it out: '{what.title()}, there - after this.' ({len(sq.rep['queue'])} queued)",
-                      "shout")
-                self._queue_mode = False
-                self.act(30)
-            return choose_target(self, what, [sq], put, (p.x, p.y), what)
-        self._queue_mode = False
-        if isinstance(what, tuple) and what[0] == "rally_at":
-            return self._order_rally(what[1])
-        if what == "cover":
-            return self.cmd_cover_me()
-        if what == "withdraw":
-            return self.cmd_withdraw_with_me()
-        if what == "follow":
-            sq.order = Order("follow", issued=g.turn, src="player")
-            sq.arrived = False
-            sq.player_led = True
-            sq.leader = p
-            text = "On me! Follow me!"
-        elif what == "hold":
-            sq.order = Order("hold", target=(p.x, p.y), radius=6, issued=g.turn, src="player")
-            sq.arrived = True
-            sq.positions = {}
-            sq.player_led = True
-            text = "Hold here! Get into cover!"
-        elif what == "dig":
-            sq.order = Order("dig", target=(p.x, p.y), radius=6, issued=g.turn, src="player")
-            sq.arrived = True
-            sq.positions = {}
-            sq.player_led = True
-            text = "Dig in, boys. We're staying."
-        elif what == "retreat":
-            sq.order = Order("retreat", issued=g.turn, src="player")
-            text = "Fall back! Fall back!"
-        elif what == "rally":
-            from .cmdui import choose_target
-            from . import marks as MK
-            start = (p.x, p.y)
-            fall = MK.nearest(g, p.x, p.y, "rally", 90, p.side)
-            if fall is not None:
-                start = (fall[1], fall[2])
-            return choose_target(self, "rally", [sq], self._order_rally, start, "rally")
-        elif what == "tasks":
-            from . import tasks as TK
-            self.open_popup(Popup("Tasks for the squad", TK.menu_options(g, sq, (p.x, p.y)), self._screen_anchor(),
-                                  width=78, lines=[("Men go when there's no enemy close, and stop to fight when "
-                                                    "there is.", UI_DIM)]),
-                            lambda k: self._task(k))
-            return
-        elif what in ("move", "attack"):
-            from .cmdui import choose_target
-            cb = self._order_move if what == "move" else self._order_attack
-            return choose_target(self, what, [sq], cb, (p.x, p.y), "squad")
-        elif what == "command":
-            return self.cmd_command()
-        elif what in ("flank", "suppress"):
-            from .cmdui import _send, choose_target
-            return choose_target(self, what, [sq], lambda pos: _send(self, [sq], what, pos), (p.x, p.y), what)
-        elif what == "ambush":
-            g.command.issue(g, [sq], "ambush", None, say=False)
-            text = "Get down. Nobody fires till I do."
-        elif what.startswith("roe_"):
-            r = what[4:]
-            sq.order.roe = r
-            text = {"free": "Fire at will!", "return": "Only fire if they fire on us!",
-                    "hold": "Hold your fire! Nobody shoots!"}[r]
-        else:
-            return
-        p.say(text, g.turn, voice=self._native_order(what))
-        g.msg(f"You shout: '{text}'", "shout")
-        g.emit_sound(p.x, p.y, 55, "shout", text, p.side, p)
-        self.act(50)
-
-    def _task(self, kind):
-        """A job for your own squad: they hear you, and get on with it."""
-        from . import tasks as TK
-        g = self.game
-        p = g.player
-        sq = p.squad
-        if kind == "stop":
-            TK.finish(g, sq, "stopped")
-            text = "Leave that! Back to your places!"
-        else:
-            TK.assign(g, sq, kind, by=p)
-            text = {"ammo": "Go round the dead - get their ammunition!", "medical": "Get their dressings and morphine!",
-                    "weapons": "Grab any grenades you can find!", "papers": "Search their dead - bring me any papers!",
-                    "casevac": "Get the wounded back to the aid post!",
-                    "prisoners": "Search that lot and march them back!",
-                    "repair": "Rifles down, lads - give the tankers a hand!"}[kind]
-        p.say(text, g.turn)
-        g.msg(f"You shout: '{text}'", "shout")
-        g.emit_sound(p.x, p.y, 55, "shout", text, p.side, p)
-        self.act(50)
-
-    def _native_order(self, what):
-        """What a non-English-speaking leader actually shouts for this order (None: the text as shown)."""
-        from .data.phrases import ORDER_PHRASE, lang, phrase
-        p = self.game.player
-        if lang(p.nation) == "en":
-            return None
-        if what in ("attack", "assault"):
-            return self.game.shout(p, "attack")
-        key = ORDER_PHRASE.get(what)
-        return phrase(self.game.rng, p.nation, key) if key else ""
-
-    def _order_move(self, pos):
-        g = self.game
-        p = g.player
-        sq = p.squad
-        sq.order = Order("move", target=pos, radius=4, issued=g.turn, src="player")
-        sq.arrived = False
-        sq.player_led = True
-        text = "Move up! Go, go!"
-        p.say(text, g.turn, voice=self._native_order("move"))
-        g.msg(f"You point and shout: '{text}'", "shout")
-        self._squad_follow_order(sq)
-        self.act(50)
-
-    def _order_rally(self, pos):
-        g = self.game
-        p = g.player
-        sq = p.squad
-        from . import marks as MK
-        MK.place(g, *pos, "rally", p)          # the point is written down as well as shouted
-        sq.order = Order("rally", target=pos, radius=4, issued=g.turn, src="player")
-        sq.arrived = False
-        sq.player_led = True
-        sq.__dict__.pop("rally", None)
-        text = "Rally on me! Back by bounds, in pairs!"
-        p.say(text, g.turn, voice=self._native_order("retreat"))
-        g.msg(f"You point it out and shout: '{text}'", "shout")
-        g.emit_sound(p.x, p.y, 55, "shout", text, p.side, p)
-        self.act(50)
-
-    def _order_attack(self, pos):
-        g = self.game
-        p = g.player
-        sq = p.squad
-        sq.order = Order("attack", target=pos, radius=4, issued=g.turn, src="player")
-        sq.arrived = False
-        sq.state = "assault"
-        sq.state_turn = g.turn
-        text = g.shout(p, "attack")
-        p.say(text, g.turn)
-        g.msg(f"You shout: '{text}'", "shout")
-        if p.has_tool("whistle"):
-            g.emit_sound(p.x, p.y, 60, "whistle", "a whistle blast", p.side, p)
-        self._squad_follow_order(sq)
-        self.act(50)
-
-    def _squad_follow_order(self, sq):
-        # the squad executes the order itself; you stay in command
-        sq.player_led = True
-
-    # ---------------------------------------------------------------- radio
-    def _can_radio(self):
-        g = self.game
-        p = g.player
-        if p.has_tool("radio"):
-            return True
-        v = p.vehicle
-        from .vdamage import has_radio
-        if v is not None and has_radio(g, v):
-            return True                          # the vehicle's own set (most had one; early Soviet tanks mostly didn't)
-        if (p.role in ("officer", "squad_leader") or p.rank >= 8) and p.squad is not None:
-            for a in p.squad.members:
-                if a is not p and a.active and a.has_tool("radio") and abs(a.x - p.x) + abs(a.y - p.y) <= 3:
-                    return True
-        return False
-
-    def cmd_autopilot(self):
-        """A: hand your soldier to his training - the same AI as every man on the field - and back."""
-        from .succession import autopilot_on, set_autopilot
-        g = self.game
-        if g.game_over:
-            return
-        if autopilot_on(g):
-            self.stop_auto()
-            return set_autopilot(g, False)            # (taking him back is never refused)
-        why = self._autopilot_must_stop()
-        if why:
-            g.msg(why, "info")
-            return
-        self.stop_auto()
-        self.__dict__["sleeping_auto"] = False
-        set_autopilot(g, True)
-
-    def _autopilot_must_stop(self):
-        """Why his training can't have him just now (None: it can).  Said when A is refused, and when
-        autopilot is taken off him."""
-        g = self.game
-        p = g.player
-        if not p.alive:
-            return "There's nobody left to carry on."
-        if g.__dict__.get("domain", "land") != "land":
-            return ("Aboard, your job is your station and your orders: Enter gets on with them, Z lets the watch "
-                    "go by. (There's no autopilot at sea or in the air.)")
-        if p.state != "ok" or getattr(g, "pow", None) is not None:
-            return "A prisoner has no drill to follow: what happens now is yours to decide."
-        if g.__dict__.get("drill") is not None:
-            return "On the range the instructor wants to see you do it yourself. (F10 skips the drill.)"
-        return None
-
-    def _autopilot_stop(self, why=None):
-        from .succession import autopilot_on, set_autopilot
-        if autopilot_on(self.game):
-            self.stop_auto()
-            set_autopilot(self.game, False, why)
-
-    def _succession_menu(self):
-        """You died, and chose to choose: who carries on."""
-        from . import succession as SU
-        g = self.game
-        cands = SU.pending(g)
-        if not cands:
-            g.__dict__.pop("succession_pending", None)
-            g.game_over = True
-            self.check_over()
-            return
-        dead = g.player
-        opts = []
-        for a in cands[:12]:
-            d = int(math.hypot(a.x - dead.x, a.y - dead.y) * 2.2)
-            side = "" if a.side == dead.side else " (the other side)"
-            same = ", your squad" if a.squad is dead.squad else ""
-            opts.append((f"{a.rank_short} {a.name}, {a.role_name.lower()}{same} - {d} yd{side}", a, None, True))
-        self.open_popup(Popup("Who carries on?", opts, self._screen_anchor(),
-                              lines=[(f"{dead.rank_full} {dead.name} is dead. The war goes on.", UI_DIM)]),
-                        lambda a: (SU.choose(g, a), self.recenter()))
-
-    def cmd_talk(self):
-        """E: talk to whoever's beside you (talk.py) - first to the man who is waiting on your answer."""
-        from .comrades import answer_key
-        if answer_key(self):
-            return
-        from .talk import talk_key
-        talk_key(self)
-
-    def cmd_orders_book(self):
-        """T: every order you hold - who, how, by when, and what follows either way."""
-        from .ui import OrdersState
-        self.game.update_orders(force=True)
-        self.app.push(OrdersState(self.app, self))
-
-    def cmd_radio(self):
-        g = self.game
-        p = g.player
-        if g.__dict__.get("drill") is not None:
-            g.stats["drill_radio"] = g.stats.get("drill_radio", 0) + 1
-        from . import agents as AG
-        if AG.has_wireless(p) and not self._can_radio():
-            return AG.open_wireless(self)            # an agent's set talks to London, not to the guns
-        if not self._can_radio():
-            from .medevac import _radio_near, can_call
-            if _radio_near(g, p):
-                # not yours to call the guns on - but a wounded man can ask the radioman for the stretchers
-                ok, why = can_call(g)
-                self.open_popup(Popup("The radioman's set", [(
-                    "Ask him to call for stretcher-bearers" + (f" ({why})" if not ok else ""), "medevac",
-                    (240, 170, 170), ok)], self._screen_anchor()), self._radio)
-                return
-            g.msg("You have no radio, and no radioman at your side.", "info")
-            return
-        opts = [("Fire mission (HE)", "he", None, True), ("Smoke screen", "smoke", None, True)]
-        if (p.role == "officer" or p.rank >= 12) and g.support.air_level.get(p.side, 0) > 0.3:
-            opts.append(("Request air support", "air", None, True))
-        if p.vehicle is not None or p.role in ("tank_crew", "officer") or p.rank >= 8:
-            cd = g.__dict__.get("_truck_call", -9999)
-            opts.append(("Request an ammunition truck (and fitters)", "truck", None, g.turn - cd > 1200))
-        from .medevac import can_call
-        ok, why = can_call(g)
-        opts.append(("Request medical evacuation - stretcher-bearers" + (f" ({why})" if not ok else ""), "medevac",
-                     (240, 170, 170), ok))
-        if self.__dict__.get("last_fire"):
-            opts.append(("Repeat the last fire mission", "repeat", (240, 200, 140), True))
-        opts.append(("Ask for a situation report", "sitrep", None, True))
-        if AG.has_wireless(p):
-            opts.append(("The wireless set: Morse to base (reports, drops)", "wireless", (220, 200, 140), True))
-        self.open_popup(Popup("Radio", opts, self._screen_anchor(),
-                              lines=[(g.support.fires.summary(g, p.side), UI_DIM)]),
-                        self._radio)
-
-    def _radio(self, what):
-        g = self.game
-        p = g.player
-        if what == "he":
-            self.enter_mode("radio_target", (p.x, p.y), {"cb": self._fire_mission})
-        elif what == "smoke":
-            self.enter_mode("radio_target", (p.x, p.y), {"cb": self._smoke_mission})
-        elif what == "air":
-            self.enter_mode("radio_target", (p.x, p.y), {"cb": self._air_mission})
-        elif what == "truck":
-            from .maintenance import call_truck
-            near = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
-            g.msg(f"You: 'Request ammunition and fitters at grid {near[0]:03d}{near[1]:03d}, over.'", "radio")
-            r = call_truck(g, p.side, target=near, why="asked")
-            if r and r.startswith("An ammunition"):
-                g.__dict__["_truck_call"] = g.turn
-            elif r:
-                g.msg(f"Radio: '{r}'", "radio")
-            self.act(200)
-        elif what == "medevac":
-            from .medevac import call
-            call(self)
-        elif what == "wireless":
-            from . import agents as AG
-            AG.open_wireless(self)
-        elif what == "repeat":
-            x, y = self.last_fire
-            self._fire_mission((x, y))
-        elif what == "sitrep":
-            st = g.strategic.overview()
-            mine = st["allies" if p.side == "allies" else "axis"]
-            theirs = st["axis" if p.side == "allies" else "allies"]
-            # (this sector's ground, as headquarters has it down: its reports, not the truth of it)
-            from .orders import legend
-            from .intelligence import objective_owner
-            idx = {id(o): i for i, o in enumerate(g.map.objectives)}
-            words = []
-            for e in legend(g):
-                if e["here"]:
-                    who = objective_owner(g, p.side, idx[id(e["ob"])])
-                    words.append(f"{e['ob'].name} ({'ours' if who == p.side else 'no word' if who is None else 'theirs'})")
-            g.msg(f"Radio: 'We hold {mine} sectors, the enemy {theirs}. Objectives here: "
-                  + (", ".join(words) or "none marked") + ".'", "radio")
-            self.act(200)
-
-    def _fire_mission(self, pos):
-        g = self.game
-        p = g.player
-        x, y = pos
-        if not g.map.explored[x, y]:
-            g.msg("You can't call fire on ground you haven't seen.", "warn")
-            return
-        danger = math.hypot(x - p.x, y - p.y) < 12
-        g.msg(f"You: 'Fire mission, over. Grid {x:03d}{y:03d}. Infantry in the open.{' DANGER CLOSE!' if danger else ''}'", "radio")
-        ok = g.support.request_fire(p.side, x, y, caller=p)
-        if ok:
-            g.stats["fire_missions"] += 1
-            self.last_fire = (x, y)
-            g.msg("Watch the fall. R on the radio repeats it there if it's worth repeating.", "info")
-        self.act(300)
-
-    def _smoke_mission(self, pos):
-        g = self.game
-        p = g.player
-        x, y = pos
-        g.msg(f"You: 'Fire mission, over. Grid {x:03d}{y:03d}. Smoke - I say again, smoke.'", "radio")
-        if g.support.request_fire(p.side, x, y, caller=p, smoke=True):
-            g.msg("Radio: 'Smoke on the way.'", "radio")
-        self.act(300)
-
-    def _air_mission(self, pos):
-        g = self.game
-        p = g.player
-        g.msg("You: 'Request air on the marked position, over.'", "radio")
-        if g.support.launch_sortie(p.side, target=pos):
-            g.msg("Radio: 'Wilco. Mark with smoke.'", "radio")
-        self.act(300)
+    # context menus, squad orders and radio fire missions live in
+    # fow/play_menus.py (PlayMenusMixin) and fow/play_orders.py (PlayOrdersMixin)

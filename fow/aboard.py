@@ -51,6 +51,7 @@ def _store(game):
     d.map = game.map
     d.actors, d.vehicles, d.squads = game.actors, game.vehicles, game.squads
     d.soldier_at, d.vehicle_at = game.soldier_at, game.vehicle_at
+    d.soldier_at_z = game.soldier_at_z
     d.shells, d.explosives = game.shells, game.explosives
 
 
@@ -63,6 +64,7 @@ def _load(game, name):
     game.map = d.map
     game.actors, game.vehicles, game.squads = d.actors, d.vehicles, d.squads
     game.soldier_at, game.vehicle_at = d.soldier_at, d.vehicle_at
+    game.soldier_at_z = getattr(d, "soldier_at_z", {})
     game.shells, game.explosives = getattr(d, "shells", []), getattr(d, "explosives", [])
     game.pending_explosions, game.effects, game.sound_marks = [], [], []
     game._arr_turn = -1
@@ -194,6 +196,9 @@ def board_ship(game, ship, role_station=None):
     n = game.aboard["complement"]
     game.msg(f"Aboard {ship.name}, {n:,} men, {ship.kn:.0f} knots, course {int(ship.hdg):03d}. You're on "
              f"{DECK_NAME.get(dname, dname)}. " + SB.station_words(game), "info")
+    from . import diary
+    diary.entry(game, "naval", f"Aboard {ship.name} at sea ({ship.kn:.0f} knots, course {int(ship.hdg):03d}). "
+                               f"Posted to {DECK_NAME.get(dname, dname)}.")
     game.update_orders(force=True)
     return game.aboard
 
@@ -452,6 +457,15 @@ def on_hit(game, s, dmg, flood, what, fire, deck_=False):
                 a.stance = 2
                 a.suppression = min(100.0, a.suppression + 30)
     game.aboard["last_hit"] = (game.turn, name, x, y, kind)
+    if kind in ("torpedo", "kamikaze") or not game.aboard.get("diary_first_hit"):
+        game.aboard["diary_first_hit"] = True
+        from . import diary
+        from .shipyard import DECK_NAME
+        diary.entry(game, "naval", f"{s.name} took a {kind} hit on {DECK_NAME.get(name, name)}.")
+    for a in game.actors:
+        if a is not game.player and a.alive and a.side == s.side and max(abs(a.x - game.player.x), abs(a.y - game.player.y)) <= 10:
+            a.say("We're hit! Damage control!", game.turn, 4, tone="shout")
+            break
     game.map.version += 1
 
 
@@ -968,6 +982,8 @@ def board_plane(game, plane):
         role = AIRCREW_ROLE.get(name, "air_gunner")
         a = make_soldier(game, plane.nation, role, post=p.__dict__.get("unit_type"))   # (a women's regiment's crew)
         a.service = "air"
+        from . import looks
+        looks.of(a)
         a.ai["station"] = name
         a.squad = sq
         sq.members.append(a)
@@ -990,6 +1006,8 @@ def board_plane(game, plane):
     m.explored[:, :] = True
     game.msg(f"In the {plane.name} at {int(plane.alt)} metres, {int(plane.kmh)} km/h. "
              f"Your station: {mine}. (e at a station to take it; e at the hatch to bail out)", "info")
+    from . import diary
+    diary.entry(game, "air", f"Aloft in {plane.name} at {int(plane.alt)} metres, manning {mine}.")
     game.update_orders(force=True)
 
 

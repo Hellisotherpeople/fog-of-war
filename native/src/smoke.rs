@@ -53,3 +53,15 @@ pub fn diffuse<'py>(
     });
     array2(py, w, h, out)
 }
+
+#[pyfunction]
+pub fn env_scan(
+    fire: PyReadonlyArray2<'_, i16>,
+    smoke: PyReadonlyArray2<'_, f32>,
+) -> (bool, bool) {
+    let f = fire.as_array();
+    let s = smoke.as_array();
+    let has_fire = f.iter().any(|&v| v > 0);
+    let has_smoke = s.iter().any(|&v| v > 0.01f32);
+    (has_fire, has_smoke)
+}

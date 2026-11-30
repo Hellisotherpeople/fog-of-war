@@ -168,6 +168,10 @@ def use(ps, item):
             g.msg("You clean the wound with antiseptic. It still needs a dressing if it is bleeding.", "good")
         else:
             p.ai["splinted_until"] = g.turn + int(21600 * item.condition)
+            broken = [w for w in p.body.wounds if w.fracture and not p.body.splinted_at(w.part)]
+            if broken:
+                part = max(broken, key=lambda w: w.bleed).part
+                p.body.splint(part, g.turn, item.condition)
             p.body.pain = max(0, p.body.pain - 8 * item.condition)
             g.msg("You secure the splint. It supports the limb while you seek proper treatment.", "good")
         _consume(p, item)

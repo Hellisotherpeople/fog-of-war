@@ -22,6 +22,94 @@ SHORT = {"commander": "Cdr", "gunner": "Gun", "loader": "Ldr", "loader2": "Ld2",
          "mg2": "MG", "mg3": "MG"}
 
 
+def reinforce_tick(game) -> None:
+    """Seamless automatic crew reinforcements for undermanned tanks, armoured vehicles, and guns.
+
+    1. Immediate field remanning: nearby dismounted tank/gun crew (or willing infantry for essential seats)
+       automatically walk over and climb aboard undermanned vehicles/guns.
+    2. Frequent rear replacement drafts: dispatches trained replacement crew from the rear who walk right
+       up and fill unmanned seats so vehicles stay fighting without manual micromanagement.
+    """
+    if game.__dict__.get("domain", "land") != "land" or game.map is None:
+        return
+    t = game.turn
+    p = game.player
+    # Track who is already heading to crew each vehicle
+    heading: dict[int, int] = {}
+    for a in game.actors:
+        vid = a.ai.get("crew_for") if a.alive else None
+        if vid is not None:
+            heading[vid] = heading.get(vid, 0) + 1
+    for v in game.vehicles:
+        if v.dead or v.abandoned or v.vt.crew < 2:
+            continue
+        need = v.vt.crew - v.crew - heading.get(v.id, 0)
+        if need <= 0:
+            continue
+        is_player_v = p is not None and p.vehicle is v
+        # 1. Nearby dismounted trained crew first (or nearby spare infantry if player's vehicle / unmanned gun)
+        cands = []
+        for a in game.near(v.x, v.y, 24, v.side):
+            if a.is_player or not a.active or a.downed or a.vehicle is not None or a.z != 0:
+                continue
+            if a.ai.get("crew_for") is not None or a.ai.get("litter") or a.ai.get("post") is not None or \
+                    a.ai.get("to_aid") is not None or a.carrying is not None:
+                continue
+            if a.squad is not None and (a.squad.leader is a or a.squad.player_led):
+                continue
+            trained = a.role in ("tank_crew", "crew", "gunner", "artillery", "at_soldier")
+            if not trained:
+                if not (is_player_v or v.crew <= 1 or v.vt.static) or max(abs(a.x - v.x), abs(a.y - v.y)) > 12:
+                    continue
+                if a.role not in ("rifleman", "smg_gunner", "lmg_assistant", "hmg_assistant"):
+                    continue
+            cands.append((0 if trained else 1, max(abs(a.x - v.x), abs(a.y - v.y)), a))
+        cands.sort(key=lambda e: (e[0], e[1]))
+        for _, _, a in cands[:need]:
+            a.ai["crew_for"] = v.id
+            heading[v.id] = heading.get(v.id, 0) + 1
+            need -= 1
+            if is_player_v:
+                game.msg(f"{a.rank_short} {a.last_name} runs over to fill an empty seat on your {v.vt.name}.", "info")
+        if need <= 0:
+            continue
+        # 2. Automatic trained rear replacement draft (more frequent for the player's tank/gun)
+        cadence = 120 if is_player_v else 240
+        if t - v.ai.get("crew_draft", -999) < cadence:
+            continue
+        from .logistics import sector_supply
+        if sector_supply(game, v.side) < 0.2:
+            continue
+        from .spawn import make_soldier, place, free_tile_near
+        v.ai["crew_draft"] = t
+        role = "tank_crew" if not v.vt.static else "at_soldier"
+        edge = game.home_edge(v.side)
+        dx, dy = {"N": (0, -16), "S": (0, 16), "W": (-16, 0), "E": (16, 0)}.get(edge or "N", (0, -16))
+        m = game.map
+        sx = max(2, min(m.w - 3, v.x + dx))
+        sy = max(2, min(m.h - 3, v.y + dy))
+        spawned = 0
+        for _ in range(min(need, 2 if is_player_v else 1)):
+            spot = free_tile_near(game, sx, sy, 8) or free_tile_near(game, v.x, v.y, 12)
+            if spot is None:
+                break
+            rep = make_soldier(game, v.nation, role)
+            rep.side = v.side
+            rep.squad = v.squad
+            if v.vt.static:
+                rep.skills["gunnery"] = max(rep.skills.get("gunnery", 5.0), 6.5)
+            rep.ai["crew_for"] = v.id
+            place(game, rep, spot[0], spot[1], 3)
+            if v.squad is not None and rep not in v.squad.members:
+                v.squad.members.append(rep)
+            from . import looks
+            looks.of(rep)
+            spawned += 1
+        if spawned and is_player_v:
+            what = "crewman" if spawned == 1 else f"{spawned} replacement crewmen"
+            game.msg(f"Replacement {what} coming up from the rear to man your {v.vt.name}.", "good")
+
+
 def _mg_station(vt, i) -> str:
     """Which seat works machine gun i."""
     if vt.aa and not vt.main:

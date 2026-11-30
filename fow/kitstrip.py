@@ -360,11 +360,13 @@ def draw_notice(con, anchor, n, width=38):
                                                         tiles(n["items"], width, max_rows=9)[0]), default=0)))
     lay, rows, _left = tiles(n["items"], inner, max_rows=9)
     w, h = inner + 2, rows + 2
-    x = ax + 2 if ax + 2 + w < VIEW_W else ax - 2 - w
+    from .render import _view
+    vw, vh = _view(con)
+    x = ax + 2 if ax + 2 + w < vw else ax - 2 - w
     y = ay - h - 1 if ay - h - 1 >= 0 else ay + 2
     from .anim import arrival                        # (it slides up into place, in a fifth of a second)
     y += int(round(arrival(("kit notice", id(n)), 0.2) * 2))
-    y = max(0, min(VIEW_H - h, y))
+    y = max(0, min(vh - h, y))
     x = max(0, x)
     con.draw_frame(x, y, w, h, clear=True, fg=(110, 100, 70), bg=bg)
     icons.erase(x, y, w, h)

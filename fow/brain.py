@@ -135,7 +135,8 @@ class SideBrain:
             self.contacts[e.id] = Contact(e.id, e.x, e.y, turn, contact_kind(e), e)
             self.urgent = True             # someone new: redraw the picture soon
         else:
-            c.x, c.y, c.turn, c.ref = e.x, e.y, turn, e
+            nk = contact_kind(e)
+            c.x, c.y, c.turn, c.ref, c.kind, c.threat = e.x, e.y, turn, e, nk, THREAT_BY_KIND.get(nk, 1.0)
 
     def live_contacts(self, max_age=45, sounds=True):
         g = self.game
@@ -143,6 +144,9 @@ class SideBrain:
         for c in self.contacts.values():
             if g.player is not None and c.id == g.player.id and self.side == g.player.side and not g.renegade:
                 continue  # a late report cannot reopen settled friendly hostility
+            if c.decoy > g.turn:
+                out.append(c)
+                continue
             if not 0 <= g.turn - c.turn <= (15 if c.sound else max_age):
                 continue
             if c.sound and not sounds:
@@ -162,9 +166,10 @@ class SideBrain:
         # (a heard shot counts for 15 seconds - live_contacts - and a bombardment hears thousands of them: kept for
         # the full 90 they were thousands of stale entries scanned every time anyone asked what's out there)
         dead = [k for k, c in self.contacts.items()
-                if g.turn - c.turn > (15 if c.sound else 90) or (c.ref is not None and (
-                    (getattr(c.ref, "vt", None) is not None and c.ref.dead) or
-                    (getattr(c.ref, "vt", None) is None and (not c.ref.alive or c.ref.state != "ok"))))]
+                if not (c.decoy > g.turn) and (
+                    g.turn - c.turn > (15 if c.sound else 90) or (c.ref is not None and (
+                        (getattr(c.ref, "vt", None) is not None and c.ref.dead) or
+                        (getattr(c.ref, "vt", None) is None and (not c.ref.alive or c.ref.state != "ok")))))]
         for k in dead:
             del self.contacts[k]
 
@@ -172,7 +177,7 @@ class SideBrain:
     def base_cost(self) -> np.ndarray:
         m = self.game.map
         known = [(x, y) for (x, y), mn in m.mines.items() if self.side in mn.known]
-        key = (id(m), m.version, len(known))
+        key = (id(m), m.__dict__.get("walk_version", m.version), len(known))
         cached = self.__dict__.get("_cost_cache")
         if cached is not None and cached[0] == key:
             return cached[1]
@@ -365,14 +370,17 @@ class SideBrain:
             r = int(min(r, g.view_range_cache + 10))
             x0, x1 = max(0, c.x - r), min(w, c.x + r + 1)
             y0, y1 = max(0, c.y - r), min(h, c.y + r + 1)
-            see = m.see[x0:x1, y0:y1]
+            elevated = c.kind in ("tank", "vehicle", "atgun") or (c.ref is not None and getattr(c.ref, "z", 0) > 0)
+            see_arr = m.high() if elevated else m.see
+            see = see_arr[x0:x1, y0:y1]
             vis = tcod.map.compute_fov(see, (c.x - x0, c.y - y0), radius=r, light_walls=True,
                                        algorithm=tcod.constants.FOV_SYMMETRIC_SHADOWCAST)
             if ci < 10:                                     # (the ten most dangerous: it's a sweep each)
                 from .relief import viewshed
-                vs = viewshed(m, c.x, c.y, r, 1.6, 1.2)    # behind the crest, out of his sight
+                eh = 2.6 if elevated else 1.6
+                vs = viewshed(m, c.x, c.y, r, eh, 1.2, window_only=True)   # behind the crest, out of his sight
                 if vs is not None:
-                    vis &= vs[x0:x1, y0:y1]
+                    vis &= vs[4]
             xs = np.arange(x0, x1)[:, None]
             ys = np.arange(y0, y1)[None, :]
             dx = c.x - xs
@@ -414,18 +422,29 @@ class SideBrain:
         he's seen anyone there yet: along the hedge, the wall, the edge of the wood, the dead ground - the
         covered approach.  Open ground near the objective costs extra (nothing where men can't walk)."""
         m = self.game.map
-        key = ("open", o.x, o.y, m.__dict__.get("walk_version", m.version))
-        c = self.__dict__.get("_open_cache")
-        if c is not None and c[0] == key:
-            return c[1]
+        wv = m.__dict__.get("walk_version", m.version)
+        key = ("open", o.x, o.y, wv)
+        cache = self.__dict__.get("_open_caches")
+        if cache is None or cache[0] != (id(m), wv):
+            cache = ((id(m), wv), {})
+            self.__dict__["_open_caches"] = cache
+        hit = cache[1].get(key)
+        if hit is not None:
+            return hit
         xs = np.arange(m.w)[:, None] - o.x
         ys = np.arange(m.h)[None, :] - o.y
         near = np.clip(1.0 - np.sqrt(xs * xs + ys * ys) / 60.0, 0.0, 1.0)
-        beside = m.cover_dir.max(axis=0)                  # (the best cover beside the tile, from any side)
+        cb_key = (id(m), m.version)
+        cb = m.__dict__.get("_cover_dir_max")
+        if cb is None or cb[0] != cb_key:
+            beside = m.cover_dir.max(axis=0)              # (the best cover beside the tile, from any side)
+            m.__dict__["_cover_dir_max"] = (cb_key, beside)
+        else:
+            beside = cb[1]
         bare = (1.0 - m.conceal / 100.0) * (1.0 - np.maximum(m.pos_cover, beside) / 100.0)
         pen = np.rint(near * np.clip(bare, 0.0, 1.0) * 5).astype(np.int32)
         pen[self.cost == 0] = 0
-        self._open_cache = (key, pen)
+        cache[1][key] = pen
         return pen
 
     def point_map(self, x: int, y: int, covered=True, radius=1) -> np.ndarray:

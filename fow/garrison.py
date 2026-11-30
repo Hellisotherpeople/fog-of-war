@@ -43,18 +43,22 @@ def assign(game, sq):
         return
     sq.rep["routine"] = (t, )
     play = game.player.side == sq.side
-    # two sentries on the enemy side of the position, awake; the rest get work or rest
-    men.sort(key=lambda m: m.id)
+    # two sentries on the enemy side of the position, rotated fairly; the rest get work or rest
+    men.sort(key=lambda m: (m.ai.get("sentry_last", -9999), m.id))
     sentries = men[:2] if len(men) > 3 else men[:1]
     from . import sleep as SL
     for m in sentries:
         m.ai["chore"] = ("watch", t + 120)
+        m.ai["sentry_last"] = t
         SL.shake(game, m, "order")                # (a sentry is awake)
     others = [m for m in men if m not in sentries]
     engineer = [m for m in others if m.role in ("engineer", "seabee", "pioneer")]
     guns = [m for m in others if m.role in ("lmg_gunner", "hmg_gunner", "at_soldier", "mortarman")
             or (m.weapon is not None and m.weapon.t.cat in ("lmg", "hmg", "at_rifle", "mortar"))]
-    close = game.seen_enemies(40)
+    anc = sq.anchor() or (men[0].x, men[0].y)
+    brain = game.brains.get(sq.side)
+    close = any(max(abs(c.x - anc[0]), abs(c.y - anc[1])) <= 40
+                for c in (brain.live_contacts(45, False) if brain is not None else ()))
     night = game.is_night() and not close
     for i, m in enumerate(others):
         was_asleep = m.ai.get("sleeping") is not None
@@ -132,6 +136,10 @@ def act(game, a, sq, vis) -> int | None:
         return CHORE_SECONDS["clean"] * 100
     if kind == "ammo":
         w = a.weapon
+        if w is not None and w.t.kind == "gun" and w.loaded < w.t.mag and a.ammo_for(w) is not None:
+            c = A.reload(game, a)
+            a.ai.pop("chore", None)
+            return c or 100
         low = [o for o in sq.members if o is not a and o.active and not o.downed and _spare(game, a, o)]
         if not low or w is None:
             a.ai.pop("chore", None)
@@ -152,6 +160,12 @@ def act(game, a, sq, vis) -> int | None:
         if m.conceal[a.x, a.y] >= 70:
             a.ai.pop("chore", None)
             return None
+        cb = m.__dict__.setdefault("cam_bonus", {})
+        cur = cb.get((a.x, a.y), 0)
+        if cur >= 25:
+            a.ai.pop("chore", None)
+            return None
+        cb[(a.x, a.y)] = min(25, cur + 6)
         m.conceal[a.x, a.y] = min(95, m.conceal[a.x, a.y] + 6)
         a.stamina = max(0, a.stamina - 0.3)
         return CHORE_SECONDS["cam"] * 100
@@ -161,13 +175,15 @@ def act(game, a, sq, vis) -> int | None:
         a.ai.pop("chore", None)
         return CHORE_SECONDS["range"] * 100
     if kind == "brew":
-        if not a.ai.get("brew_made"):
+        if t - a.ai.get("brew_made", -9999) >= 1800:
             a.ai["brew_made"] = t
             a.morale = min(100.0, a.morale + 3)
             for o in sq.members:
                 if o.active and not o.downed and max(abs(o.x - a.x), abs(o.y - a.y)) <= 5:
                     o.morale = min(100.0, o.morale + 1.5)
-            if game.player.side == a.side and a.is_player is False:
+            p = game.player
+            if p is not None and p.side == a.side and not a.is_player and \
+                    (a.squad is p.squad or game.can_see(a.x, a.y)):
                 game.msg(f"{a.rank_short} {a.last_name} gets a brew on.", "info")
         a.ai.pop("chore", None)
         return CHORE_SECONDS["brew"] * 100

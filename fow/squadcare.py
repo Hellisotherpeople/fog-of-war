@@ -146,8 +146,7 @@ def dispatch(game, sq):
             member.ai.pop("support_job", None)
     if any(m.ai.get("support_job") and m.active and not m.downed for m in sq.members):
         return
-    helpers = [a for a in sq.members if available(a, sq) and sees(game, lead, a, 16)]
-    if not helpers:
+    if not any(available(a, sq) for a in sq.members):
         return
     candidates = []
     for recipient in game.near(lead.x, lead.y, 24, sq.side):
@@ -158,7 +157,7 @@ def dispatch(game, sq):
         d = distance(lead, recipient)
         tier, need = care_need(recipient)
         recent = recipient.ai.get("support_received", {})
-        aid = bool(tier and (tier == 3 or game.turn - recent.get("aid", -999) >= 20) and
+        aid = bool(tier and (tier >= 3 or game.turn - recent.get("aid", -999) >= 20) and
                    not claimed(game, recipient, "aid"))
         # Nearby men can notice empty pouches; further away, firing dry or a call is the cue.
         cue = d <= 8 or game.turn - recipient.fired_turn < 20 or game.turn - recipient.ai.get("ammo_call", -999) < 30
@@ -173,6 +172,11 @@ def dispatch(game, sq):
         if ammo:
             candidates.append(((1, (10 if recipient.weapon.loaded == 0 else 0) + credit * 6 - d * .4),
                                recipient, "ammo", credit, 1))
+    if not candidates:
+        return
+    helpers = [a for a in sq.members if available(a, sq) and sees(game, lead, a, 16)]
+    if not helpers:
+        return
     for _, recipient, kind, credit, tier in sorted(candidates, key=lambda c: c[0], reverse=True):
         suitable = [a for a in helpers if a is not recipient and distance(a, recipient) <= 28 and
                     not (a.ai.get("support_retry", {}).get((recipient.id, kind), -1) > game.turn) and

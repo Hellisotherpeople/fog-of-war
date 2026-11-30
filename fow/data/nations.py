@@ -491,7 +491,7 @@ def unit_designation(rng: random.Random, nation: str, divisions: list[str] | Non
                                "39th Battalion", "2/48th Battalion"],
                  "newzealand": ["28th (Maori) Battalion", "23rd Battalion", "26th Battalion",
                                 "20th Battalion"],
-                 "india": ["1st Gurkha Rifles", "4th Indian Division", "2nd Punjab Regiment",
+                 "india": ["1st Gurkha Rifles", "2nd Gurkha Rifles", "2nd Punjab Regiment",
                            "1st/7th Rajput", "4th/7th Rajput", "Assam Regiment"]}[nation]
         return f"{letter} Company, {ordinal(bn)} Bn, {rng.choice(regts)}, {div or 'infantry brigade'}"
     if nation == "germany":

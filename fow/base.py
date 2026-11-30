@@ -586,7 +586,8 @@ def _armourer_choice(ps, who, v):
             return
         from .sustain import take
         deficit = 1 - it.condition
-        if not take(g.sector, p.side, "parts", max(1., deficit * 5)):
+        sec = (g.sector_at(who.x, who.y) if hasattr(g, "sector_at") else None) or g.sector
+        if not take(sec, p.side, "parts", max(1., deficit * 5)):
             g.msg("The armourer has no spare parts for this repair.", "warn")
             return
         it.condition = 1.
@@ -602,9 +603,18 @@ def _armourer_choice(ps, who, v):
         return _time_passes(ps, 900)
     if v == "ammo" and w is not None:
         from .ammo import give_loads
+        from .sustain import take
+        sec = (g.sector_at(who.x, who.y) if hasattr(g, "sector_at") else None) or g.sector
+        if not take(sec, p.side, "ammo", 1):
+            g.msg(f"{who.last_name}: 'Stores are dry — nothing to hand out.'", "warn")
+            return
+        issued = give_loads(p, w, 3, create_pack=False)
+        if issued <= 0:
+            take(sec, p.side, "ammo", -1)
+            g.msg("You've no room in your kit for more ammunition.", "warn")
+            return
         _used(g, "ammo")
-        give_loads(p, w, 3)
-        g.msg(f"{who.last_name} slides three loads for your {w.t.name} across the bench and writes it in a book.",
+        g.msg(f"{who.last_name} slides {issued} rounds for your {w.t.name} across the bench and writes it in a book.",
               "good")
         return ps.act(200)
     if v == "swap" and w is not None:
@@ -617,10 +627,18 @@ def _armourer_choice(ps, who, v):
         from .entities import Item
         from .ammo import give_loads
         from .data.items import ITEMS
-        p.remove_item(w)
         new = Item(nid)
-        p.wield(new)
-        give_loads(p, new, 4)
+        p.remove_item(w)
+        if not p.wield(new):
+            if p.invent.hands is None:
+                p.invent.hands = new
+                new.where = "carried"
+                p.weapon = new
+            else:
+                p.wield(w)
+                g.msg("You've no room to sling another weapon — drop something first.", "warn")
+                return
+        give_loads(p, new, 4, create_pack=False)
         g.msg(f"{who.last_name} takes the {w.t.name} ('souvenir hunters'll pay for that') and issues you a "
               f"{ITEMS[nid].name} with four loads.", "good")
         return ps.act(300)
@@ -641,10 +659,16 @@ def _cook_choice(ps, who, v):
     g = ps.game
     p = g.player
     if v == "meal":
+        from .sustain import take
+        sec = (g.sector_at(who.x, who.y) if hasattr(g, "sector_at") else None) or g.sector
+        take(sec, p.side, "food", 1)
         _used(g, "meal")
         p.morale = min(100, p.morale + 12)
         p.fatigue = max(0.0, getattr(p, "fatigue", 0) - 12)
         p.stamina = 100.0
+        nd = p.ai.setdefault("needs", {})
+        nd["hunger"] = 0.0
+        nd["thirst"] = max(0.0, nd.get("thirst", 0.0) - 30.0)
         if hasattr(p.body, "temp"):
             p.body.temp = max(p.body.temp, min(37.0, p.body.temp + 0.6))
         food = {"usa": "stew and canned peaches", "uk": "bully beef hash and duff", "germany": "Eintopf from the "
@@ -657,6 +681,8 @@ def _cook_choice(ps, who, v):
         _used(g, "drink")
         p.morale = min(100, p.morale + 4)
         p.fatigue = max(0.0, getattr(p, "fatigue", 0) - 3)
+        nd = p.ai.setdefault("needs", {})
+        nd["thirst"] = max(0.0, nd.get("thirst", 0.0) - 55.0)
         g.msg(f"A mug of {DRINK.get(who.nation, 'coffee')}, scalding.", "info")
         return _time_passes(ps, 240)
     if v == "rations":
@@ -878,10 +904,18 @@ def _motor_choice(ps, who, v, near):
               f"and two fitters on the tailboard. (e beside it to get in and drive)", "good")
         return give_order(ps, who, o)
     if v == "repair" and near:
+        from .sustain import take
         veh = near[0]
+        damaged = sum(2 - s for s in veh.parts.values() if s < 2)
+        sec = (g.sector_at(who.x, who.y) if hasattr(g, "sector_at") else None) or g.sector
+        if damaged > 0 and not take(sec, p.side, "parts", max(1.0, damaged * 2.0)):
+            g.msg(f"{who.last_name}: 'No spare parts left in the motor pool.'", "warn")
+            return
         for part in veh.parts:
             veh.parts[part] = 2                     # every part mended or replaced
         veh.hp = veh.vt.hp
+        for k in ("repair", "repair_part", "repair_prog", "repair_t", "seek_repair"):
+            veh.ai.pop(k, None)
         g.msg(f"{who.last_name}'s mechanics swarm over the {veh.vt.name}.", "info")
         return _time_passes(ps, 1800)
 

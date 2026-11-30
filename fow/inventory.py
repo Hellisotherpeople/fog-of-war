@@ -78,7 +78,7 @@ def stack_max(t) -> int:
 
 
 class Grid:
-    __slots__ = ("w", "h", "name", "allow", "cells", "items", "owner")
+    __slots__ = ("w", "h", "name", "allow", "cells", "items", "owner", "_ver")
 
     def __init__(self, w: int, h: int, name: str = "", allow=None):
         self.w = w
@@ -88,6 +88,7 @@ class Grid:
         self.cells = [[None] * h for _ in range(w)]
         self.items = []
         self.owner = None
+        self._ver = 0
 
     def usable(self, x, y):
         owner = getattr(self, "owner", None)
@@ -124,7 +125,7 @@ class Grid:
         item.grid = self
         item.gpos = (x, y)
         self.items.append(item)
-        _VER[0] += 1
+        self._ver = getattr(self, "_ver", 0) + 1
 
     def remove(self, item):
         if item in self.items:
@@ -135,7 +136,7 @@ class Grid:
                     col[j] = None
         item.grid = None
         item.gpos = None
-        _VER[0] += 1
+        self._ver = getattr(self, "_ver", 0) + 1
 
     def find_spot(self, item):
         """The first place the thing goes (as it lies, then turned): the same answer as trying `fits` at every
@@ -215,12 +216,31 @@ class Inventory:
             out += [(g, "pack") for g in container_grids(pack)]
         return out
 
+    def _sig(self):
+        """Per-inventory change token (avoids global cache invalidation across every soldier)."""
+        gv = 0
+        for g in self.pockets:
+            gv += getattr(g, "_ver", 0)
+        rig = self.slots["rig"]
+        if rig is not None:
+            for g in container_grids(rig):
+                gv += getattr(g, "_ver", 0)
+        body = self.slots["body"]
+        if body is not None and body.t.get("grids"):
+            for g in container_grids(body):
+                gv += getattr(g, "_ver", 0)
+        pack = self.slots["pack"]
+        if pack is not None and pack.t.get("grids"):
+            for g in container_grids(pack):
+                gv += getattr(g, "_ver", 0)
+        return (_VER[0], gv, self.hands, tuple(self.slots.values()))
+
     def items(self):
         """Everything carried, in reach order (cached until a slot or a grid changes)."""
-        sig = (_VER[0], self.hands, tuple(self.slots.values()))
+        sig = self._sig()
         cache = self.__dict__.get('_items_cache')
-        if cache is not None and cache[:3] == sig:
-            return cache[3]
+        if cache is not None and cache[0] == sig:
+            return cache[1]
         out = [it for it in self.slots.values() if it is not None]
         rig = self.slots["rig"]
         if rig is not None:
@@ -238,7 +258,7 @@ class Inventory:
                 out += g.items
         if self.hands is not None:
             out.append(self.hands)
-        self._items_cache = (*sig, out)
+        self._items_cache = (sig, out)
         return out
 
     def location(self, item) -> str:
@@ -399,6 +419,20 @@ class Inventory:
                 return True
         return False
 
+    def _contains_grid(self, item, grid) -> bool:
+        """True if `grid` belongs to `item` or any container nested inside `item`."""
+        if not item.t.get("grids") and not (item.data and item.data.get("grids")):
+            return False
+        stack = list((item.data or {}).get("grids") or ())
+        while stack:
+            g = stack.pop()
+            if g is grid:
+                return True
+            for sub in g.items:
+                if sub.data and sub.data.get("grids"):
+                    stack.extend(sub.data["grids"])
+        return False
+
     def move(self, item, dest, x=0, y=0, rot=False) -> bool:
         """Move an item to a grid position or an equipment slot name."""
         if isinstance(dest, str):
@@ -411,6 +445,8 @@ class Inventory:
             self.slots[dest] = item
             item.grid = None
             return True
+        if self._contains_grid(item, dest):
+            return False
         if not dest.fits(item, x, y, rot, ignore=item):
             return False
         self.remove(item)

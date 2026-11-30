@@ -185,9 +185,9 @@ class Camera:
 # ====================================================================== map
 
 def _view(con):
-    """The part of a console the map occupies: all of a map console, the map area of the UI console."""
-    if con.width == SCREEN_W and con.height == SCREEN_H:
-        return VIEW_W, VIEW_H
+    """The part of a console the map occupies: all of a map console, the map area of a UI console."""
+    if getattr(con, "_ui_console", False) or (con.width == SCREEN_W and con.height == SCREEN_H):
+        return max(40, con.width - PANEL_W), max(20, con.height - LOG_H)
     return con.width, con.height
 
 
@@ -527,6 +527,7 @@ def draw_overlays(con, game, cam, ui, sprites=False):
             col = (200, 120, 100) if age > FORT_DAYS * 0.6 else (235, 165, 120)
             put(con, tx, ty, INTEL_GLYPH.get(n["kind"], "?"), col)
     draw_order_pointer(con, game, cam)
+    draw_tactical_cues(con, game, cam)
     # where your head is when you lean out of cover
     pk = getattr(p, "peek", None)
     if pk and p.vehicle is None and cam.on_screen(p.x + pk[0], p.y + pk[1]):
@@ -552,13 +553,145 @@ def arrow_for(dx, dy, bearing=None):
     return ARROWS[OCTANTS[octant(dx, dy) if bearing is None else bearing]]
 
 
+def _edge_hit(sx, sy, tx, ty, W, H):
+    """Where the ray from (sx, sy) toward (tx, ty) hits the viewport border (W, H)."""
+    dx, dy = tx - sx, ty - sy
+    if dx == 0 and dy == 0:
+        return None
+    t = 1.0
+    for v, lo, hi, dv in ((sx, 0, W - 1, dx), (sy, 0, H - 1, dy)):
+        if dv > 0:
+            t = min(t, (hi - v) / dv)
+        elif dv < 0:
+            t = min(t, (lo - v) / dv)
+    ex = max(0, min(W - 1, int(round(sx + dx * t))))
+    ey = max(0, min(H - 1, int(round(sy + dy * t))))
+    return ex, ey
+
+
+def draw_tactical_cues(con, game, cam):
+    """Diegetic tactical cues: unseen incoming-fire edge arcs, vehicle turret/hull-down readout, and
+    ghosted floor-below outline when upstairs.  Respects Settings > tactical_cues."""
+    prefs = game.__dict__.get("_prefs") or {}
+    if not prefs.get("tactical_cues", True):
+        return
+    p = game.player
+    m = game.map
+    if p is None or m is None or not p.alive or not p.body.conscious:
+        return
+    VW, VH = _view(con)
+    W, H = min(int(cam.vw * cam.tx), VW), min(int(cam.vh * cam.ty), VH)
+    px, py = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
+    reduce = bool(prefs.get("reduce_motion"))
+
+    # 1. Directional unseen incoming-fire arcs along viewport border
+    sources = []
+    fo = p.ai.get("fired_on")
+    if isinstance(fo, (tuple, list)) and len(fo) >= 3 and game.turn - fo[2] <= 3:
+        sources.append((fo[0], fo[1], game.turn - fo[2], True))
+    for e in game.effects[-12:]:
+        if e.get("kind") == "tracer":
+            sx0, sy0 = int(e["x0"]), int(e["y0"])
+            if max(abs(e["x1"] - px), abs(e["y1"] - py)) <= 12 and max(abs(sx0 - px), abs(sy0 - py)) > 2:
+                if not (m.in_bounds(sx0, sy0) and m.visible[sx0, sy0]):
+                    sources.append((sx0, sy0, 0, False))
+    drawn_dirs = set()
+    pcx, pcy = cam.to_text(px, py)
+    pcx = max(2, min(W - 3, pcx))
+    pcy = max(2, min(H - 3, pcy))
+    for fx, fy, age, direct in sources:
+        if m.in_bounds(fx, fy) and m.visible[fx, fy] and cam.on_screen(fx, fy):
+            continue
+        tx, ty = cam.to_text(fx, fy)
+        hit = _edge_hit(pcx, pcy, tx, ty, W, H)
+        if hit is None:
+            continue
+        ex, ey = hit
+        bucket = (ex // 4, ey // 3)
+        if bucket in drawn_dirs:
+            continue
+        drawn_dirs.add(bucket)
+        fade = 1.0 - 0.25 * age
+        if reduce:
+            fade *= 0.7
+        col = (int(245 * fade), int((90 if direct else 165) * fade), int(55 * fade))
+        bg = (int(55 * fade), int(18 * fade), int(12 * fade))
+        if ex == 0 or ex == W - 1:
+            glyph = "◄" if ex == 0 else "►"
+            for dy in (-1, 0, 1):
+                if 0 <= ey + dy < H:
+                    put(con, ex, ey + dy, glyph if dy == 0 else "│", col, bg if dy == 0 else None)
+        else:
+            glyph = "▲" if ey == 0 else "▼"
+            for dx in (-1, 0, 1):
+                if 0 <= ex + dx < W:
+                    put(con, ex + dx, ey, glyph if dx == 0 else "─", col, bg if dx == 0 else None)
+
+    # 2. Vehicle hull-front / turret-arc ticks and hull-down status
+    v = p.vehicle
+    if v is not None and v.alive and game.__dict__.get("domain", "land") == "land":
+        from .constants import OCTANT_VEC
+        hx, hy = OCTANT_VEC[int(v.facing) % 8]
+        txv, tyv = OCTANT_VEC[int(getattr(v, "turret", v.facing)) % 8]
+        for step in (2, 3):
+            wx, wy = v.x + hx * step, v.y + hy * step
+            if m.in_bounds(wx, wy) and cam.on_screen(wx, wy):
+                sx, sy = cam.to_text(wx, wy)
+                put(con, sx, sy, "·" if step == 2 else arrow_for(hx, hy), (150, 185, 130))
+        if getattr(v, "turret", v.facing) != v.facing or getattr(v.vt, "turret", True):
+            for step in (2, 3, 4):
+                wx, wy = v.x + txv * step, v.y + tyv * step
+                if m.in_bounds(wx, wy) and cam.on_screen(wx, wy):
+                    sx, sy = cam.to_text(wx, wy)
+                    put(con, sx, sy, "·" if step < 4 else "+", (240, 210, 120))
+        # hull-down check: local hull cover or low rise immediately ahead along turret line
+        hull_cov = float(m.pos_cover[v.x, v.y]) if m.in_bounds(v.x, v.y) else 0.0
+        ahead_x, ahead_y = v.x + txv, v.y + tyv
+        ahead_cov = float(m.pos_cover[ahead_x, ahead_y]) if m.in_bounds(ahead_x, ahead_y) else 0.0
+        h_self = float(m.height[v.x, v.y]) if getattr(m, "height", None) is not None and m.in_bounds(v.x, v.y) else 0.0
+        h_ahead = float(m.height[ahead_x, ahead_y]) if getattr(m, "height", None) is not None and m.in_bounds(ahead_x, ahead_y) else h_self
+        hull_down = (hull_cov >= 25 or ahead_cov >= 30 or (h_ahead - h_self >= 0.4 and h_ahead - h_self <= 2.2))
+        if hull_down:
+            tag = " HULL-DOWN "
+            con.print(1, H - 1, tag, fg=(165, 230, 155), bg=(20, 34, 22))
+        elif p.suppression > 15 or any(getattr(e, "vt", None) is not None for e in (p.visible or ())):
+            tag = " HULL EXPOSED "
+            con.print(1, H - 1, tag, fg=(235, 180, 110), bg=(38, 24, 16))
+
+    # 3. Ghosted floor-below cues when upstairs (p.z > 0)
+    pz = getattr(p, "z", 0)
+    if pz > 0 and v is None:
+        b = m.building_at(p.x, p.y, pz)
+        if b is not None:
+            from . import floors
+            rx0, ry0, rx1, ry1 = b[0]
+            for gy in range(max(0, ry0), min(m.h, ry1 + 1)):
+                for gx in range(max(0, rx0), min(m.w, rx1 + 1)):
+                    if not m.explored[gx, gy] or not cam.on_screen(gx, gy):
+                        continue
+                    up = floors.tile_at(m, gx, gy, pz)
+                    dn = floors.tile_at(m, gx, gy, pz - 1)
+                    if dn is None:
+                        continue
+                    uk = up.key if up is not None else ""
+                    dk = dn.key
+                    if uk in ("hole", "stairwell"):
+                        tx, ty = cam.to_text(gx, gy)
+                        put(con, tx, ty, "▼" if uk == "stairwell" else "○", (140, 175, 200))
+                    elif pz == 1 and dk in ("door", "door_open", "stairs", "trapdoor") and uk not in ("upper_window", "loophole"):
+                        tx, ty = cam.to_text(gx, gy)
+                        if (gx, gy) != (p.x, p.y):
+                            put(con, tx, ty, "▫" if dk.startswith("door") else "≡", (105, 125, 145))
+
+
 def draw_player_pointer(con, game, cam):
     """When the view is elsewhere: an arrow at its edge pointing back to you (Home to return)."""
     p = game.player
     px, py = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
     if cam.on_screen(px, py) or not p.alive:
         return
-    W, H = min(int(cam.vw * cam.tx), VIEW_W), min(int(cam.vh * cam.ty), VIEW_H)
+    VW, VH = _view(con)
+    W, H = min(int(cam.vw * cam.tx), VW), min(int(cam.vh * cam.ty), VH)
     sx, sy = W // 2, H // 2
     tx, ty = cam.to_text(px, py)
     dx, dy = tx - sx, ty - sy
@@ -591,8 +724,9 @@ def draw_order_pointer(con, game, cam):
     yd = int(round(d * 2.2 / 50.0) * 50) or 50
     how_far = f"{yd} yd" if (p.has_tool("map") or p.has_tool("compass")) else "that way"
     text = f"{label} - {how_far}"
+    VW, VH = _view(con)
     W, H = int(cam.vw * cam.tx), int(cam.vh * cam.ty)
-    W, H = min(W, VIEW_W), min(H, VIEW_H)
+    W, H = min(W, VW), min(H, VH)
     # the exact spot: marked on your map - or where you can see the place he pointed at; otherwise just the way
     known = p.has_tool("map") is not None or (game.map.in_bounds(x, y) and game.map.visible[x, y])
     if cam.on_screen(x, y) and known:
@@ -764,9 +898,11 @@ def _book(game):
 
 def draw_panel(con, game):
     p = game.player
-    x0 = VIEW_W
-    con.draw_rect(x0, 0, PANEL_W, SCREEN_H, ord(" "), bg=UI_BG)
-    for y in range(SCREEN_H):
+    VW, _VH = _view(con)
+    SH = con.height
+    x0 = VW
+    con.draw_rect(x0, 0, PANEL_W, SH, ord(" "), bg=UI_BG)
+    for y in range(SH):
         con.print(x0, y, "│", fg=(60, 55, 40), bg=UI_BG)
     x = x0 + 2
     wdt = PANEL_W - 3
@@ -1240,7 +1376,7 @@ def draw_panel(con, game):
             con.print(x0 + PANEL_W - 1 - len(st), y, st, fg=col, bg=UI_BG)
             y += 1
     # sector
-    yb = SCREEN_H - 2
+    yb = SH - 2
     if p.has_tool("map"):
         con.print(x, yb, f"{game.sector.name}"[:wdt], fg=UI_DIM, bg=UI_BG)
     else:
@@ -1249,9 +1385,10 @@ def draw_panel(con, game):
 
 
 def draw_log(con, game, scroll=0):
-    y0 = VIEW_H
-    con.draw_rect(0, y0, VIEW_W, LOG_H, ord(" "), bg=(8, 8, 7))
-    con.print(0, y0, "─" * VIEW_W, fg=(60, 55, 40), bg=(8, 8, 7))
+    VW, VH = _view(con)
+    y0 = VH
+    con.draw_rect(0, y0, VW, LOG_H, ord(" "), bg=(8, 8, 7))
+    con.print(0, y0, "─" * VW, fg=(60, 55, 40), bg=(8, 8, 7))
     msgs = list(game.messages)
     from . import icons
     pics = icons.on()
@@ -1268,7 +1405,7 @@ def draw_log(con, game, scroll=0):
         new = arrival((id(mm), mm.turn, mm.count)) if game.turn - mm.turn <= 1 else 0.0   # just in: it slides in, bright
         if new:
             col = tuple(min(255, int(c + 70 * new)) for c in col)
-        for i, line in enumerate(textwrap.wrap(txt, VIEW_W - 1 - lx) or [""]):
+        for i, line in enumerate(textwrap.wrap(txt, VW - 1 - lx) or [""]):
             lines.append((" " * int(round(new * 5)) + (line if i == 0 else "  " + line), col, mm.cat if i == 0 else None))
     scroll = max(0, min(scroll, max(0, len(lines) - (LOG_H - 1))))
     show = lines[max(0, len(lines) - (LOG_H - 1) - scroll): len(lines) - scroll if scroll else None]
@@ -1360,26 +1497,27 @@ class Popup:
             k += 1
         return None
 
-    def layout(self):
+    def layout(self, con=None):
+        VW, VH = _view(con) if con is not None else (VIEW_W, VIEW_H)
         w = self.width or max([len(self.title) + 4, 30 if self.pic else 0] + [len(o[0]) + 6 for o in self.options] +
                               [len(l[0]) + 3 for l in self.lines] + [len(self.display_footer()) + 3])
         if not self.width and self.row_keys():
             from .kitstrip import ROW_W
             w += ROW_W + 1                  # (room for the thing itself before its name)
-        w = min(w, VIEW_W - 4)
-        max_rows = VIEW_H - 6
+        w = min(w, VW - 4)
+        max_rows = VH - 6
         pics = self.pic_rows()
         body = pics + len(self.lines) + max(1, len(self.indices()))
         h = min(max_rows, body) + 2 + (1 if self.display_footer() else 0)
         ax, ay = self.anchor
         # prefer to the right of the anchor, with a gap for the connector
-        if ax + 3 + w < VIEW_W:
+        if ax + 3 + w < VW:
             x = ax + 3
         elif ax - 3 - w >= 0:
             x = ax - 3 - w
         else:
-            x = max(0, min(VIEW_W - w, ax - w // 2))
-        y = max(0, min(VIEW_H - h, ay - 2))
+            x = max(0, min(VW - w, ax - w // 2))
+        y = max(0, min(VH - h, ay - 2))
         self.rect = (x, y, w, h)
         return self.rect
 
@@ -1415,10 +1553,11 @@ class Popup:
 
 
 def draw_popup(con, pop: Popup):
-    x, y, w, h = pop.layout()
+    VW, VH = _view(con)
+    x, y, w, h = pop.layout(con)
     ax, ay = pop.anchor
     # connector from the anchor to the box edge
-    if 0 <= ax < VIEW_W and 0 <= ay < VIEW_H:
+    if 0 <= ax < VW and 0 <= ay < VH:
         edge_x = x if x > ax else x + w - 1
         ty = max(y + 1, min(y + h - 2, ay))
         step = 1 if edge_x > ax else -1
@@ -1492,13 +1631,14 @@ def draw_popup(con, pop: Popup):
 
 def draw_tooltip(con, anchor, lines, title=None):
     """A small box pointing at a map tile."""
+    VW, VH = _view(con)
     ax, ay = anchor
-    w = min(VIEW_W - 2, max([len(t) for t, _ in lines] + [len(title or "") + 2]) + 2)
+    w = min(VW - 2, max([len(t) for t, _ in lines] + [len(title or "") + 2]) + 2)
     h = len(lines) + 2
-    x = ax + 2 if ax + 2 + w < VIEW_W else ax - 2 - w
+    x = ax + 2 if ax + 2 + w < VW else ax - 2 - w
     y = ay - h - 1 if ay - h - 1 >= 0 else ay + 2
-    if y + h > VIEW_H:
-        y = max(0, VIEW_H - h)
+    if y + h > VH:
+        y = max(0, VH - h)
     x = max(0, x)
     # leader line
     lx = x if x > ax else x + w - 1
@@ -1517,9 +1657,10 @@ def draw_look_tooltip(con, anchor, lines, title=None, art=(), pic=None, pics=(),
     """The look tooltip: what a look shows, with the thing itself drawn above the words that say it.
     `items` is a set of things lying there (a pile, what shows on a body): drawn as a strip of blocks."""
     from . import icons, kitstrip
+    VW, VH = _view(con)
     pic_list = list(pics) or ([(pic, 26, 6)] if pic and icons.on() else [])
     pic_rows = sum(min(10, max(2, h)) + 1 for _k, _w, h in pic_list) if icons.on() else 0
-    strip_w = min(40, VIEW_W - 4)
+    strip_w = min(40, VW - 4)
     strip_rows = kitstrip.height(items, strip_w, max_rows=9) if items else 0
     if strip_rows:
         strip_w = max(tx + tw for _i, _t, tx, _y, tw, _h in kitstrip.tiles(items, strip_w, max_rows=9)[0])
@@ -1529,12 +1670,12 @@ def draw_look_tooltip(con, anchor, lines, title=None, art=(), pic=None, pics=(),
     ax, ay = anchor
     rows = [(t, c) for t, c in art if t]
     wide = max([len(t) for t, _ in rows] + [30 if pic_rows > strip_rows + 1 else 1] + [strip_w if strip_rows else 1])
-    w = min(VIEW_W - 2, max([len(t) for t, _ in lines] + [len(title or "") + 2] + [wide + 2]))
+    w = min(VW - 2, max([len(t) for t, _ in lines] + [len(title or "") + 2] + [wide + 2]))
     h = len(lines) + len(rows) + pic_rows + 2 + (1 if rows and not pic_rows else 0) + (1 if pic_list else 0)
-    x = ax + 2 if ax + 2 + w < VIEW_W else ax - 2 - w       # (... and the rule under the pictures)
+    x = ax + 2 if ax + 2 + w < VW else ax - 2 - w       # (... and the rule under the pictures)
     y = ay - h - 1 if ay - h - 1 >= 0 else ay + 2
-    if y + h > VIEW_H:
-        y = max(0, VIEW_H - h)
+    if y + h > VH:
+        y = max(0, VH - h)
     x = max(0, x)
     lx = x if x > ax else x + w - 1
     con.print(ax + (1 if lx > ax else -1), ay, "·", fg=UI_FRAME)

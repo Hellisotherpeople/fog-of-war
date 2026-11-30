@@ -308,10 +308,19 @@ class Support:
             return
         rng = g.rng
         a = g.soldier_at.get((x, y))
-        if a is not None and a.alive:
+        if a is None:
+            # Also catch soldiers exposed on open roofs or parapets
+            from .floors import tile_at as _ftile
+            for (ux, uy, uz), o in (getattr(g, "soldier_at_z", None) or {}).items():
+                if (ux, uy) == (x, y) and uz > 0 and o.alive:
+                    fd = _ftile(m, x, y, uz)
+                    if fd is not None and fd.key in ("roof_slate", "parapet"):
+                        a = o
+                        break
+        if a is not None and a.alive and a.z >= 0:
             st = 2 if a.downed else a.stance
             chance = {0: 0.55, 1: 0.45, 2: 0.4}[st] * (1 - m.pos_cover[x, y] / 140)
-            if T.FLOOR[m.t[x, y]] or T.TALL[m.t[x, y]]:
+            if a.z == 0 and (T.FLOOR[m.t[x, y]] or T.TALL[m.t[x, y]]):
                 chance *= 0.35    # roofs and canopy
             if rng.random() < chance:
                 hit_actor(g, a, dmg * 0.6, "gunshot", None, f"{ac.at.name} gunfire")
@@ -319,10 +328,9 @@ class Support:
         if v is not None and not v.dead:
             hit_vehicle(g, v, pen or 12, dmg, x, y, None, f"{ac.at.name} cannon", kind="ap" if pen else "bullet",
                         face=3)
-        # suppression everywhere near the line
-        pos, actors = g.actor_array()
-        for k, o in enumerate(actors):
-            if abs(o.x - x) <= 2 and abs(o.y - y) <= 2:
+        # suppression everywhere near the line (cellars are sheltered)
+        for o in g.near(x, y, 2):
+            if o.z >= 0:
                 o.suppression = min(100.0, o.suppression + 6)
         if rng.random() < 0.3:
             m.blood[x, y] = m.blood[x, y]

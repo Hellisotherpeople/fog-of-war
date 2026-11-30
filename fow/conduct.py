@@ -48,8 +48,10 @@ def migrate(game):
 def _observers(game, source, point):
     p = game.player
     radius = min(25, game.view_range_cache)
+    sz = getattr(source, "z", 0)
     return [a.id for a in game.actors if a is not p and a.side == p.side and a.active and not a.downed
-            and not a.ai.get('civilian') and distance(a.pos, source.pos) <= radius
+            and not a.ai.get('civilian') and ((a.z < 0) == (sz < 0))
+            and distance(a.pos, source.pos) <= radius
             and distance(a.pos, point) <= radius
             and los_clear(game, a.x, a.y, source.x, source.y) and los_clear(game, a.x, a.y, *point)]
 
@@ -74,7 +76,13 @@ def attack(game, source, point=None, target=None, *, controlled=False, evidence=
     event = evidence
     if event is None and mine:
         point = point or source.pos
-        target = target or game.soldier_at.get(point) or game.vehicle_at.get(point)
+        if target is None:
+            sz = getattr(source, "z", 0)
+            target = game.actor_at(*point, sz)
+            if target is None or target is source:
+                target = next((o for (ox, oy, oz), o in (getattr(game, "soldier_at_z", None) or {}).items()
+                               if (ox, oy) == tuple(point) and o is not source and o.alive), None) or \
+                    game.soldier_at.get(point) or game.vehicle_at.get(point)
         controlled = controlled or source is p
         friendly = (target is not None and target is not p and target is not p.vehicle
                     and (target.side == p.side or target.ai.get('civilian'))

@@ -442,18 +442,57 @@ def book(game) -> list:
                         text="You're absent without leave. Report yourself to the adjutant or the port director.",
                         reward="a stoppage of pay, not the stockade", penalty="arrest: the stockade, then company "
                         "punishment", urgent=True, point=None))
-    # your unit's orders, as your leader gives them
+    # your unit's orders, as your leader gives them — plus company & platoon objectives in the chain
     sq = p.squad
     if sq is not None and not sq.player_led and sq.leader is not None and not sq.leader.is_player and \
             game.sector is not None:
         w = squad_words(game, sq)
         if w["text"]:
-            out.append(dict(key="squad", who=f"{sq.leader.full_name}, your {sq.leader.role_name.lower()}",
+            out.append(dict(key="squad", echelon="squad",
+                            who=f"{sq.leader.full_name}, your {sq.leader.role_name.lower()}",
                             how=_route(game, sq.leader), text=w["text"], gist=w["goal"], detail=w["detail"],
                             say=w["say"], issued=w["issued"], due=None,
                             reward="the section's opinion of you; merit for ground taken",
                             penalty="leave the fight without authority and it's desertion", urgent=False,
                             point=w["point"], authority=sq.leader.rank))
+    # Multi-echelon operational picture: platoon & company objectives alongside the section's immediate task
+    if sq is not None and game.sector is not None and game.map is not None:
+        from . import plan as _plan
+        f = getattr(sq, "formation", None)
+        plt = f if (f is not None and f.echelon == "platoon") else None
+        coy = (plt.parent if plt is not None else f)
+        while coy is not None and coy.echelon not in ("company", "battalion"):
+            coy = coy.parent
+        pl, role = _plan.for_squad(game, sq)
+        if plt is not None and plt.commander is not p:
+            p_objs = []
+            for s2 in plt.squads:
+                if s2.gone or s2.order.obj is None or not 0 <= s2.order.obj < len(game.map.objectives):
+                    continue
+                ob2 = game.map.objectives[s2.order.obj]
+                if ob2 not in p_objs:
+                    p_objs.append(ob2)
+            if p_objs:
+                ob0 = p_objs[0]
+                verb = "Hold" if believed_owner(game, ob0) == p.side else "Take"
+                p_txt = f"{plt.short}: {verb.lower()} {ob0.name}" + (
+                    f" and support {p_objs[1].name}" if len(p_objs) > 1 else "") + "."
+                out.append(dict(key="echelon:platoon", echelon="platoon",
+                                who=f"{plt.short} ({plt.commander_label()})",
+                                how="platoon orders", text=p_txt, gist=p_txt, issued=None, due=None,
+                                reward="platoon cohesion and ground taken", penalty="-", urgent=False,
+                                point=(ob0.x, ob0.y, f"{verb} {ob0.name}"), authority=7))
+        if pl is not None and pl.get("main") is not None and plan_current(game, pl):
+            mi = _plan._index(game).get(pl["main"])
+            mob = game.map.objectives[mi] if mi is not None and 0 <= mi < len(game.map.objectives) else None
+            if mob is not None:
+                coy_name = coy.short if coy is not None else "Company"
+                c_txt = f"{coy_name} plan: {_plan.brief(game, pl, sq)}"
+                out.append(dict(key="echelon:company", echelon="company",
+                                who=f"{coy_name} ({coy.commander_label()})" if coy is not None else "Company HQ",
+                                how="company operation order", text=c_txt, gist=f"Company main effort: {mob.name}",
+                                issued=None, due=None, reward="sector control and campaign advance", penalty="-",
+                                urgent=False, point=(mob.x, mob.y, f"Company effort: {mob.name}"), authority=10))
     cmd = game.command
     if cmd.billet is not None or (sq is not None and sq.player_led):
         from . import plan as _plan
@@ -467,7 +506,8 @@ def book(game) -> list:
             if ob is not None:
                 text, point = f"Take {ob.name}.", (ob.x, ob.y, f"Take {ob.name}")
         if text:
-            out.append(dict(key="command", who="battalion" if cmd.billet is not None else "company",
+            out.append(dict(key="command", echelon="battalion" if cmd.billet is not None else "company",
+                            who="battalion" if cmd.billet is not None else "company",
                             how="the battalion net" if p.has_tool("radio") else "a runner",
                             text=text, detail=detail, gist=text.split(". ")[0],
                             issued=None, due=None, reward="a reported contribution to the operation",
@@ -486,15 +526,26 @@ def book(game) -> list:
     if field and field.get("sector") == (game.sector.x, game.sector.y):
         edge = field.get("edge")
         pt = exit_point(game, edge) if edge else field.get("point")
-        out.append(dict(key="field", who=field["who"], how="headquarters orders", text=field["text"],
+        out.append(dict(key="field", echelon="hq", who=field["who"], how="headquarters orders", text=field["text"],
                         issued=field["issued"], due=None, reward="carry out headquarters' instructions", penalty="-",
                         urgent=True, point=pt, authority=field["authority"], reason=field["reason"]))
-    # the medevac, if you called one
-    from .medevac import order_line
+    # medical evacuation / urgent medical care when badly wounded
+    from .medevac import order_line, needs_medical_attention, critical_wounds, care_target
     mv = order_line(game)
     if mv:
-        out.insert(0, dict(key="medevac", who="the battalion aid post", how="the radio", text=mv, issued=None,
-                           due=None, reward="a hospital bed", penalty="-", urgent=True, point=None))
+        out.insert(0, dict(key="medevac", echelon="medical", who="the battalion aid post", how="the radio",
+                           text=mv, issued=game.turn, due=None, reward="evacuation and a hospital bed",
+                           penalty="bleed out on the field", urgent=True, point=None, authority=15))
+    elif needs_medical_attention(game):
+        pt = care_target(game)
+        crit = critical_wounds(game)
+        where = pt[2] if pt is not None else "get a dressing on and find a medic"
+        out.insert(0, dict(key="medical", echelon="medical",
+                           who="your own body (medical emergency)" if crit else "medical discipline",
+                           how="wounds", text=f"Badly wounded: {where}.",
+                           gist="Seek medical attention", issued=game.turn if crit else None, due=None,
+                           reward="live to fight another day", penalty="bleed out or collapse from shock",
+                           urgent=True, point=pt, authority=15 if crit else 6))
     return _prioritize(game, out)
 
 
@@ -512,8 +563,8 @@ def issuer_rank(game, task):
 
 def _supports(game, order, primary):
     """Local execution of a mission is allowed; a different destination is not a new mission."""
-    if order['key'] == 'conduct':
-        return True  # ceasing friendly fire and aiding comrades always supports duty
+    if order['key'] in ('conduct', 'medical', 'medevac', 'echelon:platoon', 'echelon:company'):
+        return True  # ceasing friendly fire, saving your life, and higher-echelon context always stand alongside duty
     if order["key"] in ("personnel", "intelligence") or order["key"].startswith("contact:"):
         from .debrief import release_allowed
         return release_allowed(game)
@@ -556,26 +607,34 @@ def _prioritize(game, out):
         return out
     from .data.ranks import COMMAND_LEVEL
     for o in out:
-        o.setdefault("authority", 8 if o["key"] in ("medevac", "liberty", "awol") else 3)
-        o["authority_name"] = ("unit discipline" if o['key'] == 'conduct' else
+        o.setdefault("authority", 8 if o["key"] in ("medevac", "medical", "liberty", "awol") else 3)
+        o.setdefault("echelon", "medical" if o["key"] in ("medevac", "medical") else
+                     "squad" if o["key"] == "squad" else
+                     "company" if o["key"] in ("command", "mission") else "personal")
+        o["authority_name"] = ("medical emergency" if o["key"] in ("medevac", "medical") else
+                               "unit discipline" if o['key'] == 'conduct' else
                                "service visit" if o["key"].startswith("contact:") else
                                "reporting procedure" if o["key"] in ("personnel", "intelligence") else
+                               o["echelon"] if o["key"].startswith("echelon:") else
                                COMMAND_LEVEL.get(o["authority"], "section"))
+    med_urgent = next((o for o in out if o["key"] in ("medevac", "medical") and o["authority"] >= 15), None)
     mission = next((o for o in out if o["key"] == "mission"), None)
     directives = [o for o in out if o["key"] in ("mission", "base", "field")]
-    primary = mission
+    primary = med_urgent or mission
     if primary is None and directives:
         primary = max(directives, key=lambda o: (o["authority"], o["issued"] or 0))
-    if primary is not None:
+    if primary is not None and primary is not med_urgent:
         # Only an actual received order can supersede the briefing, never the generic side AI's target.
         for o in sorted(out, key=lambda o: o["issued"] or 0):
-            if o["key"] in ("squad", "command", "medevac", "liberty", "awol"):
+            if o["key"] in ("squad", "command", "medevac", "medical", "liberty", "awol",
+                            "echelon:platoon", "echelon:company"):
                 continue
             if o["authority"] >= primary["authority"] and (o["issued"] or 0) > (primary["issued"] or 0):
                 primary = o
-    else:
-        tasks = [o for o in out if o["key"] not in ("squad", "command")]
-        primary = min(tasks or out, key=lambda o: (-o["authority"], not o["urgent"], o["due"] or 10 ** 12))
+    elif primary is None:
+        tasks = [o for o in out if o["key"] not in ("squad", "command", "echelon:platoon", "echelon:company")]
+        fallback = [o for o in out if not o["key"].startswith("echelon:")] or out
+        primary = min(tasks or fallback, key=lambda o: (-o["authority"], not o["urgent"], o["due"] or 10 ** 12))
     protected = bool(directives)
     for o in out:
         o["governing"] = o is primary

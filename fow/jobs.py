@@ -596,14 +596,18 @@ def _shells(game, a, v):
     if crate is not None:
         if v.near(a.x, a.y) > 1:
             return _beside(game, a, v)
-        n = min(MT.shells_short(v), (crate.data or {}).get("rounds", MT.CRATE_ROUNDS))
-        if a.invent.hands is crate:
-            a.invent.hands = None
-        else:
-            a.remove_item(crate)
+        have = int((crate.data or {}).get("rounds", MT.CRATE_ROUNDS))
+        n = min(MT.shells_short(v), have)
         if n <= 0:
             return 100
         MT._load_rounds(v, n)
+        rem = have - n
+        if rem > 0:
+            crate.data = dict(crate.data or {}, rounds=rem)
+        elif a.invent.hands is crate:
+            a.invent.hands = None
+        else:
+            a.remove_item(crate)
         v.ai["handed_by_player"] = v.ai.get("handed_by_player", 0) + n
         game.msg(f"You pass {n} rounds up to the loader, one at a time.", "good")
         return int(n * MT.STOW_TIME * 1.5 * 100)
@@ -614,11 +618,15 @@ def _shells(game, a, v):
     if tr.near(a.x, a.y) > 1:
         return _beside(game, a, tr)
     from .entities import Item
+    take = min(MT.CRATE_ROUNDS, int(tr.ai.get("cargo", 0)))
+    if take <= 0:
+        return None
     it = Item("shell_crate")
-    it.data = dict(rounds=MT.CRATE_ROUNDS)
+    it.data = dict(rounds=take)
+    it.where = "carried"
     a.invent.hands = it
-    tr.ai["cargo"] = max(0, tr.ai["cargo"] - MT.CRATE_ROUNDS)
-    game.msg("The driver swings a crate of shells down into your arms. It's heavy.", "info")
+    tr.ai["cargo"] = max(0, tr.ai["cargo"] - take)
+    game.msg(f"The driver swings a crate of {take} shells down into your arms. It's heavy.", "info")
     return 300
 
 
@@ -771,12 +779,34 @@ def _do_task(game, a, vis, sq, near_enemy, t):
     if k == "wire" and pt is not None:
         if _dist(a, *pt) > 1:
             return _go(game, a, *pt, stance=1)
+        from . import tiles as T
+        m = game.map
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                wx, wy = pt[0] + dx, pt[1] + dy
+                if m.in_bounds(wx, wy) and T.DEFS[int(m.t[wx, wy])].key == "wire" and _dist(a, wx, wy) <= 1:
+                    c = A.cut_wire(game, a, wx, wy)
+                    if c:
+                        return c
         return ai.engineer_act(game, a, vis, sq)
     if k == "charge":
+        ch = next((i for i in a.inv if i.functional and i.t.kind == "explosive" and i.t.charge != "mine"), None)
+        if ch is not None and pt is not None:
+            if _dist(a, *pt) > 1:
+                return _go(game, a, *pt, stance=1)
+            c = A.place_charge(game, a, ch, pt[0], pt[1])
+            if c:
+                a.ai["last_charge"] = game.turn
+                return c
         return ai.engineer_act(game, a, vis, sq)
     if k in ("relay", "rally"):
         if where is not None and _dist(a, *where) > 1:
             return _go(game, a, *where)
+        if k == "rally" and who is not None and who.alive:
+            who.suppression = max(0.0, who.suppression - 25.0)
+            who.morale = min(100.0, who.morale + 18.0)
+            a.say("Steady! On your feet — we're right here!", game.turn, 3)
+            return 120
         return 100 if k == "rally" else None
     return None
 
@@ -888,16 +918,201 @@ def _hand_back(game, sig, why):
     return 100
 
 
+def _medical_care(game, a, vis, near_enemy):
+    """Autopilot self-care and seeking proper medical attention when badly wounded."""
+    from . import actions as A, medical as MED, medevac as MV
+    b = a.body
+    # 1. Stop bleeding / dress / splint / morphine yourself first if carrying supplies
+    if MED.can_help(game, a, a) and (b.bleed_rate() > 0.8 or near_enemy > 10 or a.downed):
+        c = A.treat(game, a, a)
+        if c:
+            card(game, "aid", "Treating your own wounds")
+            return c
+    # 2. Critically wounded or downed with a radio near: call stretcher-bearers automatically
+    if (a.downed or MV.critical_wounds(game)) and MV.can_call(game)[0]:
+        c = MV.request(game)
+        if c:
+            card(game, "aid", "Calling stretcher-bearers on the radio")
+            return c
+    if a.downed or a.ai.get("aid_wait", -1) > game.turn:
+        return None
+    # 3. Move to the nearest friendly medic or aid station
+    pt = MV.care_target(game)
+    if pt is None:
+        return None
+    if _dist(a, pt[0], pt[1]) > 1:
+        c = _go(game, a, pt[0], pt[1], stance=1)
+        if c:
+            card(game, "aid", pt[2], pt[:2])
+            return c
+        return None
+    # 4. Arrived beside a medic or at an aid station: receive treatment
+    medics = [m for m in game.near(a.x, a.y, 2, a.side) if m is not a and m.active and not m.downed and
+              m.role in ("medic", "surgeon") and MED.can_help(game, m, a)]
+    if medics:
+        c = MED.treat(game, medics[0], a)
+        if c:
+            card(game, "aid", f"Being treated by {medics[0].rank_short} {medics[0].last_name}")
+            return c
+    if MED.at_aid_post(game, a):
+        card(game, "aid", "Resting at the aid station for treatment")
+        return 100
+    return None
+
+
+def _enlist_act(game, a, ms):
+    """Carry out every stage of the First Hour ('enlist') automatically under autopilot."""
+    from . import actions as A
+    stage = ms.get("stage")
+    m = game.map
+    if stage == "issue":
+        # Pick up issued rifle/kit from the stores table and wield the rifle
+        pts = [(xy, its) for xy, its in m.items.items() if its and max(abs(xy[0] - a.x), abs(xy[1] - a.y)) <= 20]
+        if pts:
+            xy, its = min(pts, key=lambda kv: abs(kv[0][0] - a.x) + abs(kv[0][1] - a.y))
+            if (a.x, a.y) != xy:
+                c = _go(game, a, xy[0], xy[1])
+                if c:
+                    card(game, "orders", "Drawing kit from the stores table", xy)
+                    return c
+            for it in list(its):
+                c = A.pickup(game, a, it)
+                if c:
+                    if it.t.kind == "gun" and a.weapon is None:
+                        A.wield(game, a, it)
+                    card(game, "orders", f"Picking up {it.t.name}")
+                    return c
+        if a.weapon is None:
+            gun = next((i for i in a.inv if i.t.kind == "gun" and i.functional), None)
+            if gun is not None:
+                return A.wield(game, a, gun) or 100
+        card(game, "orders", "Signing for your kit at the stores table")
+        return 100
+    if stage == "range" and ms.get("board"):
+        bx, by = ms["board"]
+        w = a.weapon
+        if w is None or w.t.kind != "gun":
+            gun = next((i for i in a.inv if i.t.kind == "gun" and i.functional), None)
+            if gun is not None:
+                return A.wield(game, a, gun) or 100
+            return None
+        d = max(abs(a.x - bx), abs(a.y - by))
+        if d > 10:
+            c = _go(game, a, bx, by)
+            if c:
+                card(game, "orders", "Moving to the zeroing board", (bx, by))
+                return c
+        if w.loaded <= 0:
+            c = A.reload(game, a)
+            if c:
+                return c
+        card(game, "orders", "Zeroing rifle on the board", (bx, by))
+        return A.fire(game, a, bx, by) or 100
+    if stage == "report":
+        nco = next((o for o in game.actors if o.id == ms.get("nco") and o.alive), None)
+        if nco is not None and _dist(a, nco.x, nco.y) > 2:
+            c = _go(game, a, nco.x, nco.y)
+            if c:
+                card(game, "orders", f"Reporting to {nco.rank_short} {nco.last_name}", (nco.x, nco.y))
+                return c
+        card(game, "orders", "Reporting to the sergeant")
+        return 100
+    if stage == "patrol" and ms.get("patrol"):
+        px, py = ms["patrol"]
+        if _dist(a, px, py) > 2:
+            c = _go(game, a, px, py, stance=1)
+            if c:
+                card(game, "orders", "Walking the patrol line", (px, py))
+                return c
+        return 100
+    return None
+
+
+def _mission_act(game, a, vis, ms, nav, key, sig):
+    """Carry out mission/field interactions on arrival (sabotage, steal, collect, edge travel, away)."""
+    from . import actions as A
+    kind, stage = ms.get("kind"), ms.get("stage")
+    # Sector-edge travel (return/exfil/mission sector/field visit)
+    edge = None
+    if key == "field":
+        edge = (game.__dict__.get("field_order") or {}).get("edge")
+    elif nav is not None:
+        lbl = str(nav[2])
+        if lbl.startswith("Return toward"):
+            edge = ms.get("home") or game.home_edge(a.side)
+        elif lbl == "Return to the mission sector":
+            from .base import _next_edge
+            sector = ms.get("_start_sector", game.sector)
+            edge = _next_edge(game, (sector.x, sector.y))
+    if edge is not None and nav is not None and _dist(a, nav[0], nav[1]) <= 2:
+        if hasattr(game, "travel"):
+            try:
+                game.travel(edge)
+                return 100
+            except Exception:
+                pass
+        return _hand_back(game, sig, f"At the sector edge ({nav[2]}): Enter to cross.")
+    if kind == "agent" and stage == "away":
+        brain = game.brains[a.side]
+        from . import ai
+        mp = brain.flee if brain.flee is not None else brain.home
+        if mp is not None:
+            st = ai.best_step(game, a, [(mp, 1.0)], exposure_w=2.5)
+            c = ai.do_step(game, a, st)
+            if c:
+                card(game, "orders", "Breaking contact and relocating")
+                return c
+        return None
+    if stage == "steal" and ms.get("doc"):
+        m = game.map
+        for dx in range(-2, 3):
+            for dy in range(-2, 3):
+                nx, ny = a.x + dx, a.y + dy
+                if not m.in_bounds(nx, ny):
+                    continue
+                for it in list(m.items_at(nx, ny)):
+                    if it.tid == ms["doc"] or it.t.tool in ("document", "orders", "map"):
+                        if (nx, ny) != (a.x, a.y):
+                            return _go(game, a, nx, ny)
+                        return A.pickup(game, a, it) or 100
+    if stage in ("plant", "destroy") and nav is not None and _dist(a, nav[0], nav[1]) <= 2:
+        ch = next((i for i in a.inv if i.functional and i.t.kind == "explosive" and i.t.charge != "mine"), None)
+        if ch is not None:
+            if _dist(a, nav[0], nav[1]) > 1:
+                return _go(game, a, nav[0], nav[1], stance=1)
+            c = A.place_charge(game, a, ch, nav[0], nav[1])
+            if c:
+                a.ai["last_charge"] = game.turn
+                card(game, "orders", "Setting demolition charge", nav[:2])
+                return c
+    if stage == "collect" and ms.get("dz"):
+        m = game.map
+        for dx in range(-3, 4):
+            for dy in range(-3, 4):
+                nx, ny = a.x + dx, a.y + dy
+                if m.in_bounds(nx, ny) and m.items_at(nx, ny):
+                    if (nx, ny) != (a.x, a.y):
+                        return _go(game, a, nx, ny)
+                    return A.pickup(game, a, m.items_at(nx, ny)[0]) or 100
+    if kind == "agent" and stage in ("dz", "send", "photo", "find") and nav is not None and _dist(a, nav[0], nav[1]) <= 2:
+        return _hand_back(game, sig, f"Arrived at {nav[2]} — ready for your action.")
+    return None
+
+
 def _own_order(game, a, vis, sq, near_enemy, o):
     """The active order, when it has a place or a job of its own (not a superior's task, not the section's
     order): carried out as far as a man can without you, and handed back where it needs you."""
     if o is None or o.get("task") is not None:
         return None
     key = o["key"]
+    if key == "medical":
+        c = _medical_care(game, a, vis, near_enemy)
+        if c:
+            return c
     c = _fire_mission(game, a, o)                 # (a mortarman's share of the platoon's fire mission)
     if c:
         return c
-    if key in ("squad", "command", "fire", "conduct", "medevac"):
+    if key in ("squad", "command", "fire", "conduct", "medevac", "echelon:platoon", "echelon:company"):
         if key == "medevac" and not vis:
             card(game, "aid", "Waiting where you are for the stretcher party")
             return 100
@@ -907,6 +1122,12 @@ def _own_order(game, a, vis, sq, near_enemy, o):
     pressed = a.suppression > 20 or game.turn - a.hit_turn < 8 or (vis and near_enemy <= 25)
     if pressed:
         return None                               # (with the enemy on him he fights first)
+    # First Hour ('enlist') runs seamlessly under autopilot
+    ms = game.__dict__.get("mission") or {}
+    if key == "mission" and ms.get("kind") == "enlist":
+        c = _enlist_act(game, a, ms)
+        if c:
+            return c
     from .orders import navigation, execution_signature
     try:
         sig = execution_signature(game)
@@ -917,8 +1138,21 @@ def _own_order(game, a, vis, sq, near_enemy, o):
     if key == "service" and (a.ai.get("service_order") or {}).get("kind") == "repair":
         v = service_vehicle(game, a)
         return _own_vehicle(game, a, v, vis, near_enemy) if v is not None else None
-    # ---- the adjutant's guard: to the post, and stand it until the relief comes
+    # ---- the adjutant's guard & supply runs
     bo = game.__dict__.get("base_order") if key == "base" else None
+    if bo and bo.get("kind") == "supply_run" and bo.get("stage") != "done" and a.vehicle is None:
+        tr = next((v for v in game.vehicles if v.id == bo.get("truck") and not v.dead), None)
+        if tr is not None:
+            if tr.near(a.x, a.y) > 1:
+                c = _beside(game, a, tr)
+                if c:
+                    card(game, "orders", f"Going to board {tr.vt.name}", (tr.x, tr.y))
+                    return c
+            from . import actions as A
+            c = A.enter_vehicle(game, a, tr)
+            if c:
+                card(game, "orders", f"Boarding {tr.vt.name} for supply run")
+                return c
     if bo and bo.get("kind") == "guard" and bo.get("stage") != "done" and \
             tuple(bo.get("sector") or ()) == (game.sector.x, game.sector.y):
         post = tuple(bo["post"])
@@ -945,6 +1179,20 @@ def _own_order(game, a, vis, sq, near_enemy, o):
                                          f"{who.him} is yours to say.")
         return None
     nav = navigation(game)
+    if waits and nav is not None and _dist(a, nav[0], nav[1]) > 4:
+        game.__dict__.pop("_job_waits", None)
+        waits = False
+    if key in ("mission", "field") and not waits:
+        if nav is not None and _dist(a, nav[0], nav[1]) > 2:
+            c = _go(game, a, nav[0], nav[1])
+            if c:
+                card(game, "orders", f"Your orders: {nav[2]}", nav[:2])
+                return c
+            return None
+        c = _mission_act(game, a, vis, ms, nav, key, sig)
+        if c:
+            return c
+        return None
     if nav is None or waits:
         return None
     if _dist(a, nav[0], nav[1]) > 2:

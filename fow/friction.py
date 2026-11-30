@@ -135,8 +135,8 @@ def receive(game, sq, job) -> bool:
     last = (cmd.refused.get(sq.id, -999) if cmd is not None else -999)
     if suicidal and game.turn - last > 120 and \
             rng.random() < 0.45 + strain * 0.3 - competence * 0.06 and trust < 0.35:
-        job["friction"] = phrase(rng, ld.nation, "balk") if lang(ld.nation) != "en" else \
-            rng.choice(BALK.get(ld.nation, BALK["usa"]))
+        job["friction"] = rng.choice(BALK[ld.nation]) if ld.nation in BALK else \
+            (phrase(rng, ld.nation, "balk") if lang(ld.nation) != "en" else rng.choice(BALK["usa"]))
         job["refused"] = True
         if cmd is not None:
             cmd.refused[sq.id] = game.turn
@@ -147,7 +147,7 @@ def receive(game, sq, job) -> bool:
         changed = False
         if kind in ("attack", "assault") and low_on_ammo(sq):
             job["order"].kind = "attack"
-            job["order"].mod = dict(getattr(job["order"], "mod", None) or {}, fire=1.25, exposure=1.1,
+            job["order"].mod = dict(getattr(job["order"], "mod", None) or {}, fire=1.25, exposure=1.25,
                                     spread=1.1)
             job["order"].roe = "return"
             changed = True
@@ -157,12 +157,12 @@ def receive(game, sq, job) -> bool:
                 cover = _cover_toward(game, sq)
                 if cover is not None and rng.random() < 0.55:
                     job["order"].mod = dict(getattr(job["order"], "mod", None) or {}, spread=1.2,
-                                            exposure=0.9)
+                                            exposure=1.45, cover_way=cover)
                     job["order"].radius = max(4, job["order"].radius - 2)
                     changed = True
         if changed:
-            job["friction"] = phrase(rng, ld.nation, "suggest") if lang(ld.nation) != "en" else \
-                rng.choice(SUGGEST.get(ld.nation, SUGGEST["usa"]))
+            job["friction"] = rng.choice(SUGGEST[ld.nation]) if ld.nation in SUGGEST else \
+                (phrase(rng, ld.nation, "suggest") if lang(ld.nation) != "en" else rng.choice(SUGGEST["usa"]))
             job["improvised"] = True
         return True
     # 3b. yes, sir - and no heart in it: a leader with no nerve left goes through the motions

@@ -17,6 +17,9 @@ class Template:
             setattr(self, k, v() if callable(v) and not isinstance(v, type) else v)
         for k, v in kw.items():
             setattr(self, k, v)
+        yrs = getattr(self, "years", None)
+        if isinstance(yrs, tuple) and len(yrs) == 2 and isinstance(yrs[1], int) and yrs[1] < 1950:
+            self.years = (yrs[0], yrs[1] + 0.999)
 
     def get(self, key, default=None):
         return getattr(self, key, default)

@@ -60,7 +60,9 @@ fn _fow_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<routes::DistanceField>()?;
     m.add_class::<spatial::SpatialIndex>()?;
     m.add_function(wrap_pyfunction!(sight::sight_lines, m)?)?;
+    m.add_function(wrap_pyfunction!(sight::sound_attenuation, m)?)?;
     m.add_function(wrap_pyfunction!(smoke::diffuse, m)?)?;
+    m.add_function(wrap_pyfunction!(smoke::env_scan, m)?)?;
     m.add_function(wrap_pyfunction!(movement::step_scores, m)?)?;
     m.add_function(wrap_pyfunction!(lighting::light_mask, m)?)?;
     #[cfg(feature = "gpu")]

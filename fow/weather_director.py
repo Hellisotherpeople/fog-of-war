@@ -83,8 +83,12 @@ def stand_to(game, hour: int) -> None:
             woke += 1
         a.stance = 1 if dawn else a.stance
         a.ai["stand_to"] = game.turn + 900
-    game.msg("Stand-to: the section is up, weapons off the ground, watching the light." if dawn else
-             "Stand-to at last light. Sentries out; the rest stand by their weapons.", "info")
+    from_billet = p.squad is not None and p.squad.rep.pop("lull_stage", None) == "rest"
+    if from_billet and dawn:
+        game.msg("Out of the billet into the grey mist: stand-to. Weapons off the ground, watching the light.", "info")
+    else:
+        game.msg("Stand-to: the section is up, weapons off the ground, watching the light." if dawn else
+                 "Stand-to at last light. Sentries out; the rest stand by their weapons.", "info")
     if woke:
         game.msg(f"{woke} men shaken awake for it.", "info")
     from . import diary

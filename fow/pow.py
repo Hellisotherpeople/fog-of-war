@@ -304,6 +304,10 @@ def return_to_war(game, how):
     p.state = "ok"
     p.morale = 40.0
     p.stamina = 60.0
+    p.ai["needs"] = dict(hunger=15.0, thirst=15.0, infection=0.0)
+    ws = game.__dict__.get("weather_state")
+    if isinstance(ws, dict):
+        ws["last"] = game.turn
     game.remove_actor(p) if p in game.actors else None
     if game.map is not None and game.__dict__.get("domain", "land") == "land" and game.sector is not None:
         game._save_map()                         # the ground you were taken on stays as it was

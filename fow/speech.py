@@ -184,7 +184,9 @@ def draw(con, game, cam):
     if not p.body.conscious:
         captions.clear()
         return
-    w, h = min(VIEW_W, con.width), min(VIEW_H, con.height)
+    from .render import _view
+    vw, vh = _view(con)
+    w, h = min(vw, con.width), min(vh, con.height)
     if w < 8 or h < 4:
         return
     occupied, strips = [], []

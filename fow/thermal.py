@@ -49,7 +49,10 @@ def feels_like(game, a) -> float:
     if t < 15:
         t -= state(game)["wind"] * .45 * exposure(game, a)
     if a.vehicle is not None:
-        t = max(t, t + 10)                    # out of the wind, engine heat
+        vt = a.vehicle.vt
+        if not vt.open_top and not vt.static and vt.vtype not in ("wagon", "lc"):
+            if t < 15:
+                t = min(18.0, t + 10)         # enclosed hull out of the wind, with engine warmth
     elif sheltered(game, a):
         t = t + 8 if t < 15 else t - 4       # a roof: warmer in the cold, cooler in the sun
     fire = m.fire[max(0, a.x - 2):a.x + 3, max(0, a.y - 2):a.y + 3] if m.in_bounds(a.x, a.y) else None

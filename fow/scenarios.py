@@ -1094,6 +1094,24 @@ def mission_point(game):
             x, y = exit_point(game, edge)
             return x, y, "Return to the mission sector"
         return None
+    if kind == "enlist":
+        if stage == "issue":
+            pts = [xy for xy, its in m.items.items() if its and max(abs(xy[0] - p.x), abs(xy[1] - p.y)) <= 20]
+            if pts:
+                pt = min(pts, key=lambda xy: abs(xy[0] - p.x) + abs(xy[1] - p.y))
+                return int(pt[0]), int(pt[1]), "Draw your kit from the stores table"
+            return None
+        if stage == "range" and ms.get("board"):
+            bx, by = ms["board"]
+            return int(bx), int(by), "Zero your rifle at the board"
+        if stage == "report":
+            nco = next((a for a in game.actors if a.id == ms.get("nco") and a.alive), None)
+            if nco is not None:
+                return int(nco.x), int(nco.y), f"Report to {nco.rank_short} {nco.last_name}"
+        if stage in ("patrol", "contact") and ms.get("patrol"):
+            px, py = ms["patrol"]
+            return int(px), int(py), "Hold the hedge line" if stage == "contact" else "Patrol along the hedge"
+        return None
     if kind in ("take", "hold", "rearguard"):
         objs = [o for o in mission_objectives(game) if kind != "take" or o.owner != p.side]
         if not objs:

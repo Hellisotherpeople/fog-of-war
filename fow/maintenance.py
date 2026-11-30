@@ -296,6 +296,8 @@ def tick(game):
             if os.environ.get("FOW_DEBUG"):
                 raise
     _trucks(game)
+    from .crew import reinforce_tick as _crew_reinforce
+    _crew_reinforce(game)
     from .tasks import tick as _tasks_tick
     _tasks_tick(game)
     if (game.turn // STEP) % 60 == 30:           # (called every STEP turns: once in five minutes)
@@ -768,18 +770,23 @@ def help_with(ps, v):
 def take_crate(ps, truck):
     g = ps.game
     p = g.player
-    if not is_supply_truck(truck):
+    if not is_supply_truck(truck) or truck.ai.get("cargo", 0) <= 0:
         g.msg("There's nothing left on that truck.", "info")
+        return
+    if truck.near(p.x, p.y) > 2:
+        g.msg("You need to stand beside the truck to take a crate.", "info")
         return
     if p.invent.hands is not None:
         g.msg("Your hands are full.", "info")
         return
     from .entities import Item
+    take = min(CRATE_ROUNDS, int(truck.ai.get("cargo", 0)))
     it = Item("shell_crate")
-    it.data = dict(rounds=CRATE_ROUNDS)
+    it.data = dict(rounds=take)
+    it.where = "carried"
     p.invent.hands = it
-    truck.ai["cargo"] = max(0, truck.ai["cargo"] - CRATE_ROUNDS)
-    g.msg("The driver swings a crate of shells down into your arms. It's heavy.", "info")
+    truck.ai["cargo"] = max(0, truck.ai["cargo"] - take)
+    g.msg(f"The driver swings a crate of {take} shells down into your arms. It's heavy.", "info")
     ps.act(300)
 
 
@@ -787,6 +794,9 @@ def hand_up(ps, v):
     """The crate you're carrying, passed up into the tank."""
     g = ps.game
     p = g.player
+    if v.near(p.x, p.y) > 2:
+        g.msg("Stand beside the hull to hand shells up.", "info")
+        return
     it = p.invent.hands if p.invent.hands is not None and p.invent.hands.tid == "shell_crate" else \
         next((i for i in p.inv if i.tid == "shell_crate"), None)
     if it is None:
@@ -795,9 +805,15 @@ def hand_up(ps, v):
     if shells_short(v) <= 0:
         g.msg(f"The {v.vt.name}'s racks are full.", "info")
         return
-    n = min(shells_short(v), (it.data or {}).get("rounds", CRATE_ROUNDS))
+    have = int((it.data or {}).get("rounds", CRATE_ROUNDS))
+    n = min(shells_short(v), have)
+    if n <= 0:
+        return
     _load_rounds(v, n)
-    if p.invent.hands is it:
+    rem = have - n
+    if rem > 0:
+        it.data = dict(it.data or {}, rounds=rem)
+    elif p.invent.hands is it:
         p.invent.hands = None
     else:
         p.remove_item(it)

@@ -295,8 +295,10 @@ class MainMenuState(MenuState):
         self._scene_seed = random.randrange(9999)
         self._scene_t = time.monotonic()
         self._quote_t = time.monotonic()
-        from . import quotes
+        from . import quotes, soundpack
         self._quote = quotes.pick(None, context=False)
+        self._audio_hint = ("" if soundpack.packs()
+                            else "Audio: synthesised (Options > Sound & voice setup)")
 
     def wants_tick(self):
         return True                                     # the backdrop moves; nothing else is simulated
@@ -354,6 +356,9 @@ class MainMenuState(MenuState):
         quotes.render(con, qx, 16, qw, self._quote, max_rows=23)
         con.print(2, SCREEN_H - 2, "A turn-based war simulator in the spirit of Cataclysm: DDA. Built on libtcod.",
                   fg=(80, 75, 60))
+        if getattr(self, "_audio_hint", ""):
+            hint = self._audio_hint
+            con.print(SCREEN_W - len(hint) - 2, SCREEN_H - 2, hint, fg=(105, 98, 76))
 
     def on_mouse_motion(self, tx, ty):
         if ty in self.item_rows:
@@ -1453,6 +1458,7 @@ class GameOverState:
         Game.delete_save()
         from . import diary, reportcard, runs
         self.diary_path = diary.export(game)
+        self.chronicle_path = diary.export_chronicle(game)
         self.report_path = reportcard.export(game)
         self._compare = False
         if getattr(game, "run_id", None):
@@ -1471,6 +1477,8 @@ class GameOverState:
             return self._render_diary(con, g)
         if self.page == 3:
             return self._render_report(con, g)
+        if self.page == 4:
+            return self._render_route(con, g)
         lines = []
         for w in textwrap.wrap(g.death_text or g.victory_text or "The war goes on without you.", 49):
             lines.append((w, (230, 200, 160)))
@@ -1641,9 +1649,74 @@ class GameOverState:
                     con.print(6, y, _tf.fit(w, SCREEN_W - 16), fg=cols.get(tone, UI_TEXT), bg=UI_BG)
                     y += 1
         if self.report_path:
-            con.print(6, SCREEN_H - 4, f"Written to {self.report_path}"[:SCREEN_W - 12], fg=UI_DIM, bg=UI_BG)
-        con.print(6, SCREEN_H - 3, "Tab: back to the report   H: earlier runs   M: the ground   "
+            out_note = f"Report: {self.report_path}" + (f"   Chronicle: {self.chronicle_path}" if getattr(self, "chronicle_path", None) else "")
+            con.print(6, SCREEN_H - 4, out_note[:SCREEN_W - 12], fg=UI_DIM, bg=UI_BG)
+        con.print(6, SCREEN_H - 3, "Tab: route map / summary   H: earlier runs   M: the ground   "
                   "Enter / Esc: main menu", fg=UI_DIM, bg=UI_BG)
+
+    def _render_route(self, con, g):
+        """Plot the soldier's sampled route, grease-pencil marks, and key events on a field sheet."""
+        con.draw_frame(4, 2, SCREEN_W - 8, SCREEN_H - 7, fg=UI_FRAME, bg=UI_BG, clear=True)
+        con.print(6, 3, "GROUND COVERED — ROUTE & MARKS", fg=(215, 200, 160), bg=UI_BG)
+        from . import diary
+        trail = list(g.__dict__.get("run_trail") or ())
+        pos = diary._world_xy(g)
+        if pos is not None and (not trail or (trail[-1][0], trail[-1][1]) != pos):
+            trail.append((pos[0], pos[1], int(g.turn), g.sector.name if g.sector else "the field"))
+        marks = list(g.__dict__.get("map_marks") or ())
+        events = [e for e in g.__dict__.get("diary", ()) if "wx" in e and "wy" in e]
+        pts = [(t[0], t[1]) for t in trail] + [(m["wx"], m["wy"]) for m in marks if "wx" in m and "wy" in m]
+        pts += [(e["wx"], e["wy"]) for e in events]
+        bx, by, bw, bh = 7, 5, SCREEN_W - 14, SCREEN_H - 13
+        con.draw_frame(bx - 1, by - 1, bw + 2, bh + 2, fg=(85, 78, 60), bg=(18, 17, 14), clear=True)
+        if not pts:
+            con.print(bx + 2, by + 2, "No route recorded on land for this run.", fg=UI_DIM, bg=(18, 17, 14))
+        else:
+            xs = [q[0] for q in pts]
+            ys = [q[1] for q in pts]
+            minx, maxx = min(xs) - 6, max(xs) + 6
+            miny, maxy = min(ys) - 6, max(ys) + 6
+            span_x = max(20, maxx - minx)
+            span_y = max(14, maxy - miny)
+
+            def to_cell(wx, wy):
+                cx = bx + int(round((wx - minx) / span_x * (bw - 3))) + 1
+                cy = by + int(round((wy - miny) / span_y * (bh - 3))) + 1
+                return max(bx, min(bx + bw - 1, cx)), max(by, min(by + bh - 1, cy))
+
+            for i in range(len(trail) - 1):
+                c0 = to_cell(trail[i][0], trail[i][1])
+                c1 = to_cell(trail[i + 1][0], trail[i + 1][1])
+                for px, py in tcod.los.bresenham(c0, c1):
+                    con.print(int(px), int(py), "·", fg=(120, 175, 220), bg=(18, 17, 14))
+            from .marks import KINDS as _MK
+            for mk in marks:
+                if "wx" in mk and "wy" in mk:
+                    cx, cy = to_cell(mk["wx"], mk["wy"])
+                    ch = _MK.get(mk.get("kind"), ("?",))[0]
+                    con.print(cx, cy, ch, fg=(225, 170, 95), bg=(18, 17, 14))
+            for e in events:
+                cx, cy = to_cell(e["wx"], e["wy"])
+                k = e.get("kind")
+                if k == "loss":
+                    con.print(cx, cy, "†", fg=(210, 95, 95), bg=(18, 17, 14))
+                elif k == "ground":
+                    con.print(cx, cy, "■", fg=(135, 210, 130), bg=(18, 17, 14))
+                elif k == "death":
+                    con.print(cx, cy, "X", fg=(245, 70, 70), bg=(18, 17, 14))
+            if trail:
+                sx0, sy0 = to_cell(trail[0][0], trail[0][1])
+                con.print(sx0, sy0, "S", fg=(140, 235, 140), bg=(18, 17, 14))
+                sx1, sy1 = to_cell(trail[-1][0], trail[-1][1])
+                con.print(sx1, sy1, "X" if not g.player.alive else "@",
+                          fg=(245, 80, 80) if not g.player.alive else (245, 230, 130), bg=(18, 17, 14))
+        con.print(6, SCREEN_H - 6, "S start  · route  ■ ground taken  † comrade lost  X end   (N ↑)",
+                  fg=(185, 180, 155), bg=UI_BG)
+        if getattr(self, "chronicle_path", None):
+            con.print(6, SCREEN_H - 4, f"Illustrated chronicle exported to {self.chronicle_path}"[:SCREEN_W - 12],
+                      fg=(195, 205, 165), bg=UI_BG)
+        con.print(6, SCREEN_H - 3, "Tab: back to summary   M: the ground   Enter / Esc: main menu",
+                  fg=UI_DIM, bg=UI_BG)
 
     def _replay(self):
         g = self.game
@@ -1669,9 +1742,9 @@ class GameOverState:
             self.page = 3
             return
         if key.sym == E.KeySym.TAB:
-            self.page = (self.page + 1) % 4
+            self.page = (self.page + 1) % 5
             return
-        if self.page in (1, 2, 3) and key.sym in (E.KeySym.RETURN, E.KeySym.KP_ENTER, E.KeySym.ESCAPE):
+        if self.page in (1, 2, 3, 4) and key.sym in (E.KeySym.RETURN, E.KeySym.KP_ENTER, E.KeySym.ESCAPE):
             self.app.reset_to_menu()
             return
         if key.sym in (E.KeySym.RIGHT, E.KeySym.DOWN, E.KeySym.PAGEDOWN):
@@ -2809,6 +2882,110 @@ class ContentState(MenuState):
         self._rebuild()
 
 
+class AudioSetupState(MenuState):
+    """Sound pack, music and neural voice readiness check and quick setup."""
+
+    def __init__(self, app):
+        self.app = app
+        self._note = ""
+        super().__init__(app, "Sound & voice setup", [], self.choose, searchable=False)
+        self._rebuild()
+
+    def _summary_lines(self) -> list[tuple[str, tuple[int, int, int]]]:
+        from . import music, neural_voice, soundpack
+        packs = soundpack.packs()
+        lib = music.library()
+        st = self.app.settings
+        out = [
+            (f"Sound effects: {', '.join(packs)} (pack ready)" if packs
+             else "Sound effects: synthesised (run tools/build_sounds.py to install recorded packs)",
+             (175, 225, 165) if packs else (215, 195, 145)),
+            (f"Period music: {len(lib)} track(s) installed" if lib
+             else "Period music: none installed (place public-domain recordings in assets/music/music.json)",
+             (175, 225, 165) if lib else UI_DIM),
+        ]
+        if neural_voice.available():
+            core = ("en_US", "en_GB", "de_DE", "ru_RU")
+            ready = [loc for loc in core if any(neural_voice.have(k) for k in neural_voice.MODELS.get(loc, ([], []))[0])]
+            out.append((f"Neural voices (Piper): installed ({len(ready)}/{len(core)} core locales downloaded: "
+                        + (", ".join(ready) if ready else "none yet") + ")",
+                        (175, 225, 165) if ready else (225, 200, 140)))
+        else:
+            out.append(("Neural voices (Piper): not installed (pip install -r requirements-voices.txt); using OS speech",
+                        (215, 195, 145)))
+        out.append((f"Active: sound {'on' if st.get('sound', True) else 'off'} · pack {st.get('sound_pack', 'cinema')} · "
+                    f"voice {st.get('voice_engine', 'neural')}", UI_DIM))
+        if self._note:
+            out.append((self._note, (235, 215, 150)))
+        return out
+
+    def _rebuild(self):
+        from . import neural_voice
+        st = self.app.settings
+        opts = [
+            ("Test sound & voice", "test", "Play a short sample through the active mixer and voice engine.", UI_HI),
+            (f"Voice engine: {st.get('voice_engine', 'neural')}", "voice_engine",
+             "Switch between Piper neural voices and the instant OS speech engine.", None),
+            (f"Sound pack: {st.get('sound_pack', 'cinema')}", "sound_pack",
+             "Switch between recorded packs (when installed) and all-synthesised sound.", None),
+            ("Download core Piper voices (en_US, en_GB, de_DE, ru_RU)", "dl_voices",
+             "Fetch the four main wartime voice models in the background (~250 MB total)."
+             if neural_voice.available() else "Install piper-tts first: pip install -r requirements-voices.txt",
+             (180, 220, 170) if neural_voice.available() else UI_DIM),
+            ("Back", "__back__", "", None),
+        ]
+        self.options = opts
+        self.sel = min(self.sel, len(opts) - 1)
+
+    def render(self, con):
+        super().render(con)
+        y = 5
+        for txt, col in self._summary_lines():
+            con.print(6, y, txt[:SCREEN_W - 12], fg=col, bg=UI_BG)
+            y += 1
+
+    def choose(self, action):
+        if action == "__back__" or action is None:
+            return
+        st = self.app.settings
+        if action == "test":
+            if self.app.audio is not None:
+                try:
+                    self.app.audio.ui("click")
+                    self._note = "Played test click through active mixer."
+                except Exception:
+                    self._note = "Audio output unavailable in this environment."
+            else:
+                self._note = "Audio device not running (headless or disabled)."
+        elif action == "voice_engine":
+            st["voice_engine"] = "system" if st.get("voice_engine", "neural") == "neural" else "neural"
+            st.save()
+            self._note = f"Voice engine set to {st['voice_engine']}."
+        elif action == "sound_pack":
+            st["sound_pack"] = "synth" if st.get("sound_pack", "cinema") == "cinema" else "cinema"
+            st.save()
+            if self.app.audio is not None:
+                try:
+                    self.app.audio.set_pack(st["sound_pack"])
+                except Exception:
+                    pass
+            self._note = f"Sound pack set to {st['sound_pack']}."
+        elif action == "dl_voices":
+            from . import neural_voice
+            if not neural_voice.available():
+                self._note = "Install Piper first: pip install -r requirements-voices.txt"
+            else:
+                try:
+                    dl = getattr(self.app, "_voice_dl", None) or neural_voice.Downloader()
+                    self.app._voice_dl = dl
+                    for loc in ("en_US", "en_GB", "de_DE", "ru_RU"):
+                        dl.want(loc)
+                    self._note = "Queued core neural voices for background download."
+                except Exception:
+                    self._note = "Could not start background voice download."
+        self._rebuild()
+
+
 class OptionsState:
     """Every setting in one place, grouped, each with a word on what it does.  ←/→ change a value,
     Enter toggles or cycles it, Esc goes back."""
@@ -2872,6 +3049,8 @@ class OptionsState:
             ]
         return adv + [
             ("SOUND", None, "head", "", None),
+            ("Sound & voice setup...", "audio_setup", "action",
+             "Check installed sound packs, period music and Piper neural voices, test audio, or fetch core voices.", None),
             ("Sound", "sound", "toggle", "All sound on or off (F3).", None),
             ("Master volume", "volume", "slider", "Everything together.", None),
             ("Sound pack", "sound_pack", "cycle",
@@ -2921,6 +3100,8 @@ class OptionsState:
              "think. off: one still picture a turn.", ("full", "reduced", "off")),
             ("Screen shake", "shake", "toggle", "The view jolts when shells land close.", None),
             ("Bright shot effects", "bright_shots", "toggle", "Muzzle stars, longer tracer streaks and impact crosses, so it is easier to read who is firing at what. Off keeps the plainer effect.", None),
+            ("Widescreen battlefield", "widescreen_view", "toggle", "Expand the battlefield view to fill wide windows instead of letterboxing at 120x50.", None),
+            ("Tactical cues", "tactical_cues", "toggle", "Diegetic incoming-fire edge arcs, vehicle hull/turret bearing ticks with hull-down readout, and lower-floor ghosting when upstairs.", None),
             ("Centre on me when I move", "auto_center", "toggle", "The view glides back to you when you move.", None),
             ("Scroll at the screen edge", "edge_scroll", "toggle", "The mouse at the edge of the battlefield "
              "scrolls it.", None),
@@ -3127,6 +3308,10 @@ class OptionsState:
                 app.pop()
             elif key == "content":
                 app.push(ContentState(app))
+            elif key == "audio_setup":
+                app.push(AudioSetupState(app))
+            elif key == "keys":
+                app.push(KeybindState(app))
             return
         if kind == "toggle":
             if key == "realtime" and self.play is not None:
@@ -3156,6 +3341,8 @@ class OptionsState:
                     self.play.minimap = st[key]
                 if key == "command_view" and self.play is not None:
                     self.play.command_view = st[key]
+                if key == "widescreen_view" and app.gfx is not None:
+                    app.gfx.check_resize(force=True)
         elif kind == "slider":
             v = float(st.get(key, 0.8))
             st[key] = round(max(0.0, min(1.0, v + 0.1 * d)), 2)
@@ -3650,6 +3837,11 @@ class OvermapState:
                 lines.append((why, UI_DIM))
             if self.note:
                 lines.append((self.note, (250, 220, 150)))
+        from . import opponent as _opp
+        dossier = _opp.dossier_lines(g)
+        if dossier:
+            lines.append(("", None))
+            lines.extend(dossier[:5])
         yy = 3
         for t, col in lines:
             for w in textwrap.wrap(t, iw) or [""]:
@@ -4010,6 +4202,8 @@ class App:
         if font:
             self.settings["font"] = "bitmap"
         self.console = tcod.console.Console(SCREEN_W, SCREEN_H, order="F")
+        self.console._ui_console = True
+        self._battle_console = None
         self.states = [MainMenuState(self)]
         self.running = True
         self.focused = True
@@ -4132,6 +4326,20 @@ class App:
             pass
         return w, h
 
+    def _console_for(self, st):
+        if (self.gfx is not None and isinstance(st, PlayState)
+                and self.settings.get("widescreen_view", True)):
+            self.gfx.check_resize()
+            cols, rows = self.gfx.cols, self.gfx.rows
+            if (cols, rows) != (SCREEN_W, SCREEN_H):
+                bc = self._battle_console
+                if bc is None or bc.width != cols or bc.height != rows:
+                    bc = tcod.console.Console(cols, rows, order="F")
+                    bc._ui_console = True
+                    self._battle_console = bc
+                return bc
+        return self.console
+
     def run(self):
         w, h = self._window_size()
         flags = tcod.context.SDL_WINDOW_RESIZABLE
@@ -4152,26 +4360,28 @@ class App:
                 self.audio = None
             while self.running and self.states:
                 st = self.states[-1]
+                con = self._console_for(st)
                 try:
-                    st.render(self.console)
+                    st.render(con)
                     from . import anim as _anim
-                    _anim.interface(self.console, st, self.settings, VIEW_W)      # a new screen eases in; a changed number shows
+                    from .constants import PANEL_W as _PANEL_W
+                    _anim.interface(con, st, self.settings, max(40, con.width - _PANEL_W))
                     if self.settings.get("colorsafe"):
                         from .colorsafe import apply as _colorsafe
-                        _colorsafe(self.console)
+                        _colorsafe(con)
                     if self.settings.get("high_contrast"):
                         from .contrast import apply as _contrast
-                        _contrast(self.console)
+                        _contrast(con)
                     layers = getattr(st, "layers", None)
                     overlay = getattr(st, "overlay", None)
                 except Exception:
                     tb = traceback.format_exc()
-                    self.console.clear()
+                    con.clear()
                     for i, line in enumerate(tb.splitlines()[-40:]):
-                        self.console.print(0, i, line[:SCREEN_W], fg=(255, 120, 120))
+                        con.print(0, i, line[:con.width], fg=(255, 120, 120))
                     layers = overlay = None
                     self._log_error(tb)
-                self.gfx.present(self.console, layers, overlay, getattr(st, "map_offset", None))
+                self.gfx.present(con, layers, overlay, getattr(st, "map_offset", None))
                 g = self.current_game()
                 from . import translate
                 translate.ACTIVE_SIDE = g.player.side if g is not None and g.player is not None else None

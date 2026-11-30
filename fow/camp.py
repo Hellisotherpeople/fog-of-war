@@ -109,10 +109,14 @@ def populate(game, n):
         a.ai["guarded"] = a.ai["searched"] = True
         x, y = rng.randint(x0 + 2, x0 + w - 2), rng.randint(y0 + 2, y0 + h - 2)
         if place(game, a, x, y, 3):
+            from . import looks
+            looks.of(a)
             c["prisoners"] += 1
     guard_n = max(3, n // 4)
     for i in range(guard_n):
         a = make_soldier(game, game.player.nation, "rifleman", rank=1)
+        from . import looks
+        looks.of(a)
         a.ai["camp_guard"] = True
         a.role = "guard"
         if i == 0:
@@ -203,6 +207,12 @@ def resolve(game, v):
     elif v == "parcels":
         s["food"] = s.get("food", 0) + 3
         _say(game, "Parcels opened. The smell of coffee and tobacco crosses the compound.", "good")
+    from . import diary
+    _camp_note = {"hard": "Drove the work party hard until dark.", "soft": "Let the weak fall out of the work party.",
+                  "select": "Signed off the sick for the ramp.", "work": "Sent the work party out to the road.",
+                  "inspect": "Walked the huts for inspection.", "parcels": "Opened the Red Cross parcels in the compound."}.get(v)
+    if _camp_note:
+        diary.entry(game, "camp", _camp_note)
     game.__dict__.get("camp", {})["next"] = game.turn + 240
 
 

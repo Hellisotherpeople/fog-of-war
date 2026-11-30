@@ -373,7 +373,7 @@ class Fires:
                 "france": f"{n}e batterie, {reg % 120 + 1}e RA", "poland": f"{n}. bateria, {reg % 30 + 1}. pal",
                 "finland": f"{n}. patteri, KTR {reg % 20 + 1}"}.get(nat, f"{_ordinal(n)} Battery")
 
-    NAVAL_AIR = {"f4u", "sbd", "f4f", "f6f", "tbf", "sb2c", "swordfish", "zero", "d3a", "b5n"}
+    NAVAL_AIR = {"f4u", "sbd", "f4f", "f6f", "tbf", "sb2c", "swordfish", "zero", "d3a", "b5n", "pby"}
 
     def _add_squadrons(self, game, side, nat, sec, AIRCRAFT, n=None):
         """Squadrons at an airfield: the aircraft its air force flew there and then (carrier types only in the

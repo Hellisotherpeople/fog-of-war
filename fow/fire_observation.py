@@ -38,8 +38,12 @@ def locate(game, battery, mission):
     r, a, s, b = pair
     # Thunder, competing gunfire and wind make this harder; never improve the fix.
     error = 18 + min(30, game.noise / 3)
-    x = max(0, min(game.map.w - 1, round(battery.pos[0] + game.rng.gauss(0, error))))
-    y = max(0, min(game.map.h - 1, round(battery.pos[1] + game.rng.gauss(0, error))))
+    sec = getattr(battery, "sec", None)
+    mp = game.fires.map_point(game, sec, battery.pos) if (sec is not None and hasattr(game.fires, "map_point")) else battery.pos
+    if mp is None:
+        return None
+    x = max(0, min(game.map.w - 1, round(mp[0] + game.rng.gauss(0, error))))
+    y = max(0, min(game.map.h - 1, round(mp[1] + game.rng.gauss(0, error))))
     return dict(side=side, x=x, y=y, observed=game.turn, due=game.turn + 600,
                 source="surveyed sound-ranging posts", observers=[a.id, b.id], error=error,
                 mortar=battery.kind == "mortar", battery=battery.id)

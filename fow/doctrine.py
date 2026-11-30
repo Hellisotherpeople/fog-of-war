@@ -155,7 +155,7 @@ def teachable(game, sq, key):
     if d.get("nounit"):
         return False, "Not for this unit."
     if d.get("unit") and (p_unit := game.player.__dict__.get("unit_type")) not in d["unit"] and \
-            (sq.__dict__.get("unit_type") not in d["unit"]):
+            (sq.__dict__.get("special") not in d["unit"]) and (sq.__dict__.get("unit_type") not in d["unit"]):
         return False, "Needs a trained assault unit or specialist."
     if grade(game, sq) < d["grade"]:
         from .data.ranks import COMMAND_LEVEL
@@ -234,6 +234,13 @@ def make(game, key, target, sq, roe=None):
               issued=game.turn, src="player", roe=roe or (sq.order.roe if sq is not None else "free"))
     o.mod = dict(d.get("mods", {}))
     o.drill = key
+    if key == "break_contact" and o.target is None and sq is not None and game.map is not None:
+        anc = sq.anchor()
+        edge = game.home_edge(sq.side)
+        if anc is not None and edge in ("N", "S", "E", "W"):
+            dx, dy = {"N": (0, -24), "S": (0, 24), "W": (-24, 0), "E": (24, 0)}[edge]
+            m = game.map
+            o.target = (max(3, min(m.w - 4, int(anc[0] + dx))), max(3, min(m.h - 4, int(anc[1] + dy))))
     if o.mod.get("roe"):
         o.roe = o.mod["roe"]
     if kind == "ambush":
@@ -309,6 +316,8 @@ def ai_choice(game, sq, kind, roll=None):
             return "main_attack" if r < 0.22 else "deep_echelon" if r < 0.34 else None
         if n == "japan" and skill >= 4.5:
             return "infiltration" if game.is_night() and r < 0.35 else "banzai" if r < 0.22 else None
+        if n == "finland" and skill >= 4.5 and r < 0.25:
+            return "motti"
         if n in ("usa", "cw") and skill >= 4.0:
             if r < 0.30:
                 return "fire_and_movement"
@@ -336,6 +345,8 @@ def ai_order(game, sq, kind, obj, radius, roll=None):
     if o.kind != "ambush":
         o.kind = kind                    # (a fire ambush stays one: it turns into the defence when it's sprung -
     o.obj = obj                          #  as a plain "defend" it held its fire until they were three yards off)
+    if obj is not None and o.target is None and game.map is not None and 0 <= obj < len(game.map.objectives):
+        o.target = game.map.objectives[obj].pos
     o.radius = radius
     o.src = "ai"
     return o
