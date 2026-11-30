@@ -133,10 +133,14 @@ def _do(ps, a, method):
         ps.act(METHODS[method][1])
         return
     gave = intr["gave"]
+    was_done = bool(intr.get("done"))
     # what he can actually give, in order of what he knows
     if "unit" not in gave and not a.ai.get("searched"):
         gave.add("unit")
         _tell(g, a, f"He gives his unit: {a.unit}.", "good")
+        from . import opponent as _opp
+        if a.side != p.side:
+            _opp.learn(g, a.side, "school", f"Identified opposing formation ({a.unit})", "prisoner")
     elif "mates" not in gave and value(g, a) <= 2:
         gave.add("mates")
         placed = 0
@@ -163,29 +167,42 @@ def _do(ps, a, method):
             if placed >= 8:
                 break
         _tell(g, a, f"He marks their posts on your map: {placed} of them, he says. Some he is sure of.", "good")
-    elif "mines" not in gave and g.map.mines:
+    elif "mines" not in gave and g.map.mines and any(mn.side == a.side for mn in g.map.mines.values()):
         gave.add("mines")
-        near = [(x, y) for (x, y) in list(g.map.mines)[:80]
-                if max(abs(x - a.x), abs(y - a.y)) <= 60]
-        for x, y in near[:12]:
+        near = [(x, y, mn) for (x, y), mn in list(g.map.mines.items())[:120]
+                if mn.side == a.side and max(abs(x - a.x), abs(y - a.y)) <= 60]
+        for x, y, mn in near[:12]:
+            mn.known.add(p.side)
             _note(g, p, x, y, "mine")
             brain = g.brains[p.side]
-            brain.contacts[-abs(hash((a.id, x, y))) or -1] = Contact(
-                -abs(hash((a.id, x, y))) or -1, x, y, g.turn, "mine")
+            cid = -abs(hash((a.id, x, y))) or -1
+            brain.contacts[cid] = Contact(cid, x, y, g.turn, "mine")
         _tell(g, a, f"He draws the mine belt in the dirt: {min(len(near), 12)} roughly where he says.", "good")
     elif "map" not in gave and value(g, a) >= 3:
         gave.add("map")
         from .entities import Item
+        from .intelligence import map_origin
         it = Item("marked_map")
-        it.data = dict(side=a.side, written=g.turn, unit=a.unit,
+        it.data = dict(side=a.side, written=g.turn, unit=a.unit, map_origin=map_origin(g),
                        positions=[(o.id, o.x, o.y) for o in g.actors
                                   if o.side == a.side and o.alive][:40])
-        p.invent.add(it, prefer="pack")
+        loc = p.invent.add(it, prefer="pack")
+        if loc is None:
+            g.map.add_item(p.x, p.y, it)
+        elif loc != "merged":
+            it.where = loc
         _tell(g, a, "He gives up his marked map. It is going in your pocket.", "good")
         g.command.merit += 2
     elif "orders" not in gave and value(g, a) >= 4:
         gave.add("orders")
         g.__dict__["enemy_plan_warning"] = dict(turn=g.turn, side=a.side, sector=(g.sector.x, g.sector.y))
+        from . import opponent as _opp
+        if a.side != p.side:
+            st_opp = _opp.state(g, a.side)
+            _opp.learn(g, a.side, "school", "Higher orders confirm opposing headquarters doctrine", "prisoner")
+            if st_opp.get("flaw"):
+                _opp.learn(g, a.side, "flaw", f"Prisoner remarks on his brass: {_opp.FLAW_WORD[st_opp['flaw']]}", "prisoner")
+                _tell(g, a, f"He mutters about his own commander: {_opp.FLAW_WORD[st_opp['flaw']]}.", "good")
         # the road he names: the nearest running toward their own rear
         home = g.home_edge(a.side)
         road = None
@@ -208,6 +225,6 @@ def _do(ps, a, method):
         gave.add("again")
         _tell(g, a, "He has nothing more you can use.", "info")
         intr["done"] = True
-    if intr["done"]:
+    if intr["done"] and not was_done:
         g.command.merit += 1
     ps.act(METHODS[method][1] + 120)

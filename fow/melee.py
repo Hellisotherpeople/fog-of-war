@@ -212,6 +212,7 @@ def _land_chance(game, a, target, move):
     if a.stance == 2 and target.stance < 2:
         ch -= 0.15
     others = sum(1 for o in game.actors if o is not a and o.side == a.side and o.active and not o.downed and
+                 o.vehicle is None and o.z == target.z and
                  max(abs(o.x - target.x), abs(o.y - target.y)) <= 1)
     ch += 0.1 * min(2, others)                          # two on one
     if surprised(game, target, a):

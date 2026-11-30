@@ -13,6 +13,7 @@ from . import speechdir as _SD
 from . import translate
 
 _ids = itertools.count(1)
+_MISS = object()
 
 # where an item can be carried, and how long it takes to get it out (moves)
 LOCATIONS = ("hands", "sling", "belt", "pockets", "pack", "worn", "carried")
@@ -109,9 +110,14 @@ class Item:
         if self.data is None:
             self.data = {}
         old = self.data.get("condition", 1.)
-        self.data["condition"] = max(0., min(1., float(value)))
-        if self.data["condition"] != old:
-            INV_VERSION[0] += 1              # (kit caches and reach lookups take the change)
+        new = max(0., min(1., float(value)))
+        self.data["condition"] = new
+        if new != old:
+            g = getattr(self, "grid", None)
+            if g is not None:
+                g._ver = getattr(g, "_ver", 0) + 1
+            if (old > 0) != (new > 0) or self.t.get("grids"):
+                INV_VERSION[0] += 1              # (functional flip or container capacity change)
 
     @property
     def functional(self) -> bool:
@@ -518,10 +524,15 @@ class Actor:
     def has_tool(self, tool: str) -> Item | None:
         """The first such tool carried, in reach order - without building the whole kit list each time."""
         inv = self.invent
+        sig = inv._sig()
         cache = inv.__dict__.get("_tool_cache")
-        key = (INV_VERSION[0], tool, inv.hands, tuple(inv.slots.values()))
-        if cache is not None and cache[0] == key:
-            return cache[1]
+        if cache is not None and cache[0] == sig:
+            hit = cache[1].get(tool, _MISS)
+            if hit is not _MISS:
+                return hit
+        else:
+            cache = (sig, {})
+            inv.__dict__["_tool_cache"] = cache
         shovel = tool == "shovel"
         found = None
         for i in inv.slots.values():
@@ -539,7 +550,7 @@ class Actor:
         if found is None and inv.hands is not None and \
                 (inv.hands.t.tool == tool or (shovel and inv.hands.tid == "shovel")) and inv.hands.functional:
             found = inv.hands
-        inv.__dict__["_tool_cache"] = (key, found)
+        cache[1][tool] = found
         return found
 
     def wield(self, item: Item | None) -> bool:
@@ -597,9 +608,12 @@ class Actor:
         b0 = self.body
         key = None
         if turn is not None:
-            key = (turn, turn // 10, self.stance, self.stamina, self.fatigue,
+            ws = b0.wounds
+            wkey = tuple((w.part, w.fracture, b0.splinted_at(w.part)) for w in ws) if ws else ()
+            key = (turn // 10, self.stance, self.stamina, self.fatigue,
                    b0.hp["l_leg"], b0.hp["r_leg"], b0.pain, b0.morphine,
-                   b0.blood, b0.__dict__.get("shock", 0.0), len(b0.wounds), b0.__dict__.get("temp"))
+                   b0.blood, b0.__dict__.get("shock", 0.0), wkey, b0.__dict__.get("temp"),
+                   bool(self.ai.get("splinted")))
             c = self.__dict__.get("_spd")
             if c is not None and c[0] == key:
                 return c[1]
@@ -810,17 +824,26 @@ class Vehicle:
             return self.__dict__.get("base_facing", self.facing)
         return self.facing
 
-    def cells(self, x=None, y=None, facing=None) -> list:
-        from .footprint import offsets
+    def _cells_tuple(self, x=None, y=None, facing=None) -> tuple:
         L, W = self.size
         x = self.x if x is None else x
         y = self.y if y is None else y
         f = self.body_facing if facing is None else facing
-        return [(x + dx, y + dy) for dx, dy in offsets(L, W, f)]
+        key = (L, W, x, y, f)
+        c = self.__dict__.get("_cells_cache")
+        if c is not None and c[0] == key:
+            return c[1]
+        from .footprint import offsets
+        pts = tuple((x + dx, y + dy) for dx, dy in offsets(L, W, f))
+        self.__dict__["_cells_cache"] = (key, pts)
+        return pts
+
+    def cells(self, x=None, y=None, facing=None) -> list:
+        return list(self._cells_tuple(x, y, facing))
 
     def near(self, x, y) -> int:
         """Chebyshev distance from a tile to the nearest part of the vehicle."""
-        return min(max(abs(cx - x), abs(cy - y)) for cx, cy in self.cells())
+        return min(max(abs(cx - x), abs(cy - y)) for cx, cy in self._cells_tuple())
 
     @property
     def mount(self):

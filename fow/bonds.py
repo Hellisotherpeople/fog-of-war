@@ -58,10 +58,16 @@ def new_man(game, a, sq, why="replacement", green=True) -> None:
     old = [m for m in sq.members if m is not a and m.alive and m.ai.get("new_to_section") is None]
     for m in old[:4]:
         m.ai["op"] = max(-100.0, m.ai.get("op", 0.0) - 6)
+    from . import looks
+    looks.of(a)
     p = game.player
     if p is not None and sq is p.squad:
         game.msg(f"A replacement comes up to the section: {' '.join([a.rank_short, a.name])}. "
                  f"{a.He}'s green. Nobody's spoken to {a.him} yet.", "info")
+        from . import diary
+        diary.entry(game, "bonds", f"Replacement up: {a.rank_short} {a.name}. Green, still clean.")
+        if old:
+            old[0].say("Keep your head down and watch me, kid.", game.turn, 4, tone="talk")
 
 
 def settle(game, a) -> None:
@@ -76,6 +82,8 @@ def settle(game, a) -> None:
         p = game.player
         if p is not None and sq is p.squad:
             game.msg(f"{a.last_name} isn't the new {a.man} any more. {a.He}'s one of the section.", "good")
+            from . import diary
+            diary.entry(game, "bonds", f"{a.last_name} proved {a.himself} today - one of the section now.")
 
 
 def replacements(game, sq, most=5) -> int:

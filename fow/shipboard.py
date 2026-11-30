@@ -159,6 +159,8 @@ def populate(game, ship, d, condition, arrive=False):
         role = KIND_ROLE.get(s["kind"], "sailor")
         a = make_soldier(game, ship.nation, role, post="ship")
         a.service = "navy"
+        from . import looks
+        looks.of(a)
         a.ai["post"] = (s["x"], s["y"])
         a.ai["post_kind"] = s["kind"]
         if s["kind"] == "dc":
@@ -260,6 +262,47 @@ def tick(game, ship):
         _man_overboard(game)
     if t % 60 == 11:
         _homeward(game)
+    if t % 45 == 19:
+        _shipmates(game, ship)
+
+
+def _shipmates(game, ship):
+    """Shipmates as people: off-watch coffee, damage-control callouts, a hand in general quarters."""
+    p = game.player
+    ab = game.aboard
+    if p is None or not p.alive or not p.body.conscious or ab is None:
+        return
+    m = game.map
+    near = [a for a in game.actors if a is not p and a.alive and not a.downed and a.side == p.side
+            and max(abs(a.x - p.x), abs(a.y - p.y)) <= 6]
+    if not near:
+        return
+    from . import comrades as CM
+    mate = min(near, key=lambda a: (max(abs(a.x - p.x), abs(a.y - p.y)), a.id))
+    cond = ab.get("condition", "III")
+    if cond == "GQ":
+        # warn of fire near player or offer battle dressing / steadying word
+        if (m.fire > 0).any():
+            fx_ys = [(x, y) for x in range(max(0, p.x - 6), min(m.w, p.x + 7))
+                     for y in range(max(0, p.y - 6), min(m.h, p.y + 7)) if m.fire[x, y] > 0]
+            if fx_ys and game.turn - ab.get("fire_call_t", -999) > 90:
+                ab["fire_call_t"] = game.turn
+                mate.say("Fire in the compartment! Keep low and get a hose on it!", game.turn, 4, tone="shout")
+                return
+        if p.body.wounds and p.find(lambda i: i.tid == "bandage") is None:
+            CM.ask(game, mate, "ship_help", None,
+                   f"{mate.rank_short} {mate.last_name} holds out a battle dressing. 'Take it - you're bleeding.'",
+                   "dressing", ttl=35, pri=1, gap=120, what="bandage")
+        elif p.suppression > 35:
+            CM.ask(game, mate, "ship_help", None,
+                   f"{mate.rank_short} {mate.last_name} leans in over the roar. 'Hold fast - stay with the mount.'",
+                   "steady", ttl=30, pri=2, gap=150, what="steady")
+    elif cond in ("III", "port") and not on_watch(game):
+        if (p.fatigue > 35 or getattr(p.body, "temp", 37.0) < 36.2) and game.turn - ab.get("coffee_t", -999) > 600:
+            ab["coffee_t"] = game.turn
+            CM.ask(game, mate, "ship_coffee", None,
+                   f"{mate.rank_short} {mate.last_name} slides a tin mug across. 'Galley just brewed fresh.'",
+                   "coffee", ttl=45, pri=3, gap=300)
 
 
 def _homeward(game):
@@ -320,6 +363,14 @@ def general_quarters(game, ship):
     game.audio("klaxon", game.player.x, game.player.y, 90)
     game.msg("BONG-BONG-BONG... 'General quarters, general quarters! All hands man your battle stations!' "
              "Men pour up and down the ladders.", "death")
+    for a in game.actors:
+        if a is not game.player and a.alive and a.side == ship.side and max(abs(a.x - game.player.x), abs(a.y - game.player.y)) <= 8:
+            a.say("General quarters! Move it, close up!", game.turn, 4, tone="shout")
+            break
+    if not ab.get("diary_gq"):
+        ab["diary_gq"] = True
+        from . import diary
+        diary.entry(game, "naval", f"General quarters sounded aboard {ship.name}. Everyone running for the ladders.")
     _transition(game, ship, "GQ")
     game.update_orders(force=True)
 
@@ -331,6 +382,9 @@ def secure(game, ship):
     game.msg("'Secure from general quarters. " + ("Set the in-port watch.'" if back == "port" else
                                                   "Set condition three.'") + " The off-watch sections go below.",
              "info")
+    if ab.get("gq_turn") and game.turn - ab["gq_turn"] > 120:
+        from . import diary
+        diary.entry(game, "naval", f"Secured from general quarters aboard {ship.name}. Still afloat.")
     _transition(game, ship, back)
     game.update_orders(force=True)
 
@@ -878,6 +932,26 @@ def _nearest(game, key):
     return int(pts[i][0]), int(pts[i][1])
 
 
+def _nearest_any(game, key):
+    """Find the nearest tile of `key` on the current deck, or on any other deck of the ship -> (deck, x, y)."""
+    ab = game.aboard
+    here = ab["deck"]
+    pt = _nearest(game, key)
+    if pt is not None:
+        return (here, pt[0], pt[1])
+    import numpy as np
+    p = game.player
+    for dname, d in ab["decks"].items():
+        if dname == here or d.map is None:
+            continue
+        pts = np.argwhere(d.map.t == T.ID[key])
+        if len(pts):
+            dist = abs(pts[:, 0] - p.x) + abs(pts[:, 1] - p.y)
+            i = int(dist.argmin())
+            return (dname, int(pts[i][0]), int(pts[i][1]))
+    return None
+
+
 def _beside(game, x, y):
     """A walkable tile next to (x, y) nearest you."""
     m = game.map
@@ -926,29 +1000,37 @@ def plan(ps):
         if holding("ammo_load"):
             return ("carry the load to the mount and feed it",
                     lambda: ps.start_travel(*_beside(g, v.x, v.y), then=use_now))
-        lk = _nearest(g, "ready_locker")
+        lk = _nearest_any(g, "ready_locker")
         if lk is None:
             return None
-        return ("get a load from the ready-service locker", lambda: ps.start_travel(*_beside(g, *lk), then=use_now))
+        if lk[0] != here:
+            return ("go to the ready-service locker", lambda: route(ps, lk))
+        return ("get a load from the ready-service locker", lambda: ps.start_travel(*_beside(g, lk[1], lk[2]), then=use_now))
     if k in ("fire", "shore"):
         tool = "hose" if k == "fire" else "shoring"
         if holding(tool):
             x, y = t["at"]
             return ("go at the fire with the hose" if k == "fire" else "shore up the leak",
                     lambda: ps.start_travel(*_beside(g, x, y), then=use_now))
-        lk = _nearest(g, "repair_locker")
+        lk = _nearest_any(g, "repair_locker")
         if lk is None:
             return None
 
         def draw():
-            if p.add_item(Item("fire_hose" if k == "fire" else "shoring")) is None and p.invent.hands is None:
-                it = Item("fire_hose" if k == "fire" else "shoring")
-                p.invent.hands = it
-                it.where = "carried"
+            it = Item("fire_hose" if k == "fire" else "shoring")
+            if p.add_item(it) is None:
+                if p.invent.hands is None:
+                    p.invent.hands = it
+                    it.where = "carried"
+                else:
+                    g.msg("Your hands and kit are full — drop something first.", "warn")
+                    return
             g.msg("You draw " + ("a hose" if k == "fire" else "shoring timber") + " from the repair locker.", "info")
             ps.act(120)
+        if lk[0] != here:
+            return ("go to the repair locker", lambda: route(ps, lk))
         return ("get " + ("a hose" if k == "fire" else "shoring timber") + " from the repair locker",
-                lambda: ps.start_travel(*_beside(g, *lk), then=draw))
+                lambda: ps.start_travel(*_beside(g, lk[1], lk[2]), then=draw))
     if k == "casevac":
         a = next((a for a in g.actors if a.id == t.get("who")), None)
         if a is None:

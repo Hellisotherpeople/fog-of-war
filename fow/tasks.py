@@ -58,7 +58,11 @@ def _wanted(kind, it, man) -> bool:
             return False
         return it.loaded > 0 or man.ammo_for(it) is not None
     if kind == "papers":
-        return t.tool in ("document", "orders", "map") or it.tid == "paybook"
+        from .logistics import DOCS
+        if it.tid not in DOCS:
+            return False
+        side = (it.data or {}).get("side")
+        return side is None or side != man.side
     return False
 
 

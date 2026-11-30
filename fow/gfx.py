@@ -21,11 +21,13 @@ import tcod.render
 import tcod.sdl.render
 
 from . import fonts
-from .constants import SCREEN_H, SCREEN_W, VIEW_H, VIEW_W
+from .constants import LOG_H, PANEL_W, SCREEN_H, SCREEN_W, VIEW_H, VIEW_W
 
 ZOOM_MIN = {"sprites": 0.45, "ascii": 0.5}
 ZOOM_MAX = {"sprites": 4.0, "ascii": 3.0}
 ZOOM_STEP = 1.15
+MAX_COLS = 220
+MAX_ROWS = 80
 
 
 class Graphics:
@@ -36,6 +38,9 @@ class Graphics:
         self.out_size = None
         self.cell = (10, 16)
         self.origin = (0, 0)
+        self._last_origin = (0, 0)
+        self.cols = SCREEN_W
+        self.rows = SCREEN_H
         self.text_ts = None
         self.text_atlas = None
         self._renders = {}
@@ -57,9 +62,11 @@ class Graphics:
     # ------------------------------------------------------------ layout
     def check_resize(self, force=False) -> bool:
         out = tuple(self.renderer.output_size)
-        if out == self.out_size and not force:
+        wide = bool(self.settings.get("widescreen_view", True))
+        if out == self.out_size and wide == self.__dict__.get("_wide_flag") and not force:
             return False
         self.out_size = out
+        self._wide_flag = wide
         self._layout()
         return True
 
@@ -71,7 +78,14 @@ class Graphics:
         ch = min(ch, int(cw * 2.25))
         cw = min(cw, int(ch * 0.62))
         self.cell = (cw, ch)
+        if self.settings.get("widescreen_view", True):
+            self.cols = max(SCREEN_W, min(MAX_COLS, W // cw))
+            self.rows = max(SCREEN_H, min(MAX_ROWS, H // ch))
+        else:
+            self.cols = SCREEN_W
+            self.rows = SCREEN_H
         self.origin = ((W - cw * SCREEN_W) // 2, (H - ch * SCREEN_H) // 2)
+        self._last_origin = self.origin
         key = (self.settings["font"], cw, ch)
         if key != self._font_key:
             self._font_key = key
@@ -79,6 +93,18 @@ class Graphics:
             self.text_atlas = tcod.render.SDLTilesetAtlas(self.renderer, self.text_ts)
             self._renders = {k: v for k, v in self._renders.items() if k[1] != "text"}
         self._sprite_layout()
+
+    def origin_for(self, ui) -> tuple[int, int]:
+        W, H = self.out_size or (SCREEN_W * self.cell[0], SCREEN_H * self.cell[1])
+        cw, ch = self.cell
+        return max(0, (W - cw * ui.width) // 2), max(0, (H - ch * ui.height) // 2)
+
+    def view_dims(self, ui=None) -> tuple[int, int]:
+        if ui is not None:
+            return max(40, ui.width - PANEL_W), max(20, ui.height - LOG_H)
+        if self.settings.get("widescreen_view", True):
+            return max(VIEW_W, self.cols - PANEL_W), max(VIEW_H, self.rows - LOG_H)
+        return VIEW_W, VIEW_H
 
     def _sprite_layout(self):
         """(Re)build whatever the map is drawn with, at the current zoom."""
@@ -137,11 +163,12 @@ class Graphics:
             self._sprite_key = None
         self._sprite_layout()
 
-    def map_view_size(self) -> tuple[int, int]:
+    def map_view_size(self, ui=None) -> tuple[int, int]:
         """How many map tiles fit in the map area at the current zoom (a partial cell counts)."""
         cw, ch = self.cell
         mw, mh = self.map_cell
-        return max(8, -(-(VIEW_W * cw) // mw)), max(6, -(-(VIEW_H * ch) // mh))
+        vw, vh = self.view_dims(ui)
+        return max(8, -(-(vw * cw) // mw)), max(6, -(-(vh * ch) // mh))
 
     def map_scale(self) -> tuple[float, float]:
         """UI text cells per map cell."""
@@ -158,7 +185,7 @@ class Graphics:
             px, py = self.renderer.coordinates_from_window((x, y))
         except Exception:
             px, py = x, y
-        ox, oy = self.origin
+        ox, oy = self._last_origin
         cw, ch = self.cell
         return (px - ox) / cw, (py - oy) / ch
 
@@ -180,17 +207,19 @@ class Graphics:
         icons.SHOW = bool(self.settings.get("pictures", True))
         r.draw_color = (0, 0, 0, 255)
         r.clear()
-        ox, oy = self.origin
+        ox, oy = self.origin_for(ui)
+        self._last_origin = (ox, oy)
         cw, ch = self.cell
-        self._pictures(icons.FRAME["under"])        # (beneath the text: the console's cells there are see-through)
+        vw_c, vh_c = self.view_dims(ui)
+        self._pictures(icons.FRAME["under"], ox, oy)        # (beneath the text: the console's cells there are see-through)
         tex = self._render("ui", "text", ui)
         r.copy(tex, dest=(ox, oy, ui.width * cw, ui.height * ch))
-        self._pictures(icons.FRAME["ui"])
+        self._pictures(icons.FRAME["ui"], ox, oy)
         if layers:
             kind = "sprite" if self.sprites_on() else "mapfont"
             mw, mh = self.map_cell
             dx, dy = (int(round(map_offset[0])), int(round(map_offset[1]))) if map_offset else (0, 0)
-            clip = (ox, oy, VIEW_W * cw, VIEW_H * ch)
+            clip = (ox, oy, vw_c * cw, vh_c * ch)
             r.clip_rect = clip
             loose = getattr(layers, "loose", None) if kind == "sprite" else None
             shift = getattr(layers, "shift", None) or {}
@@ -210,7 +239,7 @@ class Graphics:
         if overlay is not None:
             tex = self._render("overlay", "text", overlay)
             r.copy(tex, dest=(ox, oy, overlay.width * cw, overlay.height * ch))
-        self._pictures(icons.FRAME["over"])
+        self._pictures(icons.FRAME["over"], ox, oy)
         icons.clear()
         from . import anim
         anim.frame_done()                        # (the governor times the frame's work, not the wait for the screen)
@@ -248,13 +277,14 @@ class Graphics:
             else:
                 r.copy(tex, dest=(px, py, w, h))
 
-    def _pictures(self, lst):
+    def _pictures(self, lst, ox=None, oy=None):
         """Paint (or fetch) and draw this frame's pictures, each over its rectangle of text cells."""
         if not lst:
             return
         from . import icons
         r = self.renderer
-        ox, oy = self.origin
+        if ox is None or oy is None:
+            ox, oy = self._last_origin
         cw, ch = self.cell
         pics = self._pics
         if len(pics) > 900:

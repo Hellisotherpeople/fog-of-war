@@ -25,7 +25,8 @@ def setup(game, notes):
         for oy in range(-1, 2):
             x, y = sx + ox, sy + oy
             if m.in_bounds(x, y) and m.walk[x, y]:
-                m.set(x, y, "crates" if (ox + oy) % 3 else "floor_wood")
+                is_rim = (ox in (-2, 2) and oy == -1)
+                m.set(x, y, "crates" if is_rim else "floor_wood")
     m.refresh()
     qm = make_soldier(game, p.nation, "quartermaster")
     place(game, qm, sx, sy + 1)
@@ -56,15 +57,19 @@ def setup(game, notes):
         rifle = next((i for i in ("m1_garand", "lee_enfield", "kar98k", "mosin") if i in ITEMS), None)
     ammo = ammo_id(ITEMS[rifle].cal) if rifle and ITEMS[rifle].cal else None
     stores = [(iid, n) for iid, n in ((rifle, 1), (ammo, 40), ("bandage", 3), ("canteen", 1), ("ration", 2)) if iid]
-    for iid, n in stores:
-        for ox in range(-1, 2):
-            for oy in range(-1, 2):
-                x, y = sx + ox, sy + oy
-                if m.in_bounds(x, y) and (x, y) != (sx, sy):
-                    it = Item(iid, n)
-                    m.add_item(x, y, it)
-                    break
-            break
+    spots = [(sx + ox, sy + oy) for oy in range(-1, 2) for ox in range(-2, 3)
+             if (ox, oy) != (0, 0) and m.in_bounds(sx + ox, sy + oy) and m.walk[sx + ox, sy + oy]]
+    if len(spots) < len(stores):
+        for oy in range(-1, 2):
+            for ox in range(-2, 3):
+                pt = (sx + ox, sy + oy)
+                if (ox, oy) != (0, 0) and m.in_bounds(*pt) and pt not in spots:
+                    spots.append(pt)
+    if not spots:
+        spots = [(sx, sy)] if m.in_bounds(sx, sy) else [(p.x, p.y)]
+    for i, (iid, n) in enumerate(stores):
+        x, y = spots[i % len(spots)]
+        m.add_item(x, y, Item(iid, n))
 
 
 def _near(game, p, point, r=2):
@@ -105,7 +110,19 @@ def tick(game, ms, done):
             return
         if max(abs(p.x - nco.x), abs(p.y - nco.y)) <= 2:
             if t - ms.get("stage_at", t) > 15:
-                ms.update(stage="patrol", stage_at=t, patrol=(nco.x + 14, nco.y),
+                m = game.map
+                home = game.home_edge(p.side) or "N"
+                fdx, fdy = {"N": (0, 14), "S": (0, -14), "W": (14, 0), "E": (-14, 0)}.get(home, (14, 0))
+                px = max(4, min(m.w - 5, nco.x + fdx))
+                py = max(4, min(m.h - 5, nco.y + fdy))
+                if not m.walk[px, py]:
+                    for r in range(1, 5):
+                        found = next(((px + ox, py + oy) for ox in range(-r, r + 1) for oy in range(-r, r + 1)
+                                      if m.in_bounds(px + ox, py + oy) and m.walk[px + ox, py + oy]), None)
+                        if found is not None:
+                            px, py = found
+                            break
+                ms.update(stage="patrol", stage_at=t, patrol=(px, py),
                           text="Walk the section's line out along the hedge. Keep low, watch the far side.")
                 game.msg("The sergeant: 'Right. Section - along the hedge, ten paces. Watch your front, and if it "
                          "goes quiet, that's when to worry.'", "info")

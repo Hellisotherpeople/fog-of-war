@@ -27,7 +27,7 @@ import random
 from .data.nations import NATIONS
 from .skills import effective, gift
 
-SUPPORT = ("mg", "mortar", "sniper", "hq", "at")
+SUPPORT = ("mg", "mortar", "sniper", "hq", "at", "atgun")
 NEUTRAL = dict(q=5.5, err=None, fire=True, smoke=True, until=1 << 60, leader=None, player=True)
 # what a leader shouts when he has it wrong (keys for the phrase tables; the English is the fallback)
 ERR_LINES = {
@@ -218,7 +218,7 @@ def engagement(game, sq):
     sup = sum(e.suppression for e in seen) / len(seen)
     under_fire = any(mm.suppression > 35 or mm.hit_turn >= t - 10 for mm in sq.members if mm.active)
     holding = o in ("defend", "hold", "ambush", "dig")
-    if under_fire and o != "retreat" and (err == "bolt" or (err == "bunch" and holding)):
+    if under_fire and o != "retreat" and err == "bolt":
         return "retreat"                          # runs too soon: the first rounds over and he's had enough
     if err == "frontal" and holding and near and sq.state != "rout":
         return "assault"                          # out of his holes and at them: the charge nobody ordered

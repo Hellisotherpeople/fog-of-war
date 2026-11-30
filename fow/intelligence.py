@@ -122,7 +122,7 @@ def objective_owner(game, side, index, observers=None):
     from .senses import los_clear
     if observers is None:
         observers = game.near_people_many([(ob.x, ob.y, ob.radius + 6)])[0]
-    if any(a.side == side and a.active and not a.downed and distance(a.pos, (ob.x, ob.y)) <= ob.radius + 6
+    if any(a.side == side and a.active and not a.downed and a.z >= 0 and distance(a.pos, (ob.x, ob.y)) <= ob.radius + 6
            and radio_link(game, a) and los_clear(game, a.x, a.y, ob.x, ob.y) for a in observers):
         reports[side] = ob.owner
     known[index] = reports[side]
@@ -138,7 +138,7 @@ def local_objective_owner(game, squad, index):
         return None
     ob = game.map.objectives[index]
     for a in squad.members:
-        if (not a.active or a.downed or a.ai.get("civilian") or a.side != squad.side
+        if (not a.active or a.downed or a.z < 0 or a.ai.get("civilian") or a.side != squad.side
                 or distance(a.pos, ob.pos) > ob.radius + 6):
             continue
         if not los_clear(game, *a.pos, *ob.pos):
@@ -280,7 +280,10 @@ def study(game, player, it) -> list[str]:
             sy = rec["y"] + rng.randint(-1, 1)
             _note(game, player, sx, sy, kind, age=rng.randint(0, 120))
             if kind in ("bunker", "mg_nest", "hq", "depot", "artillery", "aa", "motor_pool", "airfield", "fortress"):
-                cid = -1 - len(brain.contacts)
+                cid = game.__dict__.get("_synth_cid", -1)
+                while cid in brain.contacts:
+                    cid -= 1
+                game.__dict__["_synth_cid"] = cid - 1
                 brain.contacts[cid] = Contact(cid, sx, sy, max(0, written - 120),
                                               {"mg_nest": "mg", "hq": "inf", "aid": "inf"}.get(kind, "bunker"
                                                                                                if kind == "bunker"

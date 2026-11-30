@@ -1108,6 +1108,7 @@ class Game:
         d.pop("_native_near", None)
         d.pop("_native_enemy", None)
         d.pop("_light_cache", None)
+        d.pop("_stacked_state", None)
         d["_arr_turn"] = -1                 # derived indexes rebuild on Python-only installs too
         # the id counters, so nothing made after loading can share an id with something already in the world
         import itertools
@@ -1500,37 +1501,89 @@ class Game:
     def actor_at(self, x, y, z=0):
         return self.soldier_at.get((x, y)) if not z else self.soldier_at_z.get((x, y, z))
 
+    def _stacked_map(self):
+        key = (id(self.soldier_at), id(self.soldier_at_z))
+        st = self.__dict__.get("_stacked_state")
+        if st is None or st[0] != key:
+            st = (key, {})
+            self.__dict__["_stacked_state"] = st
+        return st[1]
+
     def set_actor_at(self, a, x=None, y=None, z=None):
         """Put him in the position store for his storey (ground actors alone keep the 2D store)."""
         x = a.x if x is None else x
         y = a.y if y is None else y
         z = a.z if z is None else z
+        stk = self._stacked_map()
+        k3 = (x, y, z)
         if z:
+            cur = self.soldier_at_z.get((x, y, z))
+            if cur is not None and cur is not a and cur.alive and cur.vehicle is None:
+                lst = stk.setdefault(k3, [])
+                if cur not in lst:
+                    lst.append(cur)
             self.soldier_at_z[(x, y, z)] = a
         else:
+            cur = self.soldier_at.get((x, y))
+            if cur is not None and cur is not a and cur.alive and cur.vehicle is None:
+                lst = stk.setdefault(k3, [])
+                if cur not in lst:
+                    lst.append(cur)
             self.soldier_at[(x, y)] = a
+        if k3 in stk:
+            lst = stk[k3]
+            if a in lst:
+                lst.remove(a)
+                if not lst:
+                    del stk[k3]
 
     def pop_actor_at(self, a, x=None, y=None, z=None):
         x = a.x if x is None else x
         y = a.y if y is None else y
         z = a.z if z is None else z
+        stk = self._stacked_map()
+        k3 = (x, y, z)
         if z:
             if self.soldier_at_z.get((x, y, z)) is a:
                 del self.soldier_at_z[(x, y, z)]
-                # Two men can end up on one tile when a frame reframes under them: leave the store with
-                # whichever of them is still standing there.
-                alt = next((o for o in self.actors if o is not a and o.alive and o.vehicle is None
-                            and getattr(o, "z", 0) == z and o.x == x and o.y == y
-                            and o.ai.get("carried_by") is None), None)
-                if alt is not None:
-                    self.soldier_at_z[(x, y, z)] = alt
+                lst = stk.get(k3)
+                if lst:
+                    alt = None
+                    while lst:
+                        o = lst.pop(0)
+                        if (o is not a and o.alive and o.vehicle is None
+                                and getattr(o, "z", 0) == z and o.x == x and o.y == y
+                                and o.ai.get("carried_by") is None):
+                            alt = o
+                            break
+                    if not lst:
+                        stk.pop(k3, None)
+                    if alt is not None:
+                        self.soldier_at_z[(x, y, z)] = alt
+            elif k3 in stk and a in stk[k3]:
+                stk[k3].remove(a)
+                if not stk[k3]:
+                    del stk[k3]
         elif self.soldier_at.get((x, y)) is a:
             del self.soldier_at[(x, y)]
-            alt = next((o for o in self.actors if o is not a and o.alive and o.vehicle is None
-                        and getattr(o, "z", 0) == 0 and o.x == x and o.y == y
-                        and o.ai.get("carried_by") is None), None)
-            if alt is not None:
-                self.soldier_at[(x, y)] = alt
+            lst = stk.get(k3)
+            if lst:
+                alt = None
+                while lst:
+                    o = lst.pop(0)
+                    if (o is not a and o.alive and o.vehicle is None
+                            and getattr(o, "z", 0) == 0 and o.x == x and o.y == y
+                            and o.ai.get("carried_by") is None):
+                        alt = o
+                        break
+                if not lst:
+                    stk.pop(k3, None)
+                if alt is not None:
+                    self.soldier_at[(x, y)] = alt
+        elif k3 in stk and a in stk[k3]:
+            stk[k3].remove(a)
+            if not stk[k3]:
+                del stk[k3]
 
     def add_actor(self, a):
         if a not in self.actors:
@@ -1569,6 +1622,7 @@ class Game:
         v._cells = v.cells()
         for c in v._cells:
             self.vehicle_at[c] = v
+        self.__dict__["_veh_at_ver"] = self.__dict__.get("_veh_at_ver", 0) + 1
 
     def lift_vehicle(self, v):
         for c in getattr(v, "_cells", None) or [(v.x, v.y)]:
@@ -1576,6 +1630,7 @@ class Game:
                 del self.vehicle_at[c]
         if (v.x, v.y) in self.vehicle_at and self.vehicle_at[(v.x, v.y)] is v:
             del self.vehicle_at[(v.x, v.y)]
+        self.__dict__["_veh_at_ver"] = self.__dict__.get("_veh_at_ver", 0) + 1
 
     def free_around(self, v, prefer_away_from=None):
         """A free tile beside any part of a vehicle (for getting out of it)."""
@@ -2146,18 +2201,22 @@ class Game:
                 v.passengers.remove(a)
             if a in v.crew_actors:
                 v.crew_actors.remove(a)
-        # morale shock
-        for o in self.actors:
-            if o.side == a.side and o.alive and abs(o.x - a.x) + abs(o.y - a.y) < 10:
+        # morale shock (local neighbourhood instead of scanning every actor in the sector)
+        near_all = self.near(a.x, a.y, 20)
+        for o in near_all:
+            if not o.alive:
+                continue
+            md = abs(o.x - a.x) + abs(o.y - a.y)
+            if o.side == a.side and md < 10:
                 o.morale -= 1.5 if o.squad is not a.squad else 4
-            elif o.side != a.side and o.alive and abs(o.x - a.x) + abs(o.y - a.y) < 20:
+            elif o.side != a.side and md < 20:
                 o.morale += 0.5
         if self.player is not None and a.squad is not None and a.squad is self.player.squad:
             self.player.morale -= 6
         # losing an officer shakes everyone who saw it
         if a.rank >= 8:
             witness = None
-            for o in self.actors:
+            for o in near_all:
                 if o.side == a.side and o.active and abs(o.x - a.x) + abs(o.y - a.y) < 14:
                     o.morale -= 6
                     if witness is None and not o.is_player:
@@ -2889,25 +2948,44 @@ class Game:
         from .senses import weather_masking
         max_hear = 10 ** ((loud - HEAR_THRESHOLD - weather_masking(self)) / 20.0) if loud < 90 else 1e9
         pos, acts = self.actor_array()
-        d2 = ((pos[:, 0] - x) ** 2 + (pos[:, 1] - y) ** 2) if len(acts) else None
+        n_idx = self.__dict__.get("_native_near")
+        use_native_near = n_idx is not None and hasattr(n_idx, "nearest_of_side")
+        d2 = None if use_native_near else (((pos[:, 0] - x) ** 2 + (pos[:, 1] - y) ** 2) if len(acts) else None)
         for s in SIDES:
             if side == s:
                 continue
-            if d2 is None:
+            if not len(acts):
                 continue
             best = None
-            side_idx = self._side_indices[s]
-            if len(side_idx):
-                k = side_idx[np.argmin(d2[side_idx])]
-                if False and d2[k] > max_hear * max_hear:
-                    best = None
-                elif acts[k].active:
-                    best = acts[k]
-                else:
-                    live = [i for i in side_idx if d2[i] <= max_hear * max_hear and acts[i].active]
-                    if live:
-                        k = min(live, key=lambda i: d2[i])
+            best_d2 = 0.0
+            if use_native_near:
+                hit = n_idx.nearest_of_side(0 if s == ALLIES else 1, float(x), float(y))
+                if hit is not None:
+                    k, best_d2 = hit
+                    if acts[k].active:
                         best = acts[k]
+                    else:
+                        if d2 is None:
+                            d2 = (pos[:, 0] - x) ** 2 + (pos[:, 1] - y) ** 2
+                        side_idx = self._side_indices[s]
+                        live = [i for i in side_idx if d2[i] <= max_hear * max_hear and acts[i].active]
+                        if live:
+                            k = min(live, key=lambda i: d2[i])
+                            best = acts[k]
+                            best_d2 = float(d2[k])
+            else:
+                side_idx = self._side_indices[s]
+                if len(side_idx):
+                    k = side_idx[np.argmin(d2[side_idx])]
+                    if acts[k].active:
+                        best = acts[k]
+                        best_d2 = float(d2[k])
+                    else:
+                        live = [i for i in side_idx if d2[i] <= max_hear * max_hear and acts[i].active]
+                        if live:
+                            k = min(live, key=lambda i: d2[i])
+                            best = acts[k]
+                            best_d2 = float(d2[k])
             if best is None:
                 continue
             lvl = sound_at(self, x, y, loud, best.x, best.y)
@@ -2916,7 +2994,7 @@ class Game:
             if source is not None and kind in ("gunfire", "cannon", "rocket", "flamer", "mortar",
                                                "footsteps", "engine", "reload", "digging", "wire",
                                                "whistle", "scream", "door", "crash", "flare"):
-                dd = math.sqrt(float(d2[k]))
+                dd = math.sqrt(best_d2)
                 err = dd * 0.12
                 ex = int(x + self.rng.gauss(0, err))
                 ey = int(y + self.rng.gauss(0, err))
@@ -3100,9 +3178,15 @@ class Game:
         m = self.map
         rng = self.rng
         f = m.fire
-        burning = f > 0
+        sm = m.smoke
         rain = self.weather in ("rain", "storm", "snow", "blizzard")
-        if burning.any():
+        from . import native
+        if native.core is not None and hasattr(native.core, "env_scan"):
+            has_fire, has_smoke = native.core.env_scan(f, sm)
+        else:
+            has_fire, has_smoke = bool((f > 0).any()), bool(sm.max() > 0.01)
+        if has_fire:
+            burning = f > 0
             if self.turn % 5 == 0:
                 from .equipment import fire_tick
                 fire_tick(self)
@@ -3162,25 +3246,26 @@ class Game:
         self.smoke_sources = keep
         # smoke diffusion and decay
         sm = m.smoke
-        if sm.max() > 0.01:
-            wx, wy = self.wind
-            drift = self.turn % 3 == 0 and bool(wx or wy)
-            from . import native
-            if native.core is not None:
-                m.smoke = native.core.diffuse(sm, wx, wy, drift, rain)
-            else:
-                nb = np.zeros_like(sm)
-                nb[1:, :] += sm[:-1, :]
-                nb[:-1, :] += sm[1:, :]
-                nb[:, 1:] += sm[:, :-1]
-                nb[:, :-1] += sm[:, 1:]
-                sm = sm * 0.55 + nb * 0.1
-                if drift:
-                    sm = np.roll(np.roll(sm, wx, axis=0), wy, axis=1) * 0.97
-                sm *= 0.96 if not rain else 0.9
-                sm[sm < 0.02] = 0
-                m.smoke = sm.astype(np.float32)
-        m.update_see()
+        if has_smoke or has_fire or self.smoke_sources:
+            if has_smoke or sm.max() > 0.01:
+                wx, wy = self.wind
+                drift = self.turn % 3 == 0 and bool(wx or wy)
+                if native.core is not None:
+                    m.smoke = native.core.diffuse(sm, wx, wy, drift, rain)
+                else:
+                    nb = np.zeros_like(sm)
+                    nb[1:, :] += sm[:-1, :]
+                    nb[:-1, :] += sm[1:, :]
+                    nb[:, 1:] += sm[:, :-1]
+                    nb[:, :-1] += sm[:, 1:]
+                    sm = sm * 0.55 + nb * 0.1
+                    if drift:
+                        sm = np.roll(np.roll(sm, wx, axis=0), wy, axis=1) * 0.97
+                    sm *= 0.96 if not rain else 0.9
+                    sm[sm < 0.02] = 0
+                    m.smoke = sm.astype(np.float32)
+        if has_smoke or has_fire or self.smoke_sources or m.smoke_box is not None or "see" not in m.__dict__:
+            m.update_see()
 
     def _weather_tick(self):
         from .weather import tick
@@ -3835,6 +3920,8 @@ class Game:
             _SOC.tick(self)                           # the noise of a fight, the life of a quiet hour
         if self.turn % 20 == 9:
             self._execution_tick()
+            from . import diary as _diary
+            _diary.breadcrumb(self)
         if self.turn % 15 == 11:
             self._mistaken_identity_tick()
         if self.turn % 2 == 1:

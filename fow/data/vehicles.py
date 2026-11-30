@@ -188,7 +188,7 @@ veh("valentine", "Valentine", "tank", ["uk", "ussr", "newzealand"], (1941, 1945)
     speed=70, crush=3, crew=3, main="40mm_2pdr", mgs=("besa",), ap=60, he=0)
 veh("crusader", "Crusader III", "tank", ["uk", "australia"], (1941.5, 1943.5), (51, 28, 28, 12),
     speed=45, crush=2, crew=3, main="57mm_6pdr", mgs=("besa",), ap=50, he=10)
-veh("churchill", "Churchill VII", "tank", ["uk", "canada"], (1942.5, 1950), (120, 76, 50, 20),
+veh("churchill", "Churchill VII", "tank", ["uk", "canada"], (1944.4, 1950), (120, 76, 50, 20),
     speed=85, crush=3, crew=5, main="75mm_m3", mgs=("besa", "besa"), ap=30, he=50,
     desc="Slow, heavily armoured infantry tank. Climbs anything.")
 veh("churchill_croc", "Churchill Crocodile", "tank", ["uk"], (1944.4, 1950), (120, 76, 50, 20),
@@ -274,7 +274,7 @@ veh("pz2", "Panzer II", "ltank", ["germany"], (1936, 1943), (30, 15, 15, 10), sp
 veh("pz38t", "Panzer 38(t)", "ltank", ["germany", "hungary", "romania"], (1939, 1942.5),
     (30, 15, 15, 8), speed=48, crush=2, crew=4, main="37mm_skoda", mgs=("mg34", "mg34"), ap=50,
     he=40)
-veh("pz3", "Panzer III Ausf. J", "tank", ["germany"], (1939, 1944), (50, 30, 30, 12), speed=50,
+veh("pz3", "Panzer III Ausf. J", "tank", ["germany"], (1941.5, 1944), (50, 30, 30, 12), speed=50,
     crush=3, crew=5, main="50mm_kwk39", mgs=("mg34", "mg34"), ap=45, he=45, freq=10)
 veh("pz3n", "Panzer III Ausf. N", "tank", ["germany"], (1942.5, 1944), (70, 30, 30, 12),
     speed=50, crush=3, crew=5, main="75mm_kwk37", mgs=("mg34", "mg34"), ap=20, he=50, freq=3)
@@ -494,7 +494,7 @@ veh("ml20_gun", "152mm ML-20 gun-howitzer", "fieldgun", ["ussr"], (1939, 1950), 
     crew=9, main="ml20", ap=2, he=40, turret=False, freq=0)
 veh("55in_gun", "BL 5.5-inch medium gun", "fieldgun", ["uk", "canada", "newzealand", "poland"], (1942, 1950),
     (6, 0, 0, 0), speed=1200, crew=10, main="55in", ap=2, he=40, turret=False, freq=0)
-veh("zis3_div_gun", "76mm ZiS-3 divisional gun", "fieldgun", ["ussr", "poland"], (1939, 1950), (6, 0, 0, 0),
+veh("zis3_div_gun", "76mm ZiS-3 divisional gun", "fieldgun", ["ussr", "poland"], (1942, 1950), (6, 0, 0, 0),
     speed=700, crew=6, main="zis3_div", ap=10, he=60, turret=False, freq=0)
 veh("type38_gun", "Type 38 75mm field gun", "fieldgun", ["japan"], (1905, 1950), (6, 0, 0, 0), speed=700,
     crew=6, main="type38_75", ap=6, he=60, turret=False, freq=0)
@@ -532,14 +532,14 @@ veh("motorcycle", "dispatch motorcycle", "car", ["usa", "uk", "germany", "ussr",
 
 # vehicle machine guns: aliases to infantry items with tweaks
 VEHICLE_MG_ALIASES = {
-    "m2hb": ("m1919", dict(dmg=70, pen=18, name="M2 Browning .50", sound="heavy .50 cal fire")),
-    "besa": ("vickers", dict(name="BESA 7.92mm")),
+    "m2hb": ("m1919", dict(dmg=70, pen=18, cal="50bmg", name="M2 Browning .50", sound="heavy .50 cal fire")),
+    "besa": ("vickers", dict(cal="792", name="BESA 7.92mm")),
     "besa_hvy": ("vickers", dict(dmg=65, pen=15, name="BESA 15mm")),
     "dt": ("dp28", dict(name="DT machine gun")),
-    "dshk": ("maxim1910", dict(dmg=70, pen=18, name="DShK 12.7mm", sound="heavy DShK fire")),
+    "dshk": ("maxim1910", dict(dmg=70, pen=18, cal="127r", name="DShK 12.7mm", sound="heavy DShK fire")),
     "breda38": ("breda37", dict(name="Breda M38")),
     "type91": ("type11", dict(name="Type 91 MG")),
-    "type97_tmg": ("type96", dict(name="Type 97 MG")),
+    "type97_tmg": ("type96", dict(cal="77jp", name="Type 97 MG")),
     "reibel": ("fm2429", dict(name="MAC 31 Reibel")),
     "ckm_wz30_t": ("ckm_wz30", dict(name="ckm wz. 30")),
     "schwarzlose_t": ("schwarzlose", dict(name="34/40M MG")),

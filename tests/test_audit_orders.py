@@ -143,7 +143,7 @@ def test_the_panel_gives_the_task_and_the_part_not_a_cut_off_plan():
     e = orders.governing(g)
     assert e["key"] == "squad" and e["text"] != e["gist"] and e["detail"]      # his task, and his platoon's part in it
     rows = panel(play(g))
-    i = rows.index("Orders")
+    i = next(idx for idx, r in enumerate(rows) if r.startswith("Orders"))
     body = " ".join(rows[i + 1:i + 6])
     assert e["text"] in body, (e["text"], body)            # all of it fits: nothing cut off mid-plan
     assert e["detail"] not in body and "ORDERS (" not in body

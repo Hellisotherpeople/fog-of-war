@@ -203,12 +203,20 @@ def _first_aid(game, medic, patient, item=None):
         if medic.medical("penicillin"):
             it = medic.medical("penicillin")
             b.antisepsis(1.5, game.turn)
+            nd = patient.ai.get("needs")
+            if isinstance(nd, dict):
+                nd["infection"] = max(0.0, nd.get("infection", 0.0) * 0.25)
+            patient.ai["antiseptic_until"] = max(patient.ai.get("antiseptic_until", 0), game.turn + 21600)
             A._consume(medic, it)
             game.msg_for(medic, patient, f"give{'s' if not medic.is_player else ''} {who} penicillin", "good")
             return 260
         if medic.medical("sulfa"):
             it = medic.medical("sulfa")
             b.antisepsis(0.7, game.turn)
+            nd = patient.ai.get("needs")
+            if isinstance(nd, dict):
+                nd["infection"] = max(0.0, nd.get("infection", 0.0) * 0.5)
+            patient.ai["antiseptic_until"] = max(patient.ai.get("antiseptic_until", 0), game.turn + 10800)
             A._consume(medic, it)
             game.msg_for(medic, patient, f"clean{'s' if not medic.is_player else ''} and dust{'s' if not medic.is_player else ''} "
                                          f"the wound with sulfa", "good")
@@ -262,12 +270,22 @@ def can_help(game, medic, patient) -> bool:
             return True
         if b.unconscious > 0 and b.blood > 3200:
             return True
+        if any(w.fracture and not b.splinted_at(w.part) for w in b.wounds) and \
+                medic.find(lambda i: i.t.tool == "splint"):
+            return True
+        if b.infection() > 30 and (medic.medical("penicillin") or medic.medical("sulfa")):
+            return True
+        if b.__dict__.get("shock", 0) > 60 and b.blood > 2500 and not b.warm:
+            return True
         if any(0 < b.hp[p] < b.max[p] * 0.7 for p in PARTS) and (medic.medical("kit") or medic.medical("bandage")):
             return True
     else:
         if b.effective_pain() > 70 and medic.medical("morphine"):
             return True
         if b.blood < 3800 and medic.medical("plasma"):
+            return True
+        if any(w.fracture and not b.splinted_at(w.part) for w in b.wounds) and \
+                medic.find(lambda i: i.t.tool == "splint"):
             return True
     return False
 

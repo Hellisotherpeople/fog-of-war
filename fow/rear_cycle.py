@@ -62,8 +62,11 @@ def feed(game) -> None:
                     can.uses = max(can.uses, can.t.uses)      # (and the canteens are really filled)
                 if not m.is_player:
                     _tally(game, "kitchen")
-                m.morale = min(100.0, m.morale + 1.5)
-                m.fatigue = max(0.0, m.fatigue - 0.5)
+                rested = m.squad is not None and _resting(game, m.squad)
+                m.morale = min(100.0, m.morale + (4.0 if rested else 1.5))
+                m.fatigue = max(0.0, m.fatigue - (6.0 if rested else 0.5))
+                if rested and m.weapon is not None and getattr(m.weapon, "condition", 1.0) < 0.95:
+                    m.weapon.condition = min(1.0, m.weapon.condition + 0.08)   # (hot food and a pull-through in the lull)
                 m.ai["fed_turn"] = game.turn
                 fed += 1
             if fed:
@@ -84,6 +87,30 @@ def _line(sq) -> bool:
     fought out to a count, and a surgeon sent up to hold a hedge is no relief), and not a crew with its gun."""
     return sq.kind not in ("staff", "rear", "aid", "supply", "hq") and not sq.vehicles and \
         not sq.__dict__.get("convoy") and not sq.__dict__.get("no_count")
+
+
+def _sheltered_billet(game, side, back):
+    """Find a roofed friendly building or depot near `back` so a relieved section rests under cover."""
+    m = game.map
+    if m is None or back is None:
+        return back
+    best = None
+    for rec in getattr(m, "gen_positions", None) or ():
+        if rec.get("side") == side and not rec.get("destroyed") and rec.get("kind") in ("depot", "food_depot", "hq", "aid"):
+            rx, ry = rec.get("x", 0), rec.get("y", 0)
+            if m.in_bounds(rx, ry) and m.walk[rx, ry]:
+                d = max(abs(rx - back[0]), abs(ry - back[1]))
+                if d <= 36 and (best is None or d < best[0]):
+                    best = (d, (rx, ry))
+    if best is not None:
+        return best[1]
+    for b in getattr(m, "buildings", None) or ():
+        bx, by = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
+        if m.in_bounds(bx, by) and m.walk[bx, by]:
+            d = max(abs(bx - back[0]), abs(by - back[1]))
+            if d <= 24 and (best is None or d < best[0]):
+                best = (d, (bx, by))
+    return best[1] if best is not None else back
 
 
 def rotate(game) -> None:
@@ -114,22 +141,28 @@ def rotate(game) -> None:
             back = fresh.anchor()
             if max(abs(back[0] - anc[0]), abs(back[1] - anc[1])) > 45:
                 continue
-            # swap them over: the fresh section takes the ground and the order
+            billet = _sheltered_billet(game, side, back)
+            # swap them over: the fresh section takes the ground and the order; the battered one goes to a billet
             from .ai import Order
             fresh.order = Order(sq.order.kind, target=sq.order.target, obj=sq.order.obj,
                                 radius=sq.order.radius, issued=game.turn, roe=sq.order.roe)
             fresh.arrived = False
             fresh.rep["relieved"] = game.turn + ROTATE_REST
-            sq.order = Order("move", target=back, radius=8, issued=game.turn)     # (back to where the fresh men were)
+            sq.order = Order("move", target=billet, radius=6, issued=game.turn)
             sq.arrived = False
             sq.rep["relieved"] = game.turn + ROTATE_REST
             sq.rep["relieved_by"] = fresh.id
+            sq.rep["billet"] = billet
+            sq.rep["lull_stage"] = "rest"
             idle.remove(fresh)
             p = game.player
             if p is not None and (sq is p.squad or (p.squad is not None and sq.side == p.side and
                                                     max(abs(anc[0] - p.x), abs(anc[1] - p.y)) < 25)):
                 game.msg(f"{fresh.name} comes up through you to take the ground over: you're relieved. "
-                         f"Get back, get fed, and get your heads down.", "good")
+                         f"Back to the billet for hot food, a pull-through, and sleep.", "good")
+                if sq is p.squad:
+                    from . import diary
+                    diary.entry(game, "lull", f"Relieved off the line by {fresh.name}. Heading back to a billet to eat and sleep.")
             net = getattr(game, "opponents", None)
             if net is not None:
                 from .opponent import net as say_net

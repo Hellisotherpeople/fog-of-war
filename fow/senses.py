@@ -208,8 +208,8 @@ def concealment_factor(game, viewer, target) -> float:
     """Multiplier on detection range for a target (1 = fully exposed).  It's the target's: where he is,
     how he's lying, whether he's moving or firing - so it's worked out once per target per moment,
     not once per man looking at him."""
-    key = (game.turn, target.x, target.y, getattr(target, "stance", -1), getattr(target, "moved_turn", -1),
-           getattr(target, "fired_turn", -1), id(game.map))
+    key = (game.turn, target.x, target.y, getattr(target, "z", 0), getattr(target, "stance", -1),
+           getattr(target, "moved_turn", -1), getattr(target, "fired_turn", -1), id(game.map))
     cc = target.__dict__.get("_conceal") if hasattr(target, "__dict__") else None
     if cc is not None and cc[0] == key:
         return cc[1]
@@ -228,7 +228,13 @@ def _concealment(game, target) -> float:
         if target.fired_turn >= game.turn - 3 or target.moved_turn >= game.turn - 1:
             f = 1.0
         return f
-    c = m.conceal[target.x, target.y] / 100.0
+    tz = getattr(target, "z", 0)
+    if tz != 0:
+        from .floors import tile_at as _ftile
+        fd = _ftile(m, target.x, target.y, tz)
+        c = (fd.conceal if fd is not None else 0) / 100.0
+    else:
+        c = m.conceal[target.x, target.y] / 100.0
     st = 2 if target.downed else target.stance
     c *= {0: 0.35, 1: 0.75, 2: 1.0}[st]
     f = 1.0 - c
@@ -542,6 +548,7 @@ def player_fov(game):
         see[tx0:tx0 + tbw, ty0:ty0 + tbh] = True
     if p.z > 0:
         # the storey's own walls and windows, over the elevated view of the ground
+        from .floors import height_advantage
         b = m.building_at(ox, oy)
         if b is not None:
             x0b, y0b, bw, bh = b[0]
@@ -550,7 +557,7 @@ def player_fov(game):
                 for y in range(max(0, y0b), min(m.h, y0b + bh)):
                     d = _ftile(m, x, y, p.z)
                     see[x, y] = bool(d is None or d.see or d.window)
-            r = min(r, 26)
+        r = min(max(m.w, m.h), int(r * height_advantage(p, None)))
     fov = tcod.map.compute_fov(see, (ox, oy), radius=r, light_walls=True,
                                algorithm=tcod.constants.FOV_SYMMETRIC_SHADOWCAST)
     vs = viewshed(m, ox, oy, r, eye_h, 1.2)       # and not over the crest of a hill (relief.py)
@@ -620,6 +627,9 @@ def player_can_see_actor(game, a) -> bool:
     if dist <= 2:
         return True
     r = game.view_range_cache * eye_mult_at(game, a.x, a.y)
+    if pz > 0 and p.vehicle is None:
+        from .floors import height_advantage
+        r *= height_advantage(p, a)
     if p.vehicle is None and p.suppression > 40:
         r *= 1 - (p.suppression - 40) / 150
     if game.player_binoculars:
@@ -645,10 +655,14 @@ def sound_at(game, sx, sy, loud, lx, ly) -> float:
             return level
         if level - 30 >= HEAR_THRESHOLD + 30:
             return level - 30
-        pts = tcod.los.bresenham((sx, sy), (lx, ly))[1:-1]
-        if len(pts):
-            att = T.SOUND[game.map.t[pts[:, 0], pts[:, 1]]].sum()
-            level -= min(30, att * 0.5)
+        from . import native
+        if native.core is not None and hasattr(native.core, "sound_attenuation"):
+            level -= native.core.sound_attenuation(game.map.t, T.SOUND, int(sx), int(sy), int(lx), int(ly))
+        else:
+            pts = tcod.los.bresenham((sx, sy), (lx, ly))[1:-1]
+            if len(pts):
+                att = T.SOUND[game.map.t[pts[:, 0], pts[:, 1]]].sum()
+                level -= min(30, att * 0.5)
     return level
 
 

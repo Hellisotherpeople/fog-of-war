@@ -42,7 +42,10 @@ def tally(game, what, n=1) -> None:
 
 def flag(game, a, need, dirty=False) -> None:
     """Once a minute, from sustain.tick: does he want anything?  (No kit is looked through here.)"""
-    if need["hunger"] > WANT or need["thirst"] > WANT or dirty or a.fatigue > 55 or \
+    w = a.weapon
+    dry = w is not None and w.t.kind == "gun" and w.t.cal and w.t.cat != "at_disposable" and \
+        w.loaded <= max(0, w.t.mag // 3) and a.ammo_count(w) < max(1, w.t.mag)
+    if need["hunger"] > WANT or need["thirst"] > WANT or dirty or dry or a.fatigue > 55 or \
             a.ai.get("sleep_debt", 0.0) > 60:
         a.ai["want"] = True
     else:
@@ -75,7 +78,8 @@ def free(game, a, sq) -> bool:
     if c is not None and c[1] > game.turn and c[0] != "rest":
         return False                              # (on sentry, or detailed to work: garrison.py)
     if a.carrying is not None or ai.get("post") is not None or ai.get("to_aid") is not None \
-            or ai.get("runner") or ai.get("support_job") or ai.get("litter") or ai.get("escort") is not None:
+            or ai.get("runner") or ai.get("support_job") or ai.get("litter") or ai.get("escort") is not None \
+            or ai.get("escort_prisoner") is not None:
         return False
     if sq is None:
         return True

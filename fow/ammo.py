@@ -48,8 +48,13 @@ def best_source(actor, gun):
             return it
         if f in ("tube", "single", "clip") and t.kind == "ammo":
             return it
-        if f == "mag" and t.kind == "ammo" and gun.t.kind == "gun" and gun.t.cat in ("at_launcher",):
+        if f == "mag" and t.kind == "ammo" and gun.t.kind == "gun" and gun.t.cat in ("at_launcher", "mortar", "flamer"):
             return it
+    if f == "mag" and gun is not None and gun.mag_item is not None and gun.mag_item.functional and \
+            gun.loaded < gun.mag_item.t.mag:
+        for it in sources(actor, gun):
+            if it.t.kind == "ammo" and it.count > 0:
+                return it
     return None
 
 
@@ -102,8 +107,11 @@ def reload(game, actor, gun=None, speed=False) -> int | None:
     if gun is None or not gun.functional or gun.t.kind != "gun":
         return None
     t = gun.t
-    if t.cat in ("at_disposable", "flamer"):
+    if t.cat == "at_disposable":
         return None
+    if t.cat == "flamer":
+        c = _reload_loose(game, actor, gun)
+        return max(c, 220) if c is not None else None
     f = feed(gun)
     inv = actor.invent
     if f == "mag":
@@ -115,6 +123,16 @@ def reload(game, actor, gun=None, speed=False) -> int | None:
                 new = it
                 break
         if new is None:
+            # No loaded spare magazine: if the seated magazine is empty or partial and we have loose rounds, top it up.
+            m = gun.mag_item
+            if m is not None and m.functional and gun.loaded < m.t.mag and loose_rounds(actor, t.cal) > 0:
+                m.loaded = gun.loaded
+                n_fill = fill_magazine(actor, m)
+                if n_fill > 0:
+                    gun.loaded = m.loaded
+                    gun.known_rounds = True
+                    game.emit_sound(actor.x, actor.y, 15, "reload", "rounds thumbing into a magazine", actor.side, actor)
+                    return min(900, t.reload_cost + n_fill * 45)
             return None
         loc = actor.loc(new)
         grid, gpos, rot = new.grid, new.gpos, new.rot
@@ -282,7 +300,8 @@ def needs_refill(actor, gun) -> bool:
     mags = [s for s in sources(actor, gun) if s.t.kind == "mag"]
     if any(m.loaded > 0 for m in mags):
         return False
-    return bool(mags) and loose_rounds(actor, gun.t.cal) > 0
+    seated = gun.mag_item if gun.mag_item is not None and gun.mag_item.functional and gun.loaded < gun.mag_item.t.mag else None
+    return (bool(mags) or seated is not None) and loose_rounds(actor, gun.t.cal) > 0
 
 
 def _spare_for(giver, gun):
@@ -314,34 +333,38 @@ def hand_over(game, giver, receiver, gun, max_items=2) -> int:
     return n
 
 
-def give_loads(actor, gun, loads: int):
-    """`loads` magazines' (or clips', or belts') worth of ammunition for a gun."""
-    return give_ammo(actor, gun, int(loads) * max(1, gun.t.mag or 1))
+def give_loads(actor, gun, loads: int, create_pack: bool = True) -> int:
+    """`loads` magazines' (or clips', or belts') worth of ammunition for a gun. Returns rounds issued."""
+    return give_ammo(actor, gun, int(loads) * max(1, gun.t.mag or 1), create_pack=create_pack)
 
 
-def give_ammo(actor, gun, rounds: int):
-    """Issue ammunition for a gun as it would be carried: magazines, clips, or loose."""
+def give_ammo(actor, gun, rounds: int, create_pack: bool = True) -> int:
+    """Issue ammunition for a gun as it would be carried: magazines, clips, or loose. Returns rounds issued."""
     from .entities import Item
     t = gun.t
     f = feed(gun)
-    if f == "mag" and t.cat not in ("at_launcher", "mortar"):
+    issued = 0
+    if f == "mag" and t.cat not in ("at_launcher", "mortar", "flamer"):
         per = t.mag
         n = rounds // per
         for _ in range(n):
             m = Item(t.magtype)
             if actor.add_item(m) is None:
-                if actor.invent.slots["pack"] is None:
+                if create_pack and actor.invent.slots["pack"] is None:
                     from .data.items import PACKS
                     actor.invent.slots["pack"] = Item(PACKS.get(actor.nation, "backpack"))
                     if actor.add_item(m) is not None:
+                        issued += per
                         continue
                 break
+            issued += per
         rest = rounds - n * per
         if rest > 0:
             m = Item(t.magtype, full=False)
             m.loaded = rest
-            actor.add_item(m)
-        return
+            if actor.add_item(m) is not None:
+                issued += rest
+        return issued
     if f == "stripper":
         from .inventory import stack_max
         s = ITEMS[t.stripper]
@@ -352,10 +375,19 @@ def give_ammo(actor, gun, rounds: int):
             k = min(mx, left)
             if actor.add_item(Item(t.stripper, k)) is None:
                 break
+            issued += k * s.mag
             left -= k
         rest = rounds - n * s.mag
         if rest:
-            actor.add_item(Item(ammo_id(t.cal), rest))
-        return
+            it = Item(ammo_id(t.cal), rest)
+            if actor.add_item(it) is not None:
+                issued += rest
+        return issued
     if t.cal:
-        actor.add_item(Item(ammo_id(t.cal), rounds))
+        it = Item(ammo_id(t.cal), rounds)
+        before = it.count
+        if actor.add_item(it) is not None:
+            issued += before
+        elif it.count < before:
+            issued += before - it.count
+    return issued

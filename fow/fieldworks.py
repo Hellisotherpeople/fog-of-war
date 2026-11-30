@@ -206,9 +206,18 @@ def act(game, a, visible):
     a.stamina = max(0, a.stamina - .5)
     if p["work"] >= required:
         cells = footprint(p["kind"], *p["point"])
+        blocked_cells = {(x, y) for x, y, t in cells if not T.WALK[T.ID[t]]}
+        # If the engineer is standing on a solid cell of his own work, step him aside first.
+        if (a.x, a.y) in blocked_cells:
+            from . import actions as A
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)):
+                nx, ny = a.x + dx, a.y + dy
+                if (nx, ny) not in blocked_cells and game.map.in_bounds(nx, ny) and \
+                        game.map.walk[nx, ny] and (nx, ny) not in game.soldier_at and (nx, ny) not in game.vehicle_at:
+                    if A.move(game, a, dx, dy):
+                        break
         # Do not seal someone inside a wall or overwrite a vehicle that drove onto the site.
-        if any(not T.WALK[T.ID[t]] and ((x, y) in game.soldier_at or (x, y) in game.vehicle_at)
-               for x, y, t in cells):
+        if any((x, y) in game.soldier_at or (x, y) in game.vehicle_at for x, y in blocked_cells):
             p["status"] = "clear the site for completion"
             return 100
         for x, y, t in cells:

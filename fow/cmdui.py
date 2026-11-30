@@ -162,11 +162,15 @@ def open_command(ps):
             opts.insert(0, (row, ("sq", sq.id), col, True))
         if att:
             opts.append(("Attached to you", None, HEAD, False))
+            if len(att) > 1:
+                opts.append(("  Order ALL attached units at once...", ("attached_all", 0), (245, 225, 140), True))
             for sq in att:
                 row, col = unit_row(g, sq, 1)
                 opts.append((row, ("sq", sq.id), col, True))
     if others:
         opts.append(("Men here you outrank", None, HEAD, False))
+        opts.append(("  Place ALL nearby men you outrank under your command", ("attach_all", 0), (245, 225, 140), True))
+        opts.append(("  Order ALL nearby men you outrank at once...", ("others_all", 0), HEAD, True))
         for sq in others:
             row, col = unit_row(g, sq, 1)
             opts.append((row, ("sq", sq.id), col, True))
@@ -225,6 +229,31 @@ def _pick(ps, v):
         ps.cmd_show = False
         ps.app.push(os_)
         return
+    if kind == "attach_all":
+        chain, others = command_units(g)
+        taken = 0
+        for sq in others:
+            ok, _ = g.command.authority(g, sq)
+            if ok and sq.id not in g.command.attached:
+                g.command.attached.add(sq.id)
+                taken += 1
+        if taken:
+            g.player.say("You're with me now — form on my command!", g.turn, 4)
+            g.msg(f"You place {taken} nearby unit{'s' if taken != 1 else ''} directly under your command.", "good")
+            ps.act(60)
+        else:
+            g.msg("Everyone nearby who answers to you is already under your command.", "info")
+        return open_command(ps)
+    if kind == "others_all":
+        _, others = command_units(g)
+        if not others:
+            return open_command(ps)
+        return unit_menu(ps, others, "All nearby men you outrank")
+    if kind == "attached_all":
+        att = [sq for sq in g.squads if not sq.gone and sq.id in g.command.attached and (sq.members or sq.vehicles)]
+        if not att:
+            return open_command(ps)
+        return unit_menu(ps, att, "All attached units")
     if kind == "sq":
         sq = next((s for s in g.squads if s.id == ident and not s.gone), None)
         if sq is None:

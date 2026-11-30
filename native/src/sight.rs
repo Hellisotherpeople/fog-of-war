@@ -100,3 +100,56 @@ pub fn sight_lines<'py>(
     }
     Ok(out.into_pyarray(py))
 }
+
+#[pyfunction]
+pub fn sound_attenuation(
+    tiles: PyReadonlyArray2<'_, i32>,
+    sound_lut: PyReadonlyArray1<'_, i16>,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+) -> PyResult<f64> {
+    let t = tiles.as_array();
+    let lut = sound_lut.as_array();
+    let (w, h) = t.dim();
+    if x0 < 0 || y0 < 0 || x0 >= w as i64 || y0 >= h as i64
+        || x1 < 0 || y1 < 0 || x1 >= w as i64 || y1 >= h as i64
+    {
+        return Err(PyValueError::new_err("sound trace out of bounds"));
+    }
+    let dx = (x1 - x0).abs();
+    let dy = (y1 - y0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx - dy;
+    let mut x = x0;
+    let mut y = y0;
+    let mut att: i64 = 0;
+    let lut_len = lut.len();
+    loop {
+        if x == x1 && y == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 > -dy {
+            err -= dy;
+            x += sx;
+        }
+        if e2 < dx {
+            err += dx;
+            y += sy;
+        }
+        if x == x1 && y == y1 {
+            break;
+        }
+        let tid = t[(x as usize, y as usize)] as usize;
+        if tid < lut_len {
+            att += lut[tid] as i64;
+            if att >= 60 {
+                return Ok(30.0);
+            }
+        }
+    }
+    Ok((att as f64 * 0.5).min(30.0))
+}

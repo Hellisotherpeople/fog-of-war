@@ -106,7 +106,7 @@ def see_through(m, x, y, z):
     d = tile_at(m, x, y, z)
     if d is None:
         return True                    # out of the building: air, and the world beyond
-    return bool(d.see or d.key in ("upper_window", "upper_window_broken", "upper_wall", "parapet",
+    return bool(d.see or d.key in ("upper_window", "upper_window_broken", "parapet",
                                    "floor_hole", "stairwell"))
 
 
@@ -260,22 +260,15 @@ def fall(game, a, from_z=None):
     """A man over a hole, or on a floor that has gone: down, hard, one storey at a time."""
     m = game.map
     z = a.z if from_z is None else from_z
-    if z == 0:
+    if z <= 0:
         return
     old_z = z
     dz = 0
-    while z < 0:
-        z += 1
+    nz = z - 1
+    while nz > 0 and not floor_under(m, a.x, a.y, nz):      # (down until there is something to land on)
+        nz -= 1
         dz += 1
-    if z > 0:
-        nz = z - 1
-        while nz > 0 and not floor_under(m, a.x, a.y, nz):      # (down until there is something to land on)
-            nz -= 1
-            dz += 1
-        a.z = nz
-    else:
-        a.z = 0
-        dz += 1
+    a.z = nz
     a.stance = 2
     game.pop_actor_at(a, a.x, a.y, old_z)
     x, y = a.x, a.y
@@ -631,6 +624,9 @@ def ai_act(game, a, vis, sq):
     fleeing = sq is not None and sq.state in ("rout", "retreat")
     moving = moving or fleeing
     if z < 0:
+        # Fight enemies who came down into the cellar instead of sitting paralyzed.
+        if vis and any(getattr(e, "z", 0) < 0 for e in vis):
+            return None
         if a.suppression < 20 and game.turn - a.ai.get("shelled", -999) > 60:
             c = A.climb(game, a, 1)
             if c:
@@ -704,10 +700,10 @@ def ai_act(game, a, vis, sq):
                     if c:
                         return c
         return None
-    # holding a window: lean into it, keep down between shots
+    # holding a window: kneel at the sill (never force standing every tick — that deadlocks aim/stance)
     if z > 0 and d is not None:
-        if d.key in ("upper_window", "upper_window_broken", "parapet") and a.stance != 0:
-            a.stance = 0
+        if d.key in ("upper_window", "upper_window_broken", "parapet") and a.stance > 1:
+            a.stance = 1
         elif d.key not in ("upper_window", "upper_window_broken", "parapet") and vis and a.stance == 0:
             a.stance = 1
         if not vis and not moving and game.rng.random() < 0.02:
@@ -750,9 +746,9 @@ def overlay(game, arr_t, arr_glyph, arr_fg, arr_bg, x0, y0, w, h, z):
                 continue
             d = tile_at(m, x, y, z)
             if d is None:
-                arr_glyph[xx, yy] = ord("·") if m.explored[x, y] else ord(" ")
-                arr_fg[xx, yy] = np.array([60, 58, 52]) if m.explored[x, y] else np.array([0, 0, 0])
-                arr_bg[xx, yy] = arr_bg[xx, yy] * 0.45
+                # keep a dim ghost of the ground/storey below so streets, walls and drops stay legible
+                arr_fg[xx, yy] = arr_fg[xx, yy] * 0.42 + np.array([10, 12, 16])
+                arr_bg[xx, yy] = arr_bg[xx, yy] * 0.40
                 continue
             v = int(m.var[x, y]) % T.MAXV
             arr_glyph[xx, yy] = T.GLYPHS[d.id, v]

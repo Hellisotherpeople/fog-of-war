@@ -503,10 +503,12 @@ class Landscape:
             return (0, 0)
         self._export(game)
         old_origin = self.origin
+        seen = set()
         for project in game.map.__dict__.get('works', []):
             records(project, *old_origin)
             previous = project.get('previous')
-            if previous is not None:
+            if previous is not None and id(previous) not in seen:
+                seen.add(id(previous))
                 previous.target = point(previous.target, *old_origin)
             if project not in self.works:
                 self.works.append(project)
@@ -516,7 +518,6 @@ class Landscape:
         self.actors.update((a.id, a) for a in game.actors)
         self.vehicles.update((v.id, v) for v in game.vehicles)
         self.squads.update((sq.id, sq) for sq in game.squads)
-        seen = set()
         for a in game.actors:
             entity(a, *old_origin)
             a._stream_dormant = True
@@ -679,7 +680,8 @@ class Landscape:
             if m.in_bounds(px-ox, py-oy):
                 records(project, -ox, -oy)
                 previous = project.get('previous')
-                if previous is not None:
+                if previous is not None and id(previous) not in seen:
+                    seen.add(id(previous))
                     previous.target = point(previous.target, -ox, -oy)
                 m.works.append(project)
         self.active_actors = {a.id for a in actors}
@@ -835,7 +837,7 @@ class Landscape:
             if a.id in self.active_actors or not a.alive:
                 continue
             if not a.body.at_rest():
-                a.body.update(game.rng)
+                a.body.update(game.rng, turn=game.turn)
             if a.suppression:
                 a.suppression = max(0, a.suppression-3)
             # No stored action credit when the detailed simulation resumes.

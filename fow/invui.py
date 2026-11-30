@@ -88,18 +88,20 @@ class InventoryScreen:
     def render(self, con):
         game = self.game
         self.cells = []
+        from .render import _view
+        vw, vh = _view(con)
         loot = self.loot
         own_w = 66 if loot is None else 56
-        loot_w = VIEW_W - own_w - 1 if loot is not None else 0
+        loot_w = vw - own_w - 1 if loot is not None else 0
         total = own_w + loot_w
         ax, ay = self.play._screen_anchor()
-        x0 = max(0, min(VIEW_W - total, ax + 3 if ax + 3 + total <= VIEW_W else ax - 3 - total))
-        if total > VIEW_W - 2:
+        x0 = max(0, min(vw - total, ax + 3 if ax + 3 + total <= vw else ax - 3 - total))
+        if total > vw - 2:
             x0 = 1
         y0 = 1
-        h = VIEW_H - 2
+        h = vh - 2
         # connector to the soldier
-        if 0 <= ax < VIEW_W and 0 <= ay < VIEW_H and not (x0 <= ax < x0 + total):
+        if 0 <= ax < vw and 0 <= ay < vh and not (x0 <= ax < x0 + total):
             edge = x0 if x0 > ax else x0 + total - 1
             step = 1 if edge > ax else -1
             for cx in range(ax + step, edge, step):
@@ -124,7 +126,7 @@ class InventoryScreen:
             col = (60, 110, 60) if ok else (130, 50, 50)
             for i in range(w * CW):
                 for j in range(hh * CH):
-                    if 0 <= rx + i < VIEW_W and 0 <= ry + j < VIEW_H:
+                    if 0 <= rx + i < vw and 0 <= ry + j < vh:
                         con.print(rx + i, ry + j, " ", bg=col)
             con.print(rx, ry, label_for(it)[: w * CW], fg=(255, 255, 230), bg=col)
         if self.menu is not None:
@@ -667,13 +669,17 @@ class InventoryScreen:
                 if not ok:
                     self.say("It doesn't fit there.")
                     return
-                cost += 40 + ACCESS.get(target.inv.location(it), 80) // 3
+                it.where = target.inv.location(it)
+                cost += 40 + ACCESS.get(it.where, 80) // 3
             else:
                 cost += self._remove_from_origin(it, origin)
                 cell["grid"].place(it, cell["x"], cell["y"], self.held_rot)
                 it.where = target.inv.location(it)
                 cost += 40
         elif cell["kind"] == "slot":
+            if origin is target and target.inv.slots.get(cell["slot"]) is it:
+                self.held = None                   # dropped right back onto its own slot: no-op
+                return
             cost += self._remove_from_origin(it, origin)
             target.inv.slots[cell["slot"]] = it
             it.grid = None
@@ -718,6 +724,8 @@ class InventoryScreen:
             cost = self._remove_from_origin(it, src)
             if dst.ground is not None:
                 game.map.add_item(dst.ground[0], dst.ground[1], it)
+                if it.data and it.data.get("live") is not None:
+                    game.drop_live(it, *dst.ground)
             elif dst.inv.add(it) is None:
                 if p.add_item(it) is None:
                     game.map.add_item(p.x, p.y, it)       # (never into thin air: at worst, at your feet)
@@ -759,6 +767,8 @@ class InventoryScreen:
             return
         cost = self._remove_from_origin(it, pane)
         game.map.add_item(p.x, p.y, it)
+        if it.data and it.data.get("live") is not None:
+            game.drop_live(it, p.x, p.y)
         self.say(f"You drop the {it.name}.")
         self.spend(cost)
 
@@ -836,6 +846,9 @@ class InventoryScreen:
         p = game.player
         t = it.t
         if t.kind == "gun":
+            if it.loaded <= 0 and it.mag_item is None:
+                self.say("Nothing to unload.")
+                return
             spill = unload(p, it)
             if spill is not None:
                 game.map.add_item(p.x, p.y, spill)
@@ -870,11 +883,11 @@ class InventoryScreen:
             opts.append(("Take it", "take", None, True))
         if t.kind in ("gun", "melee") and mine:
             opts.append(("Take in hand", "use", None, True))
-        if t.kind == "gun" and t.mag > 1:
+        if t.kind == "gun" and t.mag >= 1 and t.cat != "at_disposable" and mine:
             opts.append(("Reload", "load", None, True))
             opts.append(("Unload", "unload", None, True))
             opts.append(("Check the rounds", "count", None, True))
-        if t.kind == "mag":
+        if t.kind == "mag" and mine:
             opts.append(("Fill from loose rounds", "load", None, True))
             opts.append(("Empty it", "unload", None, True))
             opts.append(("Count the rounds", "count", None, True))
@@ -960,6 +973,10 @@ def loot_sources_at(game, x, y, reach=0):
         from .senses import los_clear
         if not los_clear(game, x, y, sx, sy):
             continue
+        from . import tiles as T
+        if T.DEFS[int(m.t[sx, sy])].key == "ammo_stack":
+            from .loot import stock_ammo_dump
+            stock_ammo_dump(game, sx, sy)
         where = "" if (sx, sy) == (x, y) else f" ({COMPASS.get((sx - x, sy - y), '')})"
         loose = [i for i in m.items_at(sx, sy) if i.t.kind != "corpse"]
         if loose:

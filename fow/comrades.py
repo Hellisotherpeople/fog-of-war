@@ -62,7 +62,8 @@ BUSY = ("support_job", "litter", "runner", "escort", "escort_prisoner", "patient
 ANSWER: dict = {}          # ask kind -> fn(game, q, asker, yes, how)
 ASK_KIND = {"share": "food", "stag": "stag", "visit": "decision", "resupply": "decision", "advise": "advise",
             "check": "check", "fire": "runner",
-            "errand": "runner", "pullback": "decision", "letters": "decision", "charge": "decision"}
+            "errand": "runner", "pullback": "decision", "letters": "decision", "charge": "decision",
+            "ship_coffee": "food", "ship_help": "aid"}
 JOBS: dict = {}            # job kind -> fn(game, a, b, job, vis, near_enemy)
 
 
@@ -1428,7 +1429,38 @@ def _stag_over(game, st, p, stag) -> None:
         note(game, "word", a, p)
 
 
-ANSWER.update(share=_ans_share, stag=_ans_stag, spare=_ans_spare)
+def _ans_ship_coffee(game, q, a, yes, how):
+    p = game.player
+    if not yes:
+        if a is not None and a.alive:
+            _tell(game, a, f"{a.rank_short} {a.last_name} shrugs and drinks it {a.himself}.", "info")
+        return
+    p.fatigue = max(0.0, p.fatigue - 18.0)
+    p.morale = min(100.0, p.morale + 5.0)
+    p.body.temp = min(37.0, getattr(p.body, "temp", 37.0) + 0.6)
+    if a is not None and a.alive:
+        from . import people
+        people.warm(a, 0.08)
+        _tell(game, a, f"Hot coffee from {a.rank_short} {a.last_name}. Takes the chill out of the watch.", "good")
+
+
+def _ans_ship_help(game, q, a, yes, how):
+    p = game.player
+    if not yes or a is None or not a.alive:
+        return
+    what = q.get("data", {}).get("what", "bandage")
+    from .entities import Item
+    if what == "bandage":
+        if p.add_item(Item("bandage", 1)):
+            _tell(game, a, f"{a.rank_short} {a.last_name} presses a fresh battle dressing into your hand.", "good")
+    elif what == "steady":
+        p.suppression = max(0.0, p.suppression - 25.0)
+        p.morale = min(100.0, p.morale + 6.0)
+        _tell(game, a, f"{a.rank_short} {a.last_name} grips your shoulder. 'Steady now - keep her fighting.'", "good")
+
+
+ANSWER.update(share=_ans_share, stag=_ans_stag, spare=_ans_spare,
+              ship_coffee=_ans_ship_coffee, ship_help=_ans_ship_help)
 
 
 # ============================================================================ every two seconds (from social.tick)

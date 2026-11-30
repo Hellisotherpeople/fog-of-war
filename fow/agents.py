@@ -301,6 +301,8 @@ def setup(game, notes, strip_friends, sid="agent"):
     who = (f"You are {cv['name']}, {cv['trade']} - {cv['story']}." if cv.get("name") else
            f"You came in {cv['story']}.")
     notes.insert(0, f"{c['name']}, circuit {cv['circuit']} ('{cv['field']}'). {who}")
+    from . import diary
+    diary.entry(game, "agent", f"Behind the lines for {c['name']} ({cv['circuit']}). Cover: {cv.get('name') or cv['story']}.")
     return ms
 
 

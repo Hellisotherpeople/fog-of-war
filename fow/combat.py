@@ -124,11 +124,26 @@ def after_shot_aim(a, t, rounds):
     a.aim_turns = max(0, a.aim_turns - (2 if bolt else 1))
 
 
-def dispersion(game, shooter, weapon, tx: int, ty: int, burst_index: int = 0) -> float:
-    """Total angular error (degrees, 1 sigma) for a shot."""
+def _shooter_disp(game, shooter, weapon) -> tuple[float, float]:
+    """Shooter-invariant dispersion base and multiplier (cached per actor/turn/state)."""
     t = weapon.t
-    d = t.disp + (1 - weapon.condition) * 2.5
+    ai = getattr(shooter, "ai", None)
+    nd = ai.get("needs") if isinstance(ai, dict) else None
+    key = (game.turn, id(weapon), shooter.stance, int(shooter.suppression), round(weapon.condition, 2),
+           int(weapon.heat), shooter.moved_turn >= game.turn - 1, shooter.deployed,
+           int(getattr(shooter, "stamina", 100.0)), int(getattr(shooter, "fatigue", 0.0)),
+           int(shooter.morale), round(getattr(shooter, "recoil", 0.0), 2),
+           len(shooter.body.wounds), int(shooter.body.pain), int(shooter.body.morphine),
+           round(shooter.body.__dict__.get("temp", 37.0), 1),
+           int(ai.get("sleep_debt", 0.0)) if isinstance(ai, dict) else 0,
+           int(nd.get("hunger", 0.0)) if isinstance(nd, dict) else 0,
+           int(nd.get("thirst", 0.0)) if isinstance(nd, dict) else 0)
+    c = shooter.__dict__.get("_disp_cache")
+    if c is not None and c[0] == key:
+        return c[1]
     from .skills import level, aim_mult, suppress_mult
+    from .familiar import sloppy
+    d = t.disp + (1 - weapon.condition) * 2.5
     skill = level(shooter, "gunnery" if t.cat == "hmg" else "marksmanship")
     d += max(0.0, (8 - skill)) * 0.14
     st = shooter.stance
@@ -139,22 +154,39 @@ def dispersion(game, shooter, weapon, tx: int, ty: int, burst_index: int = 0) ->
         d += 1.2
     d += shooter.suppression / 28.0 * suppress_mult(shooter)      # (rounds going past shake a steady man less)
     d += shooter.body.aim_penalty()
-    from .weather import aim_penalty as weather_aim
-    d += weather_aim(game, shooter, math.hypot(tx - shooter.x, ty - shooter.y))
     d += max(0.0, 35.0 - getattr(shooter, "stamina", 100.0)) / 35.0 * 0.9     # heaving chest
     if weapon.heat > 60:
         d += (weapon.heat - 60) / 25
-    from .familiar import sloppy
     d += sloppy(shooter, t)
     if "temp" in shooter.body.__dict__:
         from .thermal import aim_penalty
         d += aim_penalty(shooter)                  # shaking with cold, or reeling in the heat
-    if getattr(shooter, "ai", None) is not None:
+    if ai is not None:
         from .pace import aim_penalty as pace_penalty
         d += pace_penalty(game, shooter)           # firing on the run, or too tired to hold it steady
-    # the man behind it: all of the above is an average soldier's shot (skills.aim_mult: who he is, and
-    # whatever is wrong with him today that isn't already counted here)
-    d *= aim_mult(shooter, t.cat == "hmg")
+    mult = aim_mult(shooter, t.cat == "hmg")
+    if ai is not None:
+        if ai.get("ranged", -1) > game.turn and shooter.moved_turn < game.turn - 10:
+            mult *= 0.88                           # ranged-in firing position (garrison.py)
+        if ai.get("volley", -1) >= game.turn:
+            mult *= 0.85                           # ambush volley (doctrine.py: feuerueberfall)
+    sq = getattr(shooter, "squad", None)
+    if sq is not None:
+        fire_mod = (getattr(sq.order, "mod", None) or {}).get("fire", 1.0)
+        if fire_mod and fire_mod != 1.0:
+            mult /= max(0.5, min(1.5, fire_mod))   # concentrated fire drill vs hurried charge
+    res = (d, mult)
+    shooter.__dict__["_disp_cache"] = (key, res)
+    return res
+
+
+def dispersion(game, shooter, weapon, tx: int, ty: int, burst_index: int = 0) -> float:
+    """Total angular error (degrees, 1 sigma) for a shot."""
+    t = weapon.t
+    base_d, mult = _shooter_disp(game, shooter, weapon)
+    dist = math.hypot(tx - shooter.x, ty - shooter.y)
+    from .weather import aim_penalty as weather_aim
+    d = (base_d + weather_aim(game, shooter, dist)) * mult
     sq = getattr(shooter, "squad", None)
     if sq is not None:
         fo = sq.rep.get("fire_order")
@@ -165,10 +197,8 @@ def dispersion(game, shooter, weapon, tx: int, ty: int, burst_index: int = 0) ->
     d *= AIM_MULT[lvl]
     # the last round's kick (and this burst's climb) hasn't settled
     d += getattr(shooter, "recoil", 0.0)
-    if t.scope:
-        dist = math.hypot(tx - shooter.x, ty - shooter.y)
-        if dist < 8:
-            d += 0.8                 # scopes are useless up close
+    if t.scope and dist < 8:
+        d += 0.8                 # scopes are useless up close
     if "crack_shot" in shooter.traits:
         d *= 0.8
     if "shaky" in shooter.traits:
@@ -190,8 +220,9 @@ def estimate_hit(game, shooter, weapon, target) -> float:
     m = game.map
     if not hasattr(target, "vt"):
         from .floors import cover_from as _fcover
-        cov = max(m.cover_toward(target.x, target.y, shooter.x, shooter.y), _fcover(game, target, shooter)) / 100.0
-        pos = max(m.pos_cover[target.x, target.y] / 100.0, _fcover(game, target, shooter) / 100.0)
+        fc = _fcover(game, target, shooter) if getattr(target, "z", 0) != 0 else 0
+        cov = max(m.cover_toward(target.x, target.y, shooter.x, shooter.y), fc) / 100.0
+        pos = max(m.pos_cover[target.x, target.y], fc) / 100.0
         p_vert *= (1 - pos * {0: 0.4, 1: 0.75, 2: 0.95}[stance])
         p_cover = 1 - cov * LOW_COVER_STANCE[stance]
         dz = (getattr(target, "z", 0) or 0) - (getattr(shooter, "z", 0) or 0)
@@ -349,17 +380,22 @@ def trace_projectile(game, ox: int, oy: int, ang: float, max_range: float, dmg: 
     sx, sy = ox + 0.5, oy + 0.5
     rng = game.rng
     shooter_side = shooter.side if shooter is not None else None
-    up = getattr(shooter, "z", 0) > 0 if shooter is not None and hasattr(shooter, "body") else False
+    sz = getattr(shooter, "z", 0) if shooter is not None and hasattr(shooter, "body") else 0
+    tz = getattr(intended, "z", sz) if intended is not None and hasattr(intended, "body") else sz
+    up = sz > 0
+    cellar = sz < 0
     own_top = None
     if up:
         from .floors import inside, open_top
         own_top = open_top(game, shooter)
+    if cellar:
+        from .floors import tile_at as _ftile
     endx, endy = ox, oy
     result = "miss"
     n = len(path)
     energy = dmg
     through = 1.0          # energy left after punching through cover
-    above = _men_above(game, intended)
+    above = _men_above(game, intended) if (not cellar and (up or tz > 0 or from_explosion)) else {}
     for i in range(1 if skip_first else 0, n):
         x, y = int(path[i][0]), int(path[i][1])
         if not (0 <= x < m.w and 0 <= y < m.h):
@@ -372,11 +408,18 @@ def trace_projectile(game, ox: int, oy: int, ang: float, max_range: float, dmg: 
         elif kind == "frag":
             energy = dmg * through * max(0.25, 1 - dist / max_range)
         # ---- creatures
-        a = game.soldier_at.get((x, y))
-        if a is not None and a.z < 0:
-            a = None                                  # (under the floor: nothing flying reaches the cellar)
-        if above and (a is None or a is shooter):
-            a = above.get((x, y), a)                  # the man at the upper window, with nobody below him
+        if cellar:
+            a = game.actor_at(x, y, sz)
+        elif tz > 0 and above and (x, y) in above:
+            a = above[(x, y)]                         # aimed upstairs: ground-floor men don't shield the window
+        else:
+            a = game.soldier_at.get((x, y))
+            if a is not None and a.z < 0:
+                a = None                              # (under the floor: nothing flying from above reaches the cellar)
+            if above and (a is None or a is shooter):
+                cand = above.get((x, y))
+                if cand is not None and (from_explosion or cand is intended or cand.z == sz):
+                    a = cand
         if a is not None and (a is not shooter or from_explosion or ricochets) and a.alive:
             cx, cy = x + 0.5 - sx, y + 0.5 - sy
             perp = abs(cx * sin_a - cy * cos_a)
@@ -415,7 +458,7 @@ def trace_projectile(game, ox: int, oy: int, ang: float, max_range: float, dmg: 
                 result = "hit"
                 break
         # ---- vehicles
-        v = game.vehicle_at.get((x, y))
+        v = None if cellar else game.vehicle_at.get((x, y))
         if v is not None and v is not shooter and v is not getattr(shooter, "vehicle", None) and not v.dead:
             if i > 0 or not skip_first:
                 hit_vehicle(game, v, (pen if pen else (4 if kind == "bullet" else 2)) * through, energy, ox, oy,
@@ -423,7 +466,14 @@ def trace_projectile(game, ox: int, oy: int, ang: float, max_range: float, dmg: 
                 result = "vehicle"
                 break
         # ---- terrain
-        tid = m.t[x, y]
+        if cellar:
+            fd = _ftile(m, x, y, sz)
+            if fd is None or (not fd.see and not fd.walk):
+                result = "terrain"
+                break
+            tid = fd.id
+        else:
+            tid = m.t[x, y]
         if own_top is not None and inside(own_top, x, y):
             continue                                  # out through the belfry, over the parapet
         cover = T.COVER[tid]
@@ -552,27 +602,32 @@ def suppress_line(game, x0, y0, x1, y1, amount, shooter_side, exclude=None):
     pos, actors = game.actor_array()
     if not actors:
         return
-    p0 = np.array([x0, y0], np.float32)
-    seg = np.array([x1 - x0, y1 - y0], np.float32)
-    L2 = float(seg @ seg)
+    sx, sy = x1 - x0, y1 - y0
+    L2 = float(sx * sx + sy * sy)
     if L2 < 1:
         return
-    rel = pos - p0
-    tproj = np.clip((rel @ seg) / L2, 0.0, 1.0)
-    closest = p0 + np.outer(tproj, seg)
-    d = np.sqrt(((pos - closest) ** 2).sum(axis=1))
-    idx = np.nonzero((d < 2.2) & (tproj > 0.02))[0]
-    for k in idx:
+    index = game.__dict__.get("_native_near")
+    if index is not None and hasattr(index, "segment_near"):
+        hits = index.segment_near(float(x0), float(y0), float(x1), float(y1), 2.2, 0.02)
+    else:
+        p0 = np.array([x0, y0], np.float32)
+        seg = np.array([sx, sy], np.float32)
+        rel = pos - p0
+        tproj = np.clip((rel @ seg) / L2, 0.0, 1.0)
+        closest = p0 + np.outer(tproj, seg)
+        d = np.sqrt(((pos - closest) ** 2).sum(axis=1))
+        hits = [(int(k), float(d[k])) for k in np.nonzero((d < 2.2) & (tproj > 0.02))[0]]
+    for k, dk in hits:
         a = actors[k]
-        if a is exclude or not a.alive:
+        if a is exclude or not a.alive or getattr(a, "z", 0) < 0:
             continue
-        f = (1 - d[k] / 2.2)
+        f = (1 - dk / 2.2)
         mult = 0.35 if (shooter_side is not None and a.side == shooter_side) else 1.0
         a.suppression = min(100.0, a.suppression + amount * f * mult * (0.6 if a.stance == 2 else 1.0) *
                             _nerve(a))
         if shooter_side is not None and a.side != shooter_side:
             a.ai["fired_on"] = (int(x0), int(y0), game.turn)      # the crack and the thump: where it came from
-        if a.is_player and d[k] < 1.3 and game.turn != game.ai_last_whizz:
+        if a.is_player and dk < 1.3 and game.turn != game.ai_last_whizz:
             game.ai_last_whizz = game.turn
             game.near_miss()
 
@@ -867,8 +922,8 @@ def _explode(game, x, y, power, radius, *, frags=0, frag_dmg=20, pen=0, attacker
             f = max(0.0, 1 - dist / (radius + 1)) ** 1.6
             dmg = power * 0.55 * f
             a.ai["shelled"] = game.turn
-            if a.z < 0:
-                dmg *= 0.08                          # in the cellar: dust, a ringing in the ears, and alive
+            if a.z < 0 and z >= 0:
+                dmg *= 0.08                          # in the cellar under a surface blast: dust, ringing ears, alive
                 f *= 0.3
             elif a.z != z:
                 dmg *= 0.35 if a.z > 0 else 0.5      # a floor between you and it: breaks the blast, not the shrapnel
@@ -1074,8 +1129,13 @@ def fire_launcher(game, shooter, weapon, tx, ty, target=None) -> int:
         if a and a.alive:
             hit_actor(game, a, game.rng.uniform(10, 30), "burn", shooter, "backblast")
         game.map.smoke[max(0, bx - 1):bx + 2, max(0, by - 1):by + 2] += 1.0
-        # firing from inside a room is dangerous
-        if T.FLOOR[game.map.t[ox, oy]]:
+        # firing from inside a roofed room is dangerous (open roofs and parapets vent freely)
+        enclosed = bool(T.FLOOR[game.map.t[ox, oy]]) if shooter.z == 0 else False
+        if shooter.z != 0:
+            from .floors import tile_at as _ftile
+            fd = _ftile(game.map, ox, oy, shooter.z)
+            enclosed = bool(fd is not None and fd.key not in ("roof_slate", "parapet"))
+        if enclosed:
             hit_actor(game, shooter, game.rng.uniform(5, 20), "blast", shooter, "backblast in an enclosed space")
     m = game.map
     max_r = int(t.rng * 1.6)
@@ -1279,6 +1339,11 @@ def _vehicle_fire_main(game, v, tx, ty, target=None, ammo=None):
         tid = m.t[x, y]
         if (not T.WALK[tid] and T.COVER[tid] >= 40 and i > 1) or (T.COVER[tid] > 55 and rng.random() < 0.3 and i > 1):
             impact = (x, y)
+            if target is not None and getattr(target, "z", 0) > 0:
+                from .floors import inside
+                ah = m.building_at(target.x, target.y)
+                if ah is not None and inside(ah[0], x, y):
+                    iz = target.z                     # aimed at an upstairs window: burst on that storey
             if ammo == "ap":
                 damage_tile(game, x, y, mt.ap_pen * 4)
             break

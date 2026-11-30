@@ -224,7 +224,7 @@ theatre(
     desc="Operation Citadel. The Germans throw their new Tigers, Panthers and Elefants at the most "
          "heavily fortified line in history: trench belts, minefields and dug-in anti-tank guns.",
     sides={ALLIES: [("ussr", 1.0)], AXIS: [("germany", 1.0)]},
-    attacker=AXIS, attacker_from="S", front=0.35,
+    attacker=AXIS, attacker_from="N", front=0.35,
     biomes=[("steppe", 5), ("farmland", 3), ("village", 2)],
     air={ALLIES: 0.5, AXIS: 0.55}, arty={ALLIES: 0.9, AXIS: 0.8}, armor={ALLIES: 0.75, AXIS: 0.85},
     fort=3, special={"minefields"}, intensity=1.3,
@@ -615,6 +615,53 @@ LANDINGS["sicily43"] = dict(
         dict(at=90, name="reserve battalion", craft="lcvp", load={"inf": 4, "mg": 1, "mortar": 1, "hq": 1, "at": 1}),
         dict(at=120, name="beach dump", craft="lcm", load={}, supply=True),
         dict(at=150, name="tanks", craft="lct", load={"tank": 1, "td": 1}),     # the armour was late ashore at Gela
+    ],
+)
+
+LANDINGS["okinawa45"] = dict(
+    name="the Hagushi beaches", lead=4, tide=None, swell=1.8,
+    sectors=["Green 1", "Green 2", "Red 1", "Red 2", "Yellow 1", "Yellow 2", "Blue 1", "Blue 2"],
+    prep=dict(error=10, inland=14),        # seven days of naval gunfire before Love-Day
+    fleet=[("USS Tennessee (BB-43)", "tennessee", 65), ("USS New Mexico (BB-40)", "newmexico", 70),
+           ("USS New York (BB-34)", "newyork", 80), ("USS Wichita (CA-45)", "baltimore", 50),
+           ("USS Fletcher (DD-445)", "fletcher", 24), ("USS Bennion (DD-662)", "fletcher", 22),
+           ("USS Essex (CV-9)", "essex", 340), ("USS Petrof Bay (CVE-80)", "casablanca", 290),
+           ("USS Teton (AGC-14)", "apa", 160), ("USS Calvert (APA-32)", "apa", 165)],
+    air=dict(base="carrier", prep=("tbf", 6, None, 24)),
+    serials=[
+        dict(at=0, name="first assault wave, LVT(A) gunboats and Marines", craft="lvt", load={"inf": 4, "mg": 1}),
+        dict(at=4, name="second assault wave, reef demolition teams", craft="lvt",
+             load={"inf": 3, "eng": 1}, gaps=True),
+        dict(at=9, name="third assault wave, heavy weapons", craft="lvt", load={"inf": 3, "mortar": 1, "at": 1}),
+        dict(at=15, name="battalion command group and shore fire control party", craft="lvt",
+             load={"hq": 1, "inf": 1}, sfcp=True),
+        dict(at=25, name="Sherman tanks, 1st and 6th Tank Battalions", craft="lcm", load={"tank": 2}),
+        dict(at=40, name="follow-up assault battalion", craft="lcvp", load={"inf": 4, "mg": 1, "sniper": 1}),
+        dict(at=55, name="anti-tank guns and M7 self-propelled guns", craft="lct", load={"atgun": 1, "td": 1, "ht": 1}),
+        dict(at=75, name="battalion aid station", craft="lcvp", load={}, medical=True),
+        dict(at=95, name="shore party and reef dump", craft="lcm", load={}, supply=True),
+        dict(at=120, name="regimental reserve", craft="lcvp", load={"inf": 4, "mg": 1, "mortar": 1, "hq": 1}),
+    ],
+)
+
+LANDINGS["guadalcanal42"] = dict(
+    name="Red Beach", lead=3, tide=None, swell=1.4,
+    sectors=["Red 1", "Red 2", "Red 3", "Red 4"],
+    prep=dict(error=14, inland=12),        # short dawn shoot on the coconut groves east of the Tenaru
+    fleet=[("USS Salt Lake City (CA-25)", "baltimore", 55), ("USS Minneapolis (CA-36)", "baltimore", 60),
+           ("USS San Juan (CL-54)", "atlanta", 42), ("USS Monssen (DD-436)", "benson", 24),
+           ("USS Buchanan (DD-484)", "benson", 22), ("USS Hornet (CV-8)", "yorktown", 320),
+           ("USS Fuller (AP-14)", "apa", 130), ("USS American Legion (AP-35)", "apa", 135)],
+    air=dict(base="carrier", prep=("sbd", 4, None, 16)),
+    serials=[
+        dict(at=0, name="first wave, 5th Marines", craft="lcvp", load={"inf": 4, "eng": 1}, gaps=True),
+        dict(at=8, name="second wave, 5th Marines", craft="lcvp", load={"inf": 3, "mg": 1}),
+        dict(at=18, name="weapons company and shore fire control party", craft="lcvp",
+             load={"inf": 1, "mg": 1, "mortar": 2, "hq": 1}, sfcp=True),
+        dict(at=35, name="light tanks and 37mm guns", craft="lcm", load={"tank": 1, "atgun": 1}),
+        dict(at=55, name="battalion aid station", craft="lcvp", load={}, medical=True),
+        dict(at=75, name="1st Marines follow-up wave", craft="lcvp", load={"inf": 4, "mg": 1, "hq": 1}),
+        dict(at=95, name="beach dump", craft="lcm", load={}, supply=True),
     ],
 )
 

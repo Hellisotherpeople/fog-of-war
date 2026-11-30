@@ -39,7 +39,13 @@ def choose(game, a, maps, exp, exposure_w, cohesion, spread, stay_bias,
     slot = game.__dict__.get("_arr_index", {}).get(a.id, -1)
     # (a man the roster snapshot doesn't hold yet - out of a vehicle this second - asks the plain way: the
     # native index takes an unsigned slot, and -1 was an OverflowError that froze him where he stood)
-    if index is not None and hasattr(index, "context") and slot >= 0:
+    if index is not None and slot >= 0 and hasattr(index, "context_cached"):
+        vver = (id(index), game.__dict__.get("_veh_at_ver", 0), len(va))
+        if game.__dict__.get("_native_veh_sync") != vver:
+            index.set_vehicles(list(va))
+            game.__dict__["_native_veh_sync"] = vver
+        occupancy, mates = index.context_cached(ax, ay, 0 if side == "allies" else 1, slot, bool(crowd))
+    elif index is not None and hasattr(index, "context") and slot >= 0:
         occupancy, mates = index.context(ax, ay, 0 if side == "allies" else 1, list(va), slot)
         if not crowd:
             mates = []

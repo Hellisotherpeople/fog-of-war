@@ -268,8 +268,14 @@ class Body:
                     w.necrosis = True
         inf = self.infection()
         if hasattr(self, "temp"):
-            target = 37.0 + min(3.6, self.fever() * 0.7)
-            self.temp += max(-0.05, min(0.08, (target - self.temp) * 0.05))
+            fev = self.fever()
+            if fev > 0:
+                target = 37.0 + min(3.6, fev * 0.7)
+                if self.temp < target:
+                    self.temp += min(0.015, (target - self.temp) * 0.02)
+            elif self.temp > 37.2 and self.infection() < 20:
+                # Fever subsides gently once infection clears; ambient cold/heat is governed by thermal.py
+                self.temp = max(37.0, self.temp - 0.005)
         if inf > 90 and not self.sepsis and rng.random() < 0.0007:
             self.sepsis = True
             ev.append("septic")

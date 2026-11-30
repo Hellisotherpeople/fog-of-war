@@ -82,15 +82,22 @@ def climb(game, a, dz: int) -> int | None:
             game.msg("Somebody is standing in the way.", "info")
         return None                               # (one man to a tile, on every storey)
     a.z = nz
-    if z > 0 and nz == 0 and not at_stair:
+    dropped = z > 0 and nz == 0 and not at_stair
+    if dropped:
         a.stance = 2
         if a.is_player:
             game.msg("You get out over the sill and drop.", "info")
+        if z >= 2:
+            from .combat import hit_actor
+            dmg = (z - 1) * game.rng.uniform(10, 20)
+            hit_actor(game, a, dmg, "blunt", None, "the drop from an upper window",
+                      part=game.rng.choice(("l_leg", "r_leg", "torso")), silent=not a.is_player)
     if dug and a.is_player:
         game.msg("The trapdoor is gone. You haul yourself out through the fallen floor.", "info")
     game.pop_actor_at(a, a.x, a.y, z)
     game.set_actor_at(a, a.x, a.y, a.z)
-    a.stance = min(a.stance, 1)
+    if not dropped:
+        a.stance = min(a.stance, 1)
     game.note_move(a)
     if a.is_player:
         game.msg(f"You {'climb' if a.z > z else 'go down'} to {floor_word(game, a)}.", "info")
@@ -131,7 +138,7 @@ def move(game, a, dx: int, dy: int, allow_swap=True):
         return 100
     if not (FLOORS.walkable(m, nx, ny, z) if z != 0 else T.WALK[tid]):
         return None                               # (upstairs the sill and the parapet are places to stand)
-    if game.vehicle_at.get((nx, ny)) is not None:
+    if z == 0 and game.vehicle_at.get((nx, ny)) is not None:
         return None
     other = game.actor_at(nx, ny, z)
     if other is not None and other is not a:
@@ -228,8 +235,8 @@ def move(game, a, dx: int, dy: int, allow_swap=True):
         (fieldcraft(a) if pace in ("sneak", "walk") else 1.0)
     if loud > 0 and game.rng.random() < 0.35 * PACE_LOUD[pace]:
         game.emit_sound(nx, ny, int(loud), "footsteps", "running feet" if pace != "walk" else "movement", a.side, a)
-    # mines
-    mn = m.mines.get((nx, ny))
+    # mines (ground level only: upper floors and cellars do not trigger surface mines)
+    mn = m.mines.get((nx, ny)) if z == 0 else None
     if mn is not None:
         trigger_mine(game, a, nx, ny, mn)
     # breath: crawling and heavy loads wear you out
@@ -435,10 +442,17 @@ def _throw(game, a, item, tx, ty, cook=0):
     path = tcod.los.bresenham((ox, oy), (lx, ly))
     land = (ox, oy)
     broke = False
+    from . import floors as _FL
     for i in range(1, len(path)):
         x, y = int(path[i][0]), int(path[i][1])
         if not m.in_bounds(x, y):
             break
+        if a.z < 0:
+            d = _FL.tile_at(m, x, y, a.z)
+            if d is None or (not d.walk and not d.window):
+                break
+            land = (x, y)
+            continue
         tid = m.t[x, y]
         d = T.DEFS[int(tid)]
         if d.window and d.key == "window":
@@ -469,9 +483,15 @@ def _throw(game, a, item, tx, ty, cook=0):
     lz = 0
     if a.z and m.building_at(a.x, a.y, a.z) is not None and m.building_at(*land) is not None and \
             m.building_at(*land)[0] == m.building_at(a.x, a.y, a.z)[0]:
-        from . import floors
-        if floors.tile_at(m, land[0], land[1], a.z) is not None:
+        if _FL.tile_at(m, land[0], land[1], a.z) is not None:
             lz = a.z
+    elif a.z == 0 and m.building_at(*land) is not None:
+        # Thrown from outside into an upper storey where an enemy is spotted (e.g. through an upper window)
+        up_tgt = next((o for (ux, uy, uz), o in (getattr(game, "soldier_at_z", None) or {}).items()
+                       if uz > 0 and max(abs(ux - land[0]), abs(uy - land[1])) <= 1 and o.alive and o.side != a.side),
+                      None)
+        if up_tgt is not None and game.actor_at(land[0], land[1], 0) is None:
+            lz = up_tgt.z
     thrown.data = dict(thrown.data or {}, z=lz)
     v = game.vehicle_at.get(land)
     if v is not None and not v.dead and t.charge in ("magnetic", "bundle"):
@@ -674,10 +694,16 @@ def pickup(game, a, item, x=None, y=None) -> int | None:
         return None
     live = item.data and item.data.get("live") is not None
     if live:
+        if a.invent.hands is not None and not a.invent.can_add(item):
+            if a.is_player:
+                game.msg("Your hands and kit are full — you can't grab it!", "warn")
+            return None
         m.remove_item(x, y, item)
         game.pick_live(item, a)
-        a.invent.hands = a.invent.hands or item
-        if a.invent.hands is not item:
+        if a.invent.hands is None:
+            a.invent.hands = item
+            item.where = "carried"
+        else:
             a.add_item(item)
         return 60
     if item.t.kind == "armor" and item.t.slot == "head" and a.helmet is None:
@@ -1003,6 +1029,7 @@ def resupply(game, a) -> int | None:
     """Take ammunition from an adjacent ammo stack / crate."""
     m = game.map
     near = False
+    dump_xy = None
     for dx in (-1, 0, 1):
         for dy in (-1, 0, 1):
             x, y = a.x + dx, a.y + dy
@@ -1010,23 +1037,38 @@ def resupply(game, a) -> int | None:
                 continue
             if T.DEFS[int(m.t[x, y])].key == "ammo_stack":
                 near = True
+                dump_xy = (x, y)
             for it in m.items_at(x, y):
                 if it.functional and it.tid == "ammo_crate":
                     near = True
     if not near:
         return None
     from .sustain import stores, take
-    if stores(game.sector, a.side)["ammo"] < .01:
+    from .loot import dump_owner, stock_ammo_dump
+    if dump_xy is not None:
+        stock_ammo_dump(game, *dump_xy)
+        dump_side, _ = dump_owner(game, *dump_xy)
+    else:
+        dump_side = a.side
+    sec = (game.sector_at(a.x, a.y) if hasattr(game, "sector_at") else None) or game.sector
+    if stores(sec, dump_side)["ammo"] < .01:
         if a.is_player:
             game.msg("The ammunition reserve is exhausted. The next convoy must get through.", "warn")
+            a.ai["_resupply_dry_turn"] = game.turn
         return None
     got = []
     from .ammo import give_ammo, sources
     guns = [i for i in a.inv if i.t.kind == "gun" and i.t.cal]
     for g in guns:
-        before_all = a.ammo_count(g)
-        budget = int(stores(game.sector, a.side)["ammo"] * 100)
-        # top up part-used magazines first, then draw full ones
+        before_all = a.ammo_count(g) + g.loaded
+        budget = int(stores(sec, dump_side)["ammo"] * 100)
+        # top up seated magazine and part-used spare magazines first, then draw full ones
+        if g.mag_item is not None and g.mag_item.functional and g.loaded < g.mag_item.t.mag and budget > 0:
+            added_seat = min(budget, g.mag_item.t.mag - g.loaded)
+            g.loaded += added_seat
+            g.mag_item.loaded = g.loaded
+            g.known_rounds = True
+            budget -= added_seat
         for src in sources(a, g):
             if src.t.kind == "mag" and src.loaded < src.t.mag:
                 added = min(budget, src.t.mag - src.loaded)
@@ -1036,27 +1078,31 @@ def resupply(game, a) -> int | None:
         have = a.ammo_count(g)
         want = min(budget, max(0, g.t.mag * (4 if g.t.cat not in ("lmg", "hmg") else 3) - have))
         if want > 0:
-            give_ammo(a, g, want)
-        added = max(0, a.ammo_count(g) - before_all)
+            give_ammo(a, g, want, create_pack=False)
+        added = max(0, (a.ammo_count(g) + g.loaded) - before_all)
         if added:
-            take(game.sector, a.side, "ammo", added / 100)
+            take(sec, dump_side, "ammo", added / 100)
             got.append(ITEMS[g.t.magtype].name if g.t.get("magtype") else ITEMS[ammo_id(g.t.cal)].name)
     from .data.roles import pick_grenade
-    if len(a.grenades()) < 2:
+    cur_g = len(a.grenades())
+    if cur_g < 2:
         gid = pick_grenade(game.rng, a.nation, game.year)
-        n = min(2, int(stores(game.sector, a.side)["ammo"] * 2))
+        n = min(2 - cur_g, int(stores(sec, dump_side)["ammo"] * 2))
         if gid and n:
             bundle = Item(gid, n)
             complete = a.add_item(bundle) is not None
             received = n if complete else n - bundle.count
             if received:
-                take(game.sector, a.side, "ammo", received / 2)
+                take(sec, dump_side, "ammo", received / 2)
                 got.append(ITEMS[gid].name)
     if got:
         a.ai["resupplied_turn"] = game.turn
     if a.is_player:
-        game.msg(("You fill your pouches: " + ", ".join(got) + ".") if got else
-                 "You're already carrying all you can use.", "good" if got else "info")
+        if got and dump_side != a.side:
+            game.msg("You raid the enemy dump and fill your pouches: " + ", ".join(got) + ".", "good")
+        else:
+            game.msg(("You fill your pouches: " + ", ".join(got) + ".") if got else
+                     "You're already carrying all you can use.", "good" if got else "info")
     return 400 if got else 100
 
 

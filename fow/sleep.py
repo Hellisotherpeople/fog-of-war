@@ -60,7 +60,8 @@ def can(game, a) -> tuple[bool, str]:
         return False, "out cold"
     if a.suppression > 30:
         return False, "under fire"
-    if any(o.side != a.side and math.hypot(o.x - a.x, o.y - a.y) <= 8 for o in (game.seen_enemies(12) or ())):
+    seen = (game.seen_enemies(12) or ()) if a.is_player else (getattr(a, "visible", ()) or ())
+    if any(o.side != a.side and math.hypot(o.x - a.x, o.y - a.y) <= 8 for o in seen):
         return False, "the enemy's too close"
     return True, ""
 
@@ -147,7 +148,8 @@ def act(game, a) -> int:
     # (men on their feet: a prisoner sitting with his hands on his head, or a man lying shot, wakes nobody)
     if close and (any(abs(o.x - a.x) + abs(o.y - a.y) <= 10 for o in close) or game.turn % 3 == 0):
         # (the sentry's challenge, boots, a twig: it reaches you a moment late)
-        if game.can_see(a.x, a.y) or any(abs(o.x - a.x) + abs(o.y - a.y) <= 6 for o in close):
+        from .senses import los_clear
+        if any(abs(o.x - a.x) + abs(o.y - a.y) <= 6 or los_clear(game, a.x, a.y, o.x, o.y) for o in close):
             wake(game, a, "near")
             return 100
     if a.ai.get("wake"):

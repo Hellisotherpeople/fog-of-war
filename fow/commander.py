@@ -237,7 +237,7 @@ def commander_update(game, side: str):
                 sq.order = _ai_order(game, sq, "defend", o.obj, objs[o.obj].radius)
                 sq.arrived = False
                 continue
-            if o.kind in ("hold", "move") and sq.kind not in ("mg", "mortar", "sniper", "hq", "atgun"):
+            if o.kind in ("hold", "move") and sq.kind not in ("mg", "mortar", "sniper", "hq", "at", "atgun"):
                 # (ground we hold, if we hold any: "defend" the enemy's and the section walks into it in file)
                 ours = [i for i in range(len(objs)) if local_owners[i] == side] or range(len(objs))
                 best = min(ours, key=lambda i: load[i] * 40 +

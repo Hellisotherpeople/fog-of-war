@@ -51,9 +51,11 @@ def draw(con, ps):
         labels.append((tgt, anchor, sq, o, col, stale))
     # the heat first, under the pencil.  (The trace is drawn on the text over the ground, and a tile of ground
     # drawn large is more than one cell of it: each cell is shaded by the tile it lies on.)
+    from .render import _view
+    vw, vh = _view(con)
     if heat:
-        for sy in range(VIEW_H):
-            for sx in range(VIEW_W):
+        for sy in range(vh):
+            for sx in range(vw):
                 n = heat.get(cam.world_at(sx + 0.5, sy + 0.5))
                 if n:
                     con.print(sx, sy, HATCH[min(3, n // 2)], fg=COL[min(4, n)])
@@ -89,8 +91,10 @@ def _area(heat, c, r, cam, weight):
 def _mark(con, cam, x, y, ch, col):
     """A pencil mark on a tile of the ground, where that tile is on the screen (cmdui's pencil likewise)."""
     if cam.on_screen(x, y):
+        from .render import _view
+        vw, vh = _view(con)
         tx, ty = cam.to_text(x, y)
-        if 0 <= tx < VIEW_W and 0 <= ty < VIEW_H:
+        if 0 <= tx < vw and 0 <= ty < vh:
             con.print(tx, ty, ch, fg=col)
 
 
@@ -129,5 +133,7 @@ def _cone(heat, anchor, tgt, cam, col):
 
 
 def legend(con):
-    con.print(2, VIEW_H - 1, " TRACE  ·  ordered area   ░ fire   [unit] last word   ? no word ", fg=(230, 220, 180),
+    from .render import _view
+    _vw, vh = _view(con)
+    con.print(2, vh - 1, " TRACE  ·  ordered area   ░ fire   [unit] last word   ? no word ", fg=(230, 220, 180),
               bg=(30, 28, 20))

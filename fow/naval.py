@@ -199,6 +199,8 @@ def enter_port(game, ship):
     game.msg(f"{ship.name} comes to anchor at {m.get('port_name', 'the anchorage')}. The oiler is already standing by. "
              f"'Set the in-port watch.' Off watch, you can go ashore on liberty - e at the rail by the gangway.",
              "info")
+    from . import diary
+    diary.entry(game, "naval", f"{ship.name} anchored at {m.get('port_name', 'the anchorage')} for refit.")
     game.update_orders(force=True)
 
 
@@ -377,6 +379,8 @@ def go_ashore(ps):
     to_land(g, s)
     _to_the_pier(g)
     _make_sure_of_the_boat(g, s)
+    from . import diary
+    diary.entry(g, "naval", f"Went ashore on liberty at {port.get('name', 'port')} from {ship.name if ship else 'the ship'}.")
     g.msg(f"The liberty boat puts you ashore at {port.get('name', 'the naval base')}. Be back aboard by 0500. "
           f"(The port director's office is by the quay.)", "info")
     ps._skysea_pushed = False

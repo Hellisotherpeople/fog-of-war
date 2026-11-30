@@ -40,6 +40,95 @@ LITTER = [("helmet", 4), ("gun", 3), ("mag", 5), ("ammo", 4), ("grenade", 2), ("
           ("melee", 0.6), ("tool", 0.8)]
 
 
+def dump_owner(game, x: int, y: int) -> tuple[str, str]:
+    """(side, nation) that owns the ammo stack or supply depot at (x, y)."""
+    m = game.map
+    best = None
+    for rec in (getattr(m, "gen_positions", None) or ()):
+        if rec.get("side") not in SIDES:
+            continue
+        if rec.get("kind") in ("depot", "ammo", "hq", "artillery", "motor_pool", "airfield", "bunker", "fortress"):
+            d = abs(rec["x"] - x) + abs(rec["y"] - y)
+            if d <= 24 and (best is None or d < best[0]):
+                best = (d, rec["side"])
+    side = best[1] if best is not None else (
+        getattr(game.sector, "control", None) if getattr(game.sector, "control", None) in SIDES
+        else (game.player.side if game.player is not None else "allies"))
+    return side, game.side_nation(side)
+
+
+def stock_ammo_dump(game, x: int, y: int) -> int:
+    """Lazily stock an `ammo_stack` tile with a large physical stockpile of its owning army's gear and ammo.
+
+    Allows sneaking into or overrunning an enemy supply depot to loot real weapons, magazines, grenades,
+    dressings, rations, and loose ammunition in that nation's calibers.
+    """
+    m = game.map
+    if m is None or not m.in_bounds(x, y):
+        return 0
+    if T.DEFS[int(m.t[x, y])].key != "ammo_stack":
+        return 0
+    done = m.__dict__.setdefault("stocked_dumps", set())
+    if (x, y) in done:
+        return 0
+    done.add((x, y))
+    side, nat = dump_owner(game, x, y)
+    from .sustain import stores
+    sec = (game.sector_at(x, y) if hasattr(game, "sector_at") else None) or game.sector
+    ammo_store = stores(sec, side).get("ammo", 10.0) if sec is not None else 10.0
+    if ammo_store < 0.05:
+        return 0
+    import random
+    from .ammo import give_ammo
+    from .data.items import ammo_id
+    from .data.roles import pick_grenade
+    rng = random.Random((getattr(game, "seed", 0) or 0) * 131 + x * 997 + y * 31)
+    scale = max(1, min(3, int(round(ammo_store / 15.0)) or 1))
+    added = 0
+    # Weapons in the rack (rifles, SMGs, an LMG, and an AT launcher if in service)
+    guns_added = []
+    for cats, count in ((("rifle", "carbine"), 2), (("smg",), 1), (("lmg",), 1), (("at_launcher", "at_disposable"), 1)):
+        pool = _pool(nat, game.year, "gun", cats)
+        if not pool:
+            continue
+        for _ in range(count):
+            t = rng.choice(pool)
+            it = Item(t.id)
+            m.add_item(x, y, it)
+            guns_added.append(it)
+            added += 1
+    # Large ammunition stocks (magazines, clips, and loose rounds in that army's calibers)
+    for g in guns_added:
+        gt = g.t
+        if not gt.cal or gt.cat == "at_disposable":
+            continue
+        if gt.get("magtype"):
+            for _ in range(3 * scale):
+                m.add_item(x, y, Item(gt.magtype))
+                added += 1
+        elif gt.get("stripper"):
+            m.add_item(x, y, Item(gt.stripper, min(3, 2 * scale)))
+            added += 1
+        aid = ammo_id(gt.cal)
+        if aid and aid in ITEMS:
+            from .inventory import stack_max
+            sm = stack_max(ITEMS[aid])
+            for _ in range(2 * scale if sm >= 10 else scale):
+                m.add_item(x, y, Item(aid, min(sm, 30)))
+                added += 1
+    # Grenades, smoke, medical dressings, rations, and a crate
+    gid = pick_grenade(rng, nat, game.year)
+    if gid and gid in ITEMS:
+        for _ in range(3 * scale):
+            m.add_item(x, y, Item(gid, 1))
+            added += 1
+    for tid, cnt in (("smoke_grenade", 2), ("bandage", 3), ("ration", 2), ("morphine", 1)):
+        if tid in ITEMS:
+            m.add_item(x, y, Item(tid, cnt))
+            added += 1
+    return added
+
+
 def _w(rng, table):
     return rng.choices([t for t, _ in table], [w for _, w in table])[0]
 

@@ -133,8 +133,8 @@ def check(game, t) -> bool:
         from . import tiles as T
         m = game.map
         x, y = (tgt[0], tgt[1]) if isinstance(tgt, (tuple, list)) else (p.x, p.y)
-        return not any(m.in_bounds(p.x + dx, p.y + dy) and
-                       T.DEFS[int(m.t[p.x + dx, p.y + dy])].key == "wire"
+        return not any(m.in_bounds(x + dx, y + dy) and
+                       T.DEFS[int(m.t[x + dx, y + dy])].key == "wire"
                        for dx in (-1, 0, 1) for dy in (-1, 0, 1))
     if k == "charge":
         return p.ai.get("last_charge", -1) >= t["issued"]

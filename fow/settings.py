@@ -29,6 +29,8 @@ DEFAULTS = {
     "edge_scroll": False,     # the mouse at the edge of the battlefield scrolls it
     "shake": True,            # the view jolts when shells land close
     "bright_shots": True,
+    "widescreen_view": True,  # expand the battlefield map to fill wide windows instead of letterboxing
+    "tactical_cues": True,    # diegetic incoming-fire arcs, vehicle hull/turret cues, and lower-floor ghosting
     "colorsafe": False,       # recolour red/green meaning toward amber/blue for colour blindness
     "high_contrast": False,   # lift text to white, crush backgrounds
     "reduce_motion": False,   # shorter effects and no red flash

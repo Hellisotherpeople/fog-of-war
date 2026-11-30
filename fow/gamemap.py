@@ -136,7 +136,12 @@ class GameMap:
         self.cover = T.COVER[t]
         self.tall = T.TALL[t]
         self.pos_cover = T.POS_COVER[t]
-        self.conceal = T.CONCEAL[t]
+        self.conceal = T.CONCEAL[t].copy()
+        cb = self.__dict__.get("cam_bonus")
+        if cb:
+            for (cx, cy), bv in cb.items():
+                if 0 <= cx < self.w and 0 <= cy < self.h:
+                    self.conceal[cx, cy] = min(95, int(self.conceal[cx, cy]) + bv)
         self.water = T.WATER[t]
         self.flam = T.FLAM[t]
         cost = T.COST[t].copy()
@@ -178,6 +183,11 @@ class GameMap:
         self.tall[sl] = T.TALL[t]
         self.pos_cover[sl] = T.POS_COVER[t]
         self.conceal[sl] = T.CONCEAL[t]
+        cb = self.__dict__.get("cam_bonus")
+        if cb:
+            for (cx, cy), bv in cb.items():
+                if x0 <= cx < x1 and y0 <= cy < y1:
+                    self.conceal[cx, cy] = min(95, int(self.conceal[cx, cy]) + bv)
         self.water[sl] = T.WATER[t]
         self.flam[sl] = T.FLAM[t]
         cost = T.COST[t].copy()
@@ -206,6 +216,8 @@ class GameMap:
 
     def update_see(self, force=False):
         """Smoke and terrain together block sight.  Counts a change only when something actually changed."""
+        old_box = self.__dict__.get("smoke_box")
+        old = self.__dict__.get("see")
         thick = self.smoke >= 1.5
         if thick.any():
             xs = np.nonzero(thick.any(axis=1))[0]
@@ -213,8 +225,9 @@ class GameMap:
             self.smoke_box = (int(xs[0]), int(ys[0]), int(xs[-1]), int(ys[-1]))
         else:
             self.smoke_box = None
+            if not force and old_box is None and old is not None and old.shape == self.see_base.shape:
+                return
         new = self.see_base & ~thick
-        old = self.__dict__.get("see")
         if force or old is None or old.shape != new.shape or not np.array_equal(old, new):
             self.see_version = self.__dict__.get("see_version", 0) + 1
         self.see = new
