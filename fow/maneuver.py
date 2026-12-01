@@ -88,7 +88,17 @@ def route(game, sq, target, covered=True):
     m = game.map
     if anc is None or not m.in_bounds(*target) or brain.cost is None:
         return None
-    field = brain.point_map(int(target[0]), int(target[1]), covered=covered)
+    if sq.vehicles and not sq.active_members():
+        live_v = [v for v in sq.vehicles if not v.dead]
+        if not live_v:
+            return None
+        wheeled = any(v.vt.vtype in ("car", "truck", "armcar") for v in live_v)
+        crush = min(v.vt.crush for v in live_v)
+        field = brain.vehicle_map(int(target[0]), int(target[1]), crush, wheeled)
+    else:
+        field = brain.point_map(int(target[0]), int(target[1]), covered=covered)
+    if field is None:
+        return None
     pts = _descend(field, anc)
     if len(pts) < 2:
         return None
@@ -131,7 +141,7 @@ def flank(game, sq, target, side=None):
                                                       open_yards=other["open_yards"]))
 
 
-ROUTED = ("move", "attack", "assault", "defend", "rally", "come", "regroup", "ambush_at", "retreat")
+ROUTED = ("move", "attack", "assault", "defend", "rally", "come", "regroup", "ambush", "ambush_at", "retreat")
 
 
 def base_kind(kind) -> str:
@@ -149,7 +159,7 @@ def shows(kind) -> bool:
 def plan(game, squads, kind, target, side=None):
     """The plan for an order of this kind to this spot, for the first of the units it goes to."""
     kind = base_kind(kind)
-    sq = next((s for s in squads if s.active_members()), None)
+    sq = next((s for s in squads if s.active_members() or any(not v.dead for v in s.vehicles)), None)
     if sq is None or target is None:
         return None
     if kind == "flank":

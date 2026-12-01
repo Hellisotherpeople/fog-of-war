@@ -1081,6 +1081,31 @@ def _struct(v, amount):
     v.struct = min(1.0, v.__dict__.get("struct", 0.0) + amount)
 
 
+def is_hull_down(game, v, ox, oy) -> bool:
+    """True if terrain cover or a low crest between the shooter and vehicle masks the lower hull."""
+    m = game.map
+    if m is None or not m.in_bounds(v.x, v.y):
+        return False
+    if m.pos_cover[v.x, v.y] >= 25:
+        return True
+    dx, dy = ox - v.x, oy - v.y
+    step_x = (1 if dx > 0 else -1 if dx < 0 else 0)
+    step_y = (1 if dy > 0 else -1 if dy < 0 else 0)
+    ax, ay = v.x + step_x, v.y + step_y
+    if not m.in_bounds(ax, ay):
+        return False
+    if m.pos_cover[ax, ay] >= 30 or (m.cover[ax, ay] >= 30 and not m.tall[ax, ay]):
+        return True
+    elev = getattr(m, "elev", None)
+    if elev is None:
+        elev = getattr(m, "height", None)
+    if elev is not None:
+        dh = float(elev[ax, ay]) - float(elev[v.x, v.y])
+        if 0.35 <= dh <= 2.2:
+            return True
+    return False
+
+
 def resolve(game, v, pen, dmg, ox, oy, attacker, source, kind="ap", he_power=0, face=None, aim=None, cal=0):
     """One hit, start to finish.  Returns its story: {'zone', 'theta', 'outcome', 'hit': [...]}, outcome being
     'bounce', 'ricochet', 'spall', 'pen', 'gear' (the running gear), 'blast' (HE that didn't get in), 'boom'."""
@@ -1097,6 +1122,20 @@ def resolve(game, v, pen, dmg, ox, oy, attacker, source, kind="ap", he_power=0, 
         return _small_arms(game, v, pen, dmg, ox, oy, attacker, source, kind, face, seen, mine, shooter_is_player)
     mined = source == "a mine"
     zone, theta, side, t = L.strike(v, ox, oy, rng, face, aim, low=mined)
+    lay = L.layout(vt)
+    # Hull-down protection: a berm, wall, or crest blocks lower-hull and running-gear shots or shifts them onto the turret
+    if not mined and face != 3 and kind in ("ap", "heat", "he") and lay["kind"] in ("tank", "armcar") and \
+            zone in ("hull_lower", "hull_upper", "hull_side", "hull_side_lower", "hull_rear", "running_gear") and \
+            is_hull_down(game, v, ox, oy):
+        if zone in ("hull_lower", "hull_side_lower", "running_gear") or rng.random() < 0.6:
+            if tell:
+                game.msg(f"The shot into {game.name_of_vehicle(v)} strikes the bank in front of its hull.",
+                         "combat", v.pos)
+            return {"zone": zone, "theta": theta, "side": side, "outcome": "bounce", "hit": [], "kind": kind}
+        if vt.turret:
+            zone = ("turret_front" if zone in ("hull_upper", "hull_lower")
+                    else "turret_rear" if zone == "hull_rear"
+                    else "turret_side")
     plate = L.plate(vt, zone)
     eff = L.effective(vt, zone, theta) * rng.uniform(0.9, 1.1)
     story = {"zone": zone, "theta": theta, "side": side, "outcome": "bounce", "hit": [], "kind": kind}
@@ -1105,7 +1144,6 @@ def resolve(game, v, pen, dmg, ox, oy, attacker, source, kind="ap", he_power=0, 
     zs = L.ZONE_SEEN.get(zone, "hull")
     d = rec(v)
     hits = d.setdefault("hits", [])
-    lay = L.layout(vt)
 
     if mined:
         # a mine: the blast takes the track off; under a thin belly it comes up through the floor
@@ -1615,15 +1653,20 @@ def hatch_ai(game, v):
         v.buttoned = True                             # nobody in the seat: nobody's head out of the hatch
         return
     t = game.turn
-    close_inf = any(getattr(e, "vt", None) is None and abs(e.x - v.x) + abs(e.y - v.y) < 14
-                    for e in (v.visible or ()))
+    close_inf = any(
+        getattr(e, "vt", None) is None and (
+            abs(e.x - v.x) + abs(e.y - v.y) < 14 or
+            (getattr(e, "weapon", None) is not None and e.weapon.t.cat in ("sniper", "lmg", "hmg") and
+             abs(e.x - v.x) + abs(e.y - v.y) < 35))
+        for e in (v.visible or ()))
     danger = t - v.ai.get("hit_turn", -999) < 60 or t - v.ai.get("near_blast", -999) < 30 or close_inf
     sq = v.squad
     contact = bool(v.visible) or (sq is not None and t - sq.last_contact < 60)
     style = v.ai.get("heads_out")
     if style is None:
         style = v.ai["heads_out"] = game.rng.random() < HEADS_OUT.get(v.nation, 0.85)
-    want_open = not danger and (not contact or style) and "turret" not in (peek(v).get("hatch_stuck") or ())
+    blind_optics = state(v, "optics") == OUT
+    want_open = not danger and (not contact or style or blind_optics) and "turret" not in (peek(v).get("hatch_stuck") or ())
     if want_open == v.buttoned:
         v.buttoned = not want_open
         p = game.player
@@ -1677,7 +1720,7 @@ def tick(game):
             # left to fight with gets out when it gets the chance
             armed = (v.vt.main and state(v, "gun") > OUT and (v.ap + v.he) > 0) or \
                 any(state(v, f"mg{i}") > OUT for i in range(len(v.vt.mgs or ()))) and v.mg_ammo > 0
-            if not armed and v.ai.get("fuel", 100) > 0 and game.rng.random() < 0.25:
+            if not armed and game.rng.random() < 0.25:
                 from .combat import abandon_vehicle
                 credit(game, v, *(d.get("last_by") or (None, None)), "abandoned")
                 abandon_vehicle(game, v)

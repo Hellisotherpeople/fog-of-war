@@ -183,11 +183,20 @@ def resolve(game, v):
     if v == "hard":
         c["labour"] += 6
         s["materials"] = s.get("materials", 0) + 4
+        died = False
         if game.rng.random() < 0.45:
             c["dead"] += 1
+            died = True
+            pris = [a for a in game.actors if a.alive and a.ai.get("camp_prisoner")]
+            if pris:
+                victim = game.rng.choice(pris)
+                victim.body.dead = True
+                victim.body.cause = "exhaustion"
+                game.kill(victim, None)
             from . import atrocities
             atrocities.camp_death(game)
-        _say(game, "The party shifts earth until dark. One man is carried back.", "info")
+        _say(game, "The party shifts earth until dark. One man is carried back." if died
+             else "The party shifts earth until dark. They drag themselves back to the wire.", "info")
         game.duty.rep += 0.2
     elif v == "soft":
         c["labour"] += 3
@@ -195,6 +204,11 @@ def resolve(game, v):
         game.player.morale = min(100, game.player.morale + 2)
     elif v == "select":
         c["dead"] += 1
+        pris = [a for a in game.actors if a.alive and a.ai.get("camp_prisoner")]
+        if pris:
+            victim = game.rng.choice(pris)
+            if hasattr(game, "remove_actor"):
+                game.remove_actor(victim)
         from . import atrocities
         atrocities.camp_selection(game, "the ramp")
         _say(game, "A lorry takes the sick away. Nobody is sure to where.", "info")
@@ -206,6 +220,9 @@ def resolve(game, v):
         _say(game, "You walk the huts. The men stand at their bunks and stare past you.", "info")
     elif v == "parcels":
         s["food"] = s.get("food", 0) + 3
+        for a in game.actors:
+            if a.alive and a.ai.get("camp_prisoner"):
+                a.morale = min(100.0, a.morale + 10.0)
         _say(game, "Parcels opened. The smell of coffee and tobacco crosses the compound.", "good")
     from . import diary
     _camp_note = {"hard": "Drove the work party hard until dark.", "soft": "Let the weak fall out of the work party.",
@@ -251,5 +268,8 @@ def tick(game):
         return
     if game.turn % 300 == 0:
         roll_call(game)
+    ps = game.__dict__.get("_play")
+    if ps is not None and getattr(ps, "popups", None):
+        return
     event(game)
     c["next"] = game.turn + 240

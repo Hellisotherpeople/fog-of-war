@@ -74,7 +74,7 @@ def panel(con, x, y, wdt, v, bg) -> int:
     stage = VD.fire_stage(v)
     f = VD.peek(v).get("fire")
     if stage:
-        where = FIRE_WORD.get(f["where"], "") if f else ""
+        where = FIRE_WORD.get(f.get("where"), "") if isinstance(f, dict) else ""
         con.print(x, y, ("ON FIRE: " + where if stage == 1 else "BURNING - GET OUT")[:wdt], fg=(255, 110, 60), bg=bg)
         y += 1
     if "fuel" in v.parts and not v.vt.static:
@@ -94,7 +94,7 @@ def report(game, v, width=70) -> list:
     stage = VD.fire_stage(v)
     f = d.get("fire")
     if stage:
-        where = FIRE_WORD.get(f["where"], "her") if f else "her"
+        where = FIRE_WORD.get(f.get("where"), "her") if isinstance(f, dict) else "her"
         if stage == 1:
             left = d.get("ext", 2)
             out.append((f"FIRE in {where}. Extinguishers left: {left}.", (255, 140, 70)))

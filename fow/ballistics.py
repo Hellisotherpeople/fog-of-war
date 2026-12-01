@@ -27,7 +27,7 @@ def surface_normal(m, x, y, direction, previous=None):
 def impact(tile, energy, penetration, direction=(1., 0.), normal=(1., 0.), kind="bullet", roll=1.):
     """Outcome, retained energy fraction, outgoing direction. Nothing creates energy."""
     incidence = max(.1, abs(direction[0] * normal[0] + direction[1] * normal[1]))
-    if tile.key == "window":
+    if tile.key in ("window", "upper_window"):
         return "penetrate", .94, direction
     resistance = max(.5, tile.armor) / incidence
     capacity = max(0., energy * (.6 if kind == "bullet" else .4) + penetration * 2)

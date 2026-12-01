@@ -86,9 +86,9 @@ The game is the same either way, turn for turn; set `FOW_NO_NUMBA=1` to switch N
 
 **Rust and GPU acceleration (optional).** Keep the Python/tcod game and install its native
 compute package with `.venv/bin/python -m pip install ./native` after installing
-[Rust](https://rustup.rs/). This accelerates navigation, sight checks and smoke, with a
-bounded CPU worker pool and optional Metal (Apple Silicon), Vulkan or DirectX 12 (Nvidia)
-compute. GPU auto mode measures whether offloading helps; all routes retain exact CPU
+[Rust](https://rustup.rs/). This accelerates navigation, sight checks, fused movement scoring and
+smoke, with a bounded CPU worker pool and optional Metal (Apple Silicon), Vulkan or DirectX 12
+(Nvidia) compute. GPU auto mode measures whether offloading helps; all routes retain exact CPU
 fallbacks. [Build instructions, controls and validation](docs/NATIVE.md).
 
 Saves, settings and the memorial to the fallen live in `~/.fogofwar/`.
@@ -126,8 +126,12 @@ Then:
   ground. Every key can be rebound in Options > Rebind keys.
 - `i` your kit, `g` pick up, `x` look (or just hover the mouse), `V` everything around you in a list,
   `m` the map, `@` your health.
-- `e` gets you into a vehicle beside you (or up onto a tank's hull to ride), and out again.
-  Right-click anything for what you can do with it.
+- `e` gets you into a vehicle beside you (or up onto a tank's hull to ride), and out again. If you
+  command a vehicle and someone fills your seat when you step out, press `e` beside it or right-click
+  it to pull rank and take a seat, order crew or riders out, or order nearby men to mount up and ride
+  (you can also right-click a subordinate near a vehicle to send them aboard). Inside a tank, `e`
+  switches seats, opens or shuts your hatch, pops smoke dischargers (`t` also pops smoke), and issues
+  mount/dismount orders. Right-click anything for what you can do with it.
 - Behind the line, walk into the men at their posts to talk: the adjutant has orders for you.
 - `C` includes acting appointments, command transfers, standing missions and engineer construction.
   `T` automatically lists HQ debriefs, captured-intelligence hand-ins, workshop destinations and
@@ -216,9 +220,9 @@ name, traits, weapon and kit. Leave any of it to chance.</td>
 
 - **26 battles, 1939-1945**, from the Bzura to Berlin, Guadalcanal to Kohima, playable on either
   side; **16 nations**, each with its own rank ladder, names, decorations, doctrine and language.
-- **Period kit, filtered by nation and date**: over 120 small arms that jam, overheat and ping; AT
-  weapons, flamethrowers, mortars, mines; 135 vehicles and guns; 56 aircraft; 45 classes of ship from PT boats
-  to fleet carriers.
+- **Period kit, filtered by nation and date**: over 170 small arms that jam, overheat and ping (530+
+  items in all); AT weapons, flamethrowers, mortars, mines; 153 vehicles and guns; 74 aircraft; 60
+  classes of ship from PT boats to fleet carriers.
 - **A seamless, endless land world.** A circular tactical simulation follows the player across
   generation cells without sector transfers. Soldiers, vehicles, wounded, destroyed terrain and
   artillery retain their identity and world positions. Choose a simulation radius up to 640 tiles;
@@ -366,8 +370,11 @@ name, traits, weapon and kit. Leave any of it to chance.</td>
   The motor sergeant will give you a truck and the tanks to take it to.
 - **Vehicles made of parts, not hit points**: a broken track stops a tank moving but not shooting, a
   jammed turret means swinging the hull to aim, smashed sights mean open sights, a crewman hit leaves
-  his seat empty until another climbs across. Hover over one to see its state (the enemy's: only what
-  shows). What you see from a tank depends on your seat and whether your head's out of the hatch.
+  his seat empty until another climbs across. Crests, berms and low cover give real mechanical
+  hull-down protection (deflecting lower-hull hits and shifting exposed fire onto the turret), and
+  smoke dischargers (`t` or `e`) screen your withdrawal. Hover over one to see its state (the enemy's:
+  only what shows). What you see from a tank depends on your seat and whether your head's out of the
+  hatch.
 - **The real sun and moon**: every battle has its place and its clock, so a dawn attack starts in the
   half-light it really started in, and the D-Day drop goes in under a full moon.
 - **Everything around you in a list** (`V`, as in Cataclysm), and **everyone armed as their army

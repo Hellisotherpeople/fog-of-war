@@ -142,8 +142,9 @@ SECTIONS = [
         ("k", "i|Esc", "close ({Esc} first puts back what you're holding)"),
     ]),
     ("Vehicles", [
-        ("k", "e", "beside a vehicle: get in - a seat, a crew position, or a handhold on a tank's hull"),
-        ("k", "e", "inside: get out, change seats, open or shut your hatch, paint markings on a captured one"),
+        ("k", "e", "beside a vehicle: get in, pull rank for a crew seat, or order crew out / nearby men aboard"),
+        ("k", "e", "inside: get out, change seats, pop smoke, open/shut hatch, or order men aboard/out"),
+        ("k", "right-click", "on a vehicle or soldier you command: take a seat, order crew/riders out, or order men to mount up"),
         ("k", "right-click", "get in or ride, help fix a thrown track, hand up shells, take a crate off a truck"),
         ("k", "hover", "what it needs, what's broken (the enemy's: only what shows from outside)"),
         ("h", "Your seat: what you do, and what you see"),
@@ -237,7 +238,7 @@ SECTIONS = [
         ("k", "hover", "a description of whatever's there"),
         ("k", "Esc", "the menu: Options has the sound mixer, key hints, safe mode, animation speed..."),
         ("t", "Options > Pictures in the interface: the kit, the body, the map sheet drawn - or words only."),
-        ("t", "{Ctrl} also means {Cmd} or {Alt}. The number row isn't used anywhere."),
+        ("t", "{Ctrl} also means {Cmd} or {Alt}. Number row 0-5 marks the map; {J} diary, {K} field manual, {N} sleep, {Bksp} cancel section order."),
     ]),
     ("Menus & screens", [
         ("k", "up|down", "move in any pop-up menu (greyed lines can't be chosen: the reason is in brackets)"),

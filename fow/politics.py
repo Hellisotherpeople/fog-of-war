@@ -67,6 +67,11 @@ def _word(game):
 
 def tick(game):
     pol = game.__dict__.get("politics")
+    if pol is None:
+        p = getattr(game, "player", None)
+        if p is not None and p.alive and p.rank >= GENERAL:
+            start(game)
+            pol = game.__dict__.get("politics")
     if pol is None or not active(game):
         return
     t = game.turn
@@ -174,6 +179,7 @@ def defy(game):
         game.msg("You have too little credit to be heard.", "warn")
         return
     pol["credit"] -= 15
+    pol["patience"] = max(0.0, pol["patience"] - 18)
     pol["defiance"] += 1
     pol["stance"] = None
     game.msg(f"You tell {_word(game)} the direction is wrong. It is on the record now.", "warn")
@@ -223,8 +229,8 @@ def _do_relieve(game, fid):
         for f in root.walk():
             if f.id != fid:
                 continue
-            cs = [m for sq in f.squads for m in sq.members
-                  if m.active and not m.downed and m.command_grade < game.player.rank]
+            cs = [m for sq in f.live_squads() for m in sq.members
+                  if m is not f.commander and m.active and not m.downed and m.command_grade < game.player.rank]
             if not cs:
                 game.msg("There is nobody in it senior enough to take over.", "warn")
                 return

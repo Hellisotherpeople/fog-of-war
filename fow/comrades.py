@@ -1439,8 +1439,7 @@ def _ans_ship_coffee(game, q, a, yes, how):
     p.morale = min(100.0, p.morale + 5.0)
     p.body.temp = min(37.0, getattr(p.body, "temp", 37.0) + 0.6)
     if a is not None and a.alive:
-        from . import people
-        people.warm(a, 0.08)
+        warm(game, a, p, 1.5, "shared coffee")
         _tell(game, a, f"Hot coffee from {a.rank_short} {a.last_name}. Takes the chill out of the watch.", "good")
 
 

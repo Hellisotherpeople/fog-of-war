@@ -817,10 +817,11 @@ class Fires:
             if not on_map:
                 return False
             ix, iy = self._aim(game, m, pos)
+            sm = bool(m.get("smoke"))
             if gun.ammo_for(gun.weapon) is not None:
-                c = fire_mortar(game, gun, gun.weapon, ix, iy)       # a bomb from his own bag
+                c = fire_mortar(game, gun, gun.weapon, ix, iy, smoke=sm, scatter=False)
             else:
-                c = self._drop_bomb(game, b, gun, gun.weapon, ix, iy)  # one handed up from the carts
+                c = self._drop_bomb(game, b, gun, gun.weapon, ix, iy, smoke=sm, scatter=False)
             if not c:
                 return False                          # out of his range: the mission's too far for the platoon
             gun.moves -= c
@@ -850,21 +851,28 @@ class Fires:
             self._shell_sector(game, b, sec, 1)
         return True
 
-    def _drop_bomb(self, game, b, shooter, weapon, tx, ty) -> int:
+    def _drop_bomb(self, game, b, shooter, weapon, tx, ty, *, smoke: bool = False, scatter: bool = True) -> int:
         """A bomb handed up by the ammunition bearer from the platoon's carts (not from the man's own bag),
         dropped down his tube: as combat.fire_mortar, from the platoon's stock.  0 if it's out of his range."""
         t = weapon.t
+        mm = game.map
+        from . import tiles as _T
+        if shooter.z < 0 or (shooter.z == 0 and bool(_T.FLOOR[mm.t[shooter.x, shooter.y]])):
+            return 0
         dist = math.hypot(tx - shooter.x, ty - shooter.y)
         if dist < t.min_rng or dist > t.rng or b.ammo <= 0:
             return 0
         b.ammo -= 1
         game.emit_sound(shooter.x, shooter.y, t.loud, "mortar", t.sound, shooter.side, shooter)
-        from .skills import level
-        sig = dist * 0.06 + (8 - level(shooter, "gunnery")) * 0.3 + shooter.suppression / 40
-        ix = int(round(tx + game.rng.gauss(0, sig)))
-        iy = int(round(ty + game.rng.gauss(0, sig)))
+        if scatter:
+            from .skills import level
+            sig = dist * 0.06 + (8 - level(shooter, "gunnery")) * 0.3 + shooter.suppression / 40
+            ix = int(round(tx + game.rng.gauss(0, sig)))
+            iy = int(round(ty + game.rng.gauss(0, sig)))
+        else:
+            ix, iy = int(tx), int(ty)
         game.schedule_shell(ix, iy, 3 + int(dist / 15), t.blast, t.blast_r, t.frags, t.frag_dmg, shooter,
-                            f"a {t.name} bomb", whistle=True)
+                            f"a {t.name} bomb", whistle=True, side=b.side, smoke=smoke)
         shooter.fired_turn = game.turn
         if shooter.stance != 2:
             shooter.stance = 2
@@ -875,10 +883,24 @@ class Fires:
         round's own scatter."""
         rng = game.rng
         bias = m["bias"]
-        if m["fired"] and m["fired"] % 4 == 0:
-            bias[0] *= 0.55
-            bias[1] *= 0.55                           # corrections: 'right fifty, drop one hundred'
         mm = game.map
+        if m["fired"] and m["fired"] % 4 == 0:
+            # Fire only walks onto target if an active friendly observer can actually see the fall of shot
+            observed = False
+            if m.get("player") and game.player is not None and game.player.active and mm.in_bounds(pos[0], pos[1]):
+                observed = bool(mm.visible[pos[0], pos[1]])
+            else:
+                from .senses import los_clear, viewer_range
+                side = m.get("side")
+                for o in game.near(pos[0], pos[1], 45, side) if side else ():
+                    if o.active and o.role in ("officer", "radioman", "squad_leader", "sniper"):
+                        if math.hypot(o.x - pos[0], o.y - pos[1]) <= viewer_range(game, o) and \
+                                los_clear(game, o.x, o.y, pos[0], pos[1], z0=o.z):
+                            observed = True
+                            break
+            if observed:
+                bias[0] *= 0.55
+                bias[1] *= 0.55                       # corrections: 'right fifty, drop one hundred'
         ix = int(round(pos[0] + bias[0] + rng.gauss(0, m["spread"])))
         iy = int(round(pos[1] + bias[1] + rng.gauss(0, m["spread"])))
         return max(0, min(mm.w - 1, ix)), max(0, min(mm.h - 1, iy))

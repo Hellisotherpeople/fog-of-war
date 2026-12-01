@@ -163,7 +163,7 @@ def _snapshot(strategic, sector, side, turn):
                          for k, n in sector.units[other_side(side)].items() if n})
     return dict(turn=turn, source="unit situation report" if own else "patrol report",
                 control=sector.control, units={side: own, other_side(side): enemy},
-                installations=[i for i in sector.installations if i[1] == side],
+                installations=[i for i in sector.installations if i[1] == side or scouts],
                 fort=sector.fort if sector.control == side else 0, enemy_known=scouts,
                 supply=strategic.supply_of(side, sector) if sector.control == side else None)
 

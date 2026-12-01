@@ -131,10 +131,17 @@ def _command_appointment(game):
     p, cmd = game.player, game.command
     if p.rank < GR.LT2:
         if p.rank >= GR.CORPORAL and p.squad is not None:
-            from .ai import Order
-            p.squad.leader = p
-            p.squad.player_led = True
-            p.squad.order = Order('follow', issued=game.turn, src='player')
+            if p.vehicle is not None and p in p.vehicle.crew_actors:
+                from . import crew as CR
+                p.vehicle.player_crewed = True
+                p.vehicle.player_station = CR.default_seat(p.vehicle, p.role)
+                p.squad.leader = p
+                p.squad.player_led = True
+            else:
+                from .ai import Order
+                p.squad.leader = p
+                p.squad.player_led = True
+                p.squad.order = Order('follow', issued=game.turn, src='player')
             cmd.billet_squad = p.squad
         # Senior NCOs command their soldiers without being turned into officers.
         return
@@ -152,6 +159,9 @@ def _command_appointment(game):
             f.commander, f.offmap, f.acting = p, None, False
             cmd.billet = f
     cmd._after_promotion(game)
+    if p.rank >= GR.GENERAL and game.__dict__.get('politics') is None:
+        from . import politics as POL
+        POL.start(game)
 
 
 def present(ps):
@@ -218,6 +228,9 @@ def rewards(ps):
     sync_support(g)
     count = D.requests(g)
     def pick(kind):
+        if kind == 'debrief':
+            D.review(g)
+            return
         if kind == 'support':
             units = D.support_units(g)
             return _menu(ps, 'Available support units', [(sq.name, sq, None, True) for sq in units] or
@@ -225,11 +238,18 @@ def rewards(ps):
                          lambda sq: D.allocate(g, 'support', sq) if sq else None)
         if kind:
             D.allocate(g, kind)
-    _menu(ps, 'Field service — support choices', [
+    s = R.state(g)
+    opts = []
+    if s.get('report_order') or D.settled(g):
+        label = ('Continue HQ debrief with the adjutant (in progress)' if s.get('debrief_started') is not None
+                 else 'Report to the adjutant for after-action debrief')
+        opts.append((label, 'debrief', None, D.settled(g)))
+    opts += [
         ('Equipment authority: 120 requisition credit — 1 allocation', 'kit', None, count > 0),
         ('Attach an available local support unit — 1 allocation', 'support', None, count > 0),
         ('Reserve vehicle ammunition, fuel and spares — 1 allocation', 'refit', None, count > 0 and g.player.vehicle is not None),
-        ('Keep allocations for later / return to duty', None, None, True)], pick,
+        ('Keep allocations for later / return to duty', None, None, True)]
+    _menu(ps, 'Field service — support choices', opts, pick,
         [(f'{count} support allocation(s) available. Unspent allocations remain yours.', UI_TEXT),
          ('Equipment is drawn from a quartermaster. Vehicle stores are reserved now and loaded at a friendly HQ. '
           'Attached soldiers keep their own leaders.', UI_DIM)])

@@ -7,13 +7,14 @@ import math
 
 import tcod
 
+from . import floors as FLOORS
 from . import tiles as T
 from .combat import explode, fire_weapon, hit_actor, melee_attack
 from .data.items import ITEMS, ammo_id
 from .entities import Item
 from .pace import COST as PACE_COST, DRAIN as PACE_DRAIN, FATIGUE as PACE_FATIGUE, LOUD as PACE_LOUD, pace_of
 from .relief import climb as slope
-from .skills import fitness_mult, use as skill_use
+from .skills import fitness_mult, level as skill_level, use as skill_use
 from .stealth import fieldcraft
 
 STANCE_MOVE = {0: 1.0, 1: 1.45, 2: 3.2}
@@ -76,13 +77,14 @@ def climb(game, a, dz: int) -> int | None:
             nz = -1                               # (only where there is a cellar under it)
     if nz is None:
         return None
+    dropped = z > 0 and nz == 0 and not at_stair
     o = game.actor_at(a.x, a.y, nz)
     if o is not None and o is not a:
         if a.is_player:
             game.msg("Somebody is standing in the way.", "info")
         return None                               # (one man to a tile, on every storey)
+    game.pop_actor_at(a, a.x, a.y, z)
     a.z = nz
-    dropped = z > 0 and nz == 0 and not at_stair
     if dropped:
         a.stance = 2
         if a.is_player:
@@ -94,14 +96,14 @@ def climb(game, a, dz: int) -> int | None:
                       part=game.rng.choice(("l_leg", "r_leg", "torso")), silent=not a.is_player)
     if dug and a.is_player:
         game.msg("The trapdoor is gone. You haul yourself out through the fallen floor.", "info")
-    game.pop_actor_at(a, a.x, a.y, z)
-    game.set_actor_at(a, a.x, a.y, a.z)
-    if not dropped:
-        a.stance = min(a.stance, 1)
-    game.note_move(a)
-    if a.is_player:
-        game.msg(f"You {'climb' if a.z > z else 'go down'} to {floor_word(game, a)}.", "info")
-        game.player_fov()
+    if a.alive:
+        game.set_actor_at(a, a.x, a.y, a.z)
+        if not dropped:
+            a.stance = min(a.stance, 1)
+        game.note_move(a)
+        if a.is_player:
+            game.msg(f"You {'climb' if a.z > z else 'go down'} to {floor_word(game, a)}.", "info")
+            game.player_fov()
     return (900 if dug else 400) if abs(a.z - z) else 100
 
 
@@ -113,7 +115,6 @@ def move(game, a, dx: int, dy: int, allow_swap=True):
     if not m.in_bounds(nx, ny):
         return None
     z = a.z
-    from . import floors as FLOORS
     if z != 0:
         b0 = m.building_at(a.x, a.y, a.z)
         b1 = m.building_at(nx, ny, z)
@@ -132,8 +133,11 @@ def move(game, a, dx: int, dy: int, allow_swap=True):
         tid = int(m.t[nx, ny])
     # doors open when walked into
     if T.DOOR[tid] == 1:
-        m.set(nx, ny, "door_open")
-        m.refresh()
+        if z != 0:
+            FLOORS.set_at(m, nx, ny, z, "door_open")
+        else:
+            m.set(nx, ny, "door_open")
+            m.refresh_at(nx, ny)
         game.emit_sound(nx, ny, 20, "door", "a door creaking open", a.side, a)
         return 100
     if not (FLOORS.walkable(m, nx, ny, z) if z != 0 else T.WALK[tid]):
@@ -206,6 +210,7 @@ def move(game, a, dx: int, dy: int, allow_swap=True):
     a.moved_turn = game.turn
     a.deployed = False
     a.aim_turns = 0
+    a.ai.pop("stuck_in", None)
     if z != 0 and T.DEFS[tid].key == "floor_hole":
         FLOORS.fall(game, a)
     # (a man who steps up to a smashed window stays in the room: going out over the sill is `climb`, and his choice)
@@ -230,11 +235,13 @@ def move(game, a, dx: int, dy: int, allow_swap=True):
                 game.msg("Barbs snag your uniform and flesh!", "hurt")
             if game.rng.random() < 0.4:
                 hit_actor(game, a, game.rng.uniform(2, 6), "cut", None, "barbed wire", silent=True)
-    # footsteps
-    loud = ({0: 30, 1: 24, 2: 16}[a.stance] + T.SOUND[tid] * 2) * PACE_LOUD.get(pace, 1.0) * \
-        (fieldcraft(a) if pace in ("sneak", "walk") else 1.0)
-    if loud > 0 and game.rng.random() < 0.35 * PACE_LOUD[pace]:
-        game.emit_sound(nx, ny, int(loud), "footsteps", "running feet" if pace != "walk" else "movement", a.side, a)
+    # footsteps (check RNG before fieldcraft() so skipped footsteps don't compute stealth skills)
+    ploud = PACE_LOUD[pace]
+    if ploud > 0 and game.rng.random() < 0.35 * ploud:
+        loud = ((30, 24, 16)[a.stance] + T.SOUND[tid] * 2) * ploud * \
+            (fieldcraft(a) if pace in ("sneak", "walk") else 1.0)
+        if loud > 0:
+            game.emit_sound(nx, ny, int(loud), "footsteps", "running feet" if pace != "walk" else "movement", a.side, a)
     # mines (ground level only: upper floors and cellars do not trigger surface mines)
     mn = m.mines.get((nx, ny)) if z == 0 else None
     if mn is not None:
@@ -453,11 +460,26 @@ def _throw(game, a, item, tx, ty, cook=0):
                 break
             land = (x, y)
             continue
+        if a.z > 0:
+            fd = _FL.tile_at(m, x, y, a.z)
+            if fd is not None:
+                if fd.window and fd.key == "upper_window":
+                    _FL.set_at(m, x, y, a.z, "upper_window_broken")
+                    if not broke:
+                        game.emit_sound(x, y, 35, "glass", "breaking glass", a.side, a)
+                        broke = True
+                    land = (x, y)
+                    continue
+                if not fd.walk and not fd.window and fd.key != "parapet":
+                    if not fd.see and fd.cover >= 90:
+                        break
+                land = (x, y)
+                continue
         tid = m.t[x, y]
         d = T.DEFS[int(tid)]
         if d.window and d.key == "window":
             m.set(x, y, "window_broken")
-            m.refresh()
+            m.refresh_at(x, y)
             if not broke:                 # one smash to hear, however many panes it goes through
                 game.emit_sound(x, y, 35, "glass", "breaking glass", a.side, a)
                 broke = True
@@ -753,6 +775,7 @@ def wield(game, a, item) -> int | None:
     cost = a.access_cost(item) + 50
     if not a.wield(item):
         return None
+    a.ai.pop("stuck_in", None)
     if item.t.kind == "gun":
         from .familiar import first_look, level
         first_look(game, a, item.t)
@@ -905,18 +928,16 @@ def _consume(owner, item):
 
 def digging_rate(game, a):
     """Work per digging action, also used for honest time estimates and order deadlines."""
-    from .skills import level
     shovel = a.has_tool("shovel")
     if shovel is None:
         return 0.
-    rate = (.65 + level(a, "construction") * .07) * (.5 if game.map.climate == "winter" else 1)
+    rate = (.65 + skill_level(a, "construction") * .07) * (.5 if game.map.climate == "winter" else 1)
     if game.map.tile(a.x, a.y).key in ("crater", "crater_big"):
         rate *= 2
     return rate * shovel.condition
 
 
 def digging_seconds(game, a, kind="foxhole"):
-    import math
     progress = a.dig_progress if a.ai.get("dig_at") == a.pos and a.ai.get("dig_kind", "foxhole") == kind else 0
     need = DIG_KIND.get(kind, 7200)
     return math.ceil(max(0, need - progress) / max(.01, digging_rate(game, a)) * 100 / max(1, a.speed(game.turn)))
@@ -928,8 +949,7 @@ DIG_KIND = {"scrape": 1200, "foxhole": 7200}
 def dig(game, a, kind="foxhole") -> int | None:
     m = game.map
     tid = m.t[a.x, a.y]
-    from . import floors as FLOORS
-    upper = FLOORS.tile_at(m, a.x, a.y, a.z)
+    upper = FLOORS.tile_at(m, a.x, a.y, a.z) if a.z else None
     if kind == "loop":
         if not a.z or upper is None or upper.key not in ("upper_window", "upper_window_broken"):
             return None
@@ -956,7 +976,7 @@ def dig(game, a, kind="foxhole") -> int | None:
         else:
             bag.uses -= 1
         m.set(a.x, a.y, "sandbags")
-        m.refresh()
+        m.refresh_at(a.x, a.y)
         game.emit_sound(a.x, a.y, 18, "digging", "sandbags thumped down", a.side, a)
         if a.is_player:
             game.msg("You build up the sandbags in front of you, a course at a time.", "good")
@@ -971,9 +991,8 @@ def dig(game, a, kind="foxhole") -> int | None:
         a.ai["dig_at"] = (a.x, a.y)
         a.ai["dig_kind"] = kind
         a.dig_progress = 0
-    from .skills import use
     rate = digging_rate(game, a) * (game.__dict__.get("_prefs") or {}).get("build_speed", 1.0)
-    use(game, a, "construction", .015)
+    skill_use(game, a, "construction", .015)
     a.dig_progress += rate
     a.ai["dig_work_until"] = game.turn + max(2, math.ceil(100 / max(1, a.speed(game.turn))))
     if a.dig_progress % 10 == 0:
@@ -983,7 +1002,7 @@ def dig(game, a, kind="foxhole") -> int | None:
         a.dig_progress = 0
         m.set(a.x, a.y, ("scrape" if kind == "scrape" else
                          "foxhole" if m.climate != "winter" else "trench_snow"))
-        m.refresh()
+        m.refresh_at(a.x, a.y)
         if a.is_player:
             game.msg("You have a scrape to lie in." if kind == "scrape" else
                      "You finish your foxhole. It isn't much, but it's home.", "good")
@@ -1000,11 +1019,38 @@ def cut_wire(game, a, x, y) -> int | None:
             game.msg("You need wire cutters.", "warn")
         return None
     m.set(x, y, "dirt")
-    m.refresh()
+    m.refresh_at(x, y)
     from .anim import note
     note(game, "wire", x, y, a.id)                # (for the screen only: anim.py)
     game.emit_sound(x, y, 18, "wire", "the snip of wire cutters", a.side, a)
     return int(300 / max(.15, a.has_tool("wirecutters").condition))
+
+
+def pop_vehicle_smoke(game, v, threat=None) -> bool:
+    """Fire the vehicle's smoke dischargers to screen its front/threat arc."""
+    if v is None or v.dead or v.smoke <= 0:
+        return False
+    if threat is not None and game.turn - v.ai.get("smoke_turn", -999) < 45:
+        return False
+    v.smoke -= 1
+    v.ai["smoke_turn"] = game.turn
+    m = game.map
+    if threat is not None:
+        dx = threat.x - v.x
+        dy = threat.y - v.y
+        d = max(1.0, math.hypot(dx, dy))
+        sx = max(0, min(m.w - 1, int(round(v.x + dx / d * 3))))
+        sy = max(0, min(m.h - 1, int(round(v.y + dy / d * 3))))
+    else:
+        from .constants import OCTANT_VEC
+        fx, fy = OCTANT_VEC[int(getattr(v, "turret", v.facing)) % 8]
+        sx = max(0, min(m.w - 1, v.x + fx * 3))
+        sy = max(0, min(m.h - 1, v.y + fy * 3))
+    game.smoke_sources.append([sx, sy, 24, 1.9])
+    game.emit_sound(v.x, v.y, 45, "pop", "the thump of smoke dischargers", v.side, v)
+    if game.can_see(v.x, v.y) or (game.player is not None and game.player.vehicle is v):
+        game.msg(f"The {v.vt.name} pops smoke! ({v.smoke} left)", "combat")
+    return True
 
 
 def fire_flare(game, a, tx, ty) -> int | None:
@@ -1108,7 +1154,122 @@ def resupply(game, a) -> int | None:
 
 # ====================================================================== vehicles
 
-def enter_vehicle(game, a, v) -> int | None:
+def displace_one_crew(game, v, keep=None) -> bool:
+    """Order one non-player crewman out of a full vehicle to free a crew seat."""
+    if v.dead or v.crew <= 0:
+        return False
+    cands = [a for a in list(v.crew_actors) if a is not keep and not a.is_player and a.alive]
+    if cands:
+        victim = min(cands, key=lambda a: (a.rank, a.id))
+        if exit_vehicle(game, victim) is not None:
+            return True
+        spot = game.free_around(v, prefer_away_from=game.brain_enemy_center(v.side))
+        if spot is None:
+            return False
+        v.crew_actors.remove(victim)
+        v.crew = max(0, v.crew - 1)
+        victim.vehicle = None
+        victim.x, victim.y = spot
+        game.place_on_map(victim)
+        victim.stance = 1
+        return True
+    # anonymous crewman: step him out onto the ground beside the hull
+    spot = game.free_around(v, prefer_away_from=game.brain_enemy_center(v.side))
+    if spot is None:
+        return False
+    from .spawn import make_soldier, place
+    v.crew = max(0, v.crew - 1)
+    man = make_soldier(game, v.nation, "tank_crew" if not v.vt.static else "at_soldier")
+    man.side = v.side
+    man.squad = v.squad
+    if v.squad is not None and man not in v.squad.members:
+        v.squad.members.append(man)
+    place(game, man, spot[0], spot[1], 3)
+    return True
+
+
+def dismount_vehicle(game, v, *, crew=True, riders=True, keep=None) -> int:
+    """Order crew and/or hull riders/passengers out of a friendly vehicle."""
+    if v.dead:
+        return 0
+    moved = 0
+    if riders:
+        for a in list(v.passengers):
+            if a is keep or not a.alive:
+                continue
+            if exit_vehicle(game, a) is not None:
+                a.ai.pop("mount_for", None)
+                moved += 1
+    if crew:
+        for a in list(v.crew_actors):
+            if a is keep or not a.alive:
+                continue
+            if exit_vehicle(game, a) is not None:
+                a.ai.pop("crew_for", None)
+                moved += 1
+        # also step out any remaining anonymous crew (leaving 1 if keep is crewing inside)
+        keep_n = 1 if (keep is not None and keep in v.crew_actors) else 0
+        while v.crew > keep_n:
+            if not displace_one_crew(game, v, keep=keep):
+                break
+            moved += 1
+        if keep_n == 0 and v.crew == 0:
+            v.abandoned = True
+        v.ai["dismounted_until"] = game.turn + 180
+    return moved
+
+
+def order_mount(game, leader, v, *, as_crew=False, radius=12, actor=None) -> tuple[int, int]:
+    """Order subordinate soldier(s) to crew or mount/ride a friendly vehicle.
+    Returns (boarded_now, coming)."""
+    if v.dead or v.side != leader.side:
+        return (0, 0)
+    from .maintenance import riders_capacity
+    crew_need = max(0, v.vt.crew - v.crew) if as_crew else 0
+    ride_need = max(0, riders_capacity(v) - len(v.passengers)) if not as_crew else 0
+    slots = crew_need if as_crew else ride_need
+    if slots <= 0:
+        return (0, 0)
+    if actor is not None:
+        cands = [actor]
+    else:
+        cands = []
+        for a in game.near(v.x, v.y, radius, leader.side):
+            if a is leader or a.is_player or not a.active or a.downed or a.vehicle is not None or a.z != 0:
+                continue
+            if a.ai.get("civilian") or a.carrying is not None:
+                continue
+            ok = (a.squad is leader.squad and leader.squad is not None and (leader.squad.player_led or leader.squad.leader is leader)) or \
+                 (a.squad is not None and game.command.authority(game, a.squad)[0]) or (leader.rank > a.rank)
+            if ok:
+                cands.append(a)
+        cands.sort(key=lambda a: (0 if a.squad is leader.squad else 1, v.near(a.x, a.y)))
+    if as_crew:
+        v.ai.pop("dismounted_until", None)
+    boarded = coming = 0
+    for a in cands:
+        if slots <= 0:
+            break
+        if as_crew:
+            a.ai["crew_for"] = v.id
+            a.ai.pop("mount_for", None)
+        else:
+            a.ai["mount_for"] = v.id
+            a.ai.pop("crew_for", None)
+        if v.near(a.x, a.y) <= 1 and a.z == 0:
+            c = enter_vehicle(game, a, v, force_crew=as_crew)
+            if c is not None:
+                a.ai.pop("crew_for", None)
+                a.ai.pop("mount_for", None)
+                boarded += 1
+                slots -= 1
+                continue
+        coming += 1
+        slots -= 1
+    return (boarded, coming)
+
+
+def enter_vehicle(game, a, v, *, force_crew=False, ride_only=False) -> int | None:
     if v.dead:
         return None
     if a.side != v.side and not (v.abandoned or v.crew == 0):
@@ -1118,11 +1279,19 @@ def enter_vehicle(game, a, v) -> int | None:
     if a.z or a.carrying is not None:
         return None                              # (not from an upper window or a cellar, nor with a man on his back)
     cap = v.vt.seats
-    if a.role == "tank_crew" or v.crew == 0 or v.abandoned:
-        # crew position
+    want_crew = not ride_only and (
+        force_crew or a.role in ("tank_crew", "crew", "gunner", "artillery", "at_soldier") or
+        a.ai.get("crew_for") == v.id or v.crew == 0 or v.abandoned or
+        (a.is_player and v.ai.get("player_tank")))
+    if want_crew:
+        # crew position (an authorized commander pulling rank can displace a crewman)
+        if force_crew and not v.abandoned and v.crew >= v.vt.crew:
+            if not displace_one_crew(game, v, keep=a):
+                return None
         if v.abandoned or v.crew < v.vt.crew:
             v.crew += 1
             v.abandoned = False
+            v.ai.pop("dismounted_until", None)
             if v.side != a.side or (v.squad is not None and v.squad.side != a.side):
                 # changing hands: it leaves the old owners' squad (and their strength, and their orders)
                 if v.squad is not None and v in v.squad.vehicles:
@@ -1151,6 +1320,7 @@ def enter_vehicle(game, a, v) -> int | None:
                 from .crew import default_seat
                 v.player_crewed = True
                 v.player_station = default_seat(v, a.role)
+                v.ai["player_tank"] = True
             return 200
     from .maintenance import riders_capacity
     cap = riders_capacity(v)                     # (a tank with no seats inside has room on the hull)
@@ -1184,6 +1354,8 @@ def exit_vehicle(game, a) -> int | None:
         if a.is_player:
             v.player_crewed = False
             v.player_station = None
+            v.ai["player_tank"] = True
+            v.ai["player_left_turn"] = game.turn
     a.vehicle = None
     a.x, a.y = spot
     game.place_on_map(a)

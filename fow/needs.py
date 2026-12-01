@@ -142,7 +142,8 @@ def _food_spots(game) -> list:
     c = game.__dict__.get("_food_spots")
     if c is None or c[0] != id(game.map) or game.turn - c[1] >= 60 or game.turn < c[1]:
         spots = [pos for pos, items in getattr(game.map, "items", {}).items()
-                 if any(i.t.tool in ("ration", "canteen") for i in items)]
+                 if any(i.functional and (i.t.tool == "ration" or (i.t.tool == "canteen" and i.uses > 0))
+                        for i in items)]
         c = game.__dict__["_food_spots"] = (id(game.map), game.turn, spots)
     return c[2]
 
@@ -160,11 +161,11 @@ def _eat(game, a, it, n) -> int:
 def _spare(o, tool):
     """What a mate can let go of: a second ration, or a pull at a canteen that isn't nearly dry."""
     if tool == "ration":
-        its = [i for i in o.inv if i.t.tool == "ration"]
+        its = [i for i in o.inv if i.t.tool == "ration" and i.functional]
         if sum(i.count for i in its) >= 2 or (its and of(o)["hunger"] < 25):
             return its[0]
         return None
-    return o.find(lambda i: i.t.tool == "canteen" and i.uses >= 2)
+    return o.find(lambda i: i.t.tool == "canteen" and i.functional and i.uses >= 2)
 
 
 def _ask(game, a, sq, n, key, tool, tell):
@@ -298,7 +299,8 @@ def _provisions(game, a, sq, n, off, tell):
         if tell:
             tell("hunger", "Getting food off the ground", (x, y))
         if d <= 1:
-            it = next((i for i in game.map.items_at(x, y) if i.t.tool in ("ration", "canteen")), None)
+            it = next((i for i in game.map.items_at(x, y)
+                       if i.functional and (i.t.tool == "ration" or (i.t.tool == "canteen" and i.uses > 0))), None)
             if it is not None:
                 return A.pickup(game, a, it, x, y)
             return None
@@ -372,7 +374,7 @@ def act(game, a, vis, sq, near_enemy=999, tell=None):
     from . import actions as A
     # water, then food, out of his own kit - where he stands (a sentry too)
     if n["thirst"] > ACT:
-        it = a.find(lambda i: i.t.tool == "canteen" and i.uses > 0)
+        it = a.find(lambda i: i.t.tool == "canteen" and i.functional and i.uses > 0)
         if it is not None:
             if tell:
                 tell("drink", "Drinking")
@@ -380,7 +382,7 @@ def act(game, a, vis, sq, near_enemy=999, tell=None):
                 tally(game, "drinks")
             return A.drink(game, a, it) or 150
     if n["hunger"] > ACT:
-        it = a.find(lambda i: i.t.tool == "ration")
+        it = a.find(lambda i: i.t.tool == "ration" and i.functional)
         if it is not None:
             if sq is not None and sq.leader is a:
                 c = _feed_men_first(game, a, sq, it, n)

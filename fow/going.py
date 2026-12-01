@@ -35,6 +35,8 @@ def words(game, x, y, numbers=False, tid=None):
         vt = v.vt
         if d.water >= 2 and vt.water != "amphib":
             return "Too deep for the vehicle.", BLOCKED
+        if d.crush >= 9 or (d.floor and vt.crush < 3):
+            return "No way through for the vehicle.", BLOCKED
         if not d.walk and d.water < 1:
             if d.crush and d.crush <= vt.crush:
                 return "The vehicle can smash through it.", SLOW
@@ -85,7 +87,9 @@ def tint(game, xs, ys):
         vt = v.vt
         water = T.WATER[t]
         crush = T.CRUSH[t]
-        blocked = (~T.WALK[t] & (water < 1) & ~((crush > 0) & (crush <= vt.crush)))
+        blocked = (~T.WALK[t] & (water < 1) & ~((crush > 0) & (crush <= vt.crush))) | (crush >= 9)
+        if vt.crush < 3:
+            blocked |= T.FLOOR[t]
         if vt.water != "amphib":
             blocked |= water >= 2
         cost = np.where(vis, m.vcost[xs, ys], T.VCOST[t]).astype(np.float32)

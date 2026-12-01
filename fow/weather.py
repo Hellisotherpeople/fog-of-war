@@ -41,8 +41,14 @@ def masking(game):
 
 
 def sheltered(game, a):
-    if a.vehicle is not None:
-        return not a.vehicle.vt.open_top
+    if getattr(a, "vt", None) is not None:
+        return not a.vt.open_top
+    v = getattr(a, "vehicle", None)
+    if v is not None:
+        from .entities import riding
+        if riding(a):
+            return False
+        return not v.vt.open_top
     m = game.map
     if game.__dict__.get("domain") == "aboard":
         ab = game.aboard or {}

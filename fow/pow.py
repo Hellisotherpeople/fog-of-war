@@ -145,11 +145,17 @@ def march_update(game):
 
 
 def _check_freedom(game):
-    """Reached your own lines while nobody was escorting you: you've got away."""
+    """Reached your own lines while nobody is holding you: you've got away."""
     p = game.player
     pw = game.pow
     brain = game.brains[p.side]
-    if brain.home is not None and int(brain.home[p.x, p.y]) <= 3 * 4 and pw.get("free_msg"):
+    if brain.home is None or int(brain.home[p.x, p.y]) > 3 * 4:
+        return
+    guard = next((a for a in game.actors if a.id == pw.get("guard") and a.active), None)
+    unheld = bool(pw.get("free_msg")) or guard is None or max(abs(guard.x - p.x), abs(guard.y - p.y)) > 3
+    if unheld:
+        if guard is not None:
+            guard.ai.pop("escort", None)
         free(game, "You stumble into your own lines, hands still raised. They nearly shoot you.")
 
 
@@ -235,7 +241,7 @@ def camp_day(game) -> list[str]:
                                "Roll call in the rain for three hours.", "Nothing. Another day of nothing."]))
     if rng.random() < 0.03:
         out.append("A guard beats a man in your hut for no reason you can see.")
-        p.morale -= 5
+        p.morale = max(0.0, p.morale - 5)
     # death
     risk = pw["death"] * (1 + pw["weak"] / 10) * (2.5 if pw["sick"] > 0 else 1.0)
     if rng.random() < risk:
@@ -310,7 +316,8 @@ def return_to_war(game, how):
         ws["last"] = game.turn
     game.remove_actor(p) if p in game.actors else None
     if game.map is not None and game.__dict__.get("domain", "land") == "land" and game.sector is not None:
-        game._save_map()                         # the ground you were taken on stays as it was
+        if not game.__dict__.get("landscape"):
+            game._save_map()                         # the ground you were taken on stays as it was
         game.sector.units = game.local_units()
     game.enter_sector(sector, entry_edge=None)
     from .spawn import place
@@ -318,7 +325,8 @@ def return_to_war(game, how):
     from .spawn import edge_band_point
     x, y = edge_band_point(game, edge, game.rng, depth=(3, 10)) if edge else (game.map.w // 2, game.map.h // 2)
     if game.__dict__.get("landscape"):
-        x,y = game.landscape.arrival_point(game,sector,edge)
+        x, y = game.landscape.arrival_point(game, sector, edge)
+    game.pop_actor_at(p)
     place(game, p, x, y, 8)
     game.add_actor(p) if p not in game.actors else None
     p.squad = None
@@ -338,6 +346,8 @@ def _off_vehicle(game, p):
     for lst in (getattr(v, "passengers", None), getattr(v, "crew_actors", None)):
         if lst is not None and p in lst:
             lst.remove(p)
+            if lst is getattr(v, "crew_actors", None):
+                v.crew = max(0, v.crew - 1)
     v.player_crewed = False
     v.player_station = None
     p.vehicle = None

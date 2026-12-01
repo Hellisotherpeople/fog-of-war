@@ -52,7 +52,7 @@ def damage(game, item, energy, x, y):
     return item.functional or repairable(item)
 
 
-def _inventory(game, inv, energy, x, y):
+def _inventory(game, inv, energy, x, y, actor=None):
     roots = [(it, "worn") for it in list(inv.slots.values()) if it is not None]
     if inv.hands is not None:
         roots.append((inv.hands, "carried"))
@@ -60,7 +60,10 @@ def _inventory(game, inv, energy, x, y):
         roots.extend((it, "pocket") for it in list(grid.items))
     for it, loc in roots:
         if not damage(game, it, energy * (.2 if loc == "pocket" else .65), x, y):
-            inv.remove(it)
+            if actor is not None:
+                actor.remove_item(it)
+            else:
+                inv.remove(it)
 
 
 def blast(game, x, y, power, radius):
@@ -76,7 +79,7 @@ def blast(game, x, y, power, radius):
             energy *= 1 - m.pos_cover[a.x, a.y] / 140
             if getattr(a, "z", 0) < 0:
                 energy *= .08
-            _inventory(game, a.invent, energy, a.x, a.y)
+            _inventory(game, a.invent, energy, a.x, a.y, actor=a)
     for (sx, sy), pile in piles:
         if not blast_clear(m, x, y, sx, sy):
             continue
@@ -89,10 +92,15 @@ def blast(game, x, y, power, radius):
             _inventory(game, inv, energy, sx, sy)
             # Slung weapons and exposed webbing can be torn loose; the body's pockets stay with it.
             from .entities import visible_body_items
+            rig_torn = False
             for kit, loc in visible_body_items(body):
-                if loc in ("body", "pack", "pockets") or rng.random() >= min(.85, energy / 180):
+                if loc in ("body", "pack", "pockets") or (rig_torn and loc == "rig") or \
+                        rng.random() >= min(.85, energy / 180):
                     continue
-                inv.remove(kit)
+                if kit is inv.slots.get("rig"):
+                    rig_torn = True
+                if not inv.remove(kit):
+                    continue
                 kit.where = "ground"
                 m.add_item(sx, sy, kit)
                 # Already damaged with the body: scatter it without applying a second hit.

@@ -190,9 +190,13 @@ def use(ps, item):
             return
         w.jammed = False
         w.heat = 0
+        if w.data is None:
+            w.data = {}
+        w.data["clean"] = g.turn                      # halves jam risk for hours (combat.py)
+        w.condition = min(1.0, w.condition + 0.12 * item.condition)
         _consume(p, item)
         g.msg("You clean the action, clear the stoppage and oil the working parts.", "good")
-        ps.act(1800)
+        ps.act(600)
     elif tool in ("fuel", "repair", "spares"):
         from .maintenance import repairs, quiet
         vehicles = [v for v in g.vehicles if not v.dead and v.side == p.side and v.near(p.x, p.y) <= 2]
@@ -210,7 +214,7 @@ def use(ps, item):
             v.ai["fuel"] = min(100, v.ai.get("fuel", 100) + 25 * item.condition)
             _consume(p, item)
             g.msg("You pour the jerrycan into the fuel tank.", "good")
-            ps.act(12000)
+            ps.act(1500)
         else:
             todo = repairs(v)
             if not todo:
@@ -234,7 +238,7 @@ def use(ps, item):
             v.ai["maint"][job] = v.ai["maint"].get(job, 0) + JOBS[job][1] * .25 * min(kit.condition, parts.condition)
             p.ai["helping"] = v.id
             g.msg("You lay out the parts and tools. The crew can continue the repair while it stays quiet.", "info")
-            ps.act(6000)
+            ps.act(1200)
 
 
 def needs_words(a):

@@ -117,8 +117,7 @@ class Support:
                 if pol.get("side") == s and pol.get("air"):
                     gap = int(gap * 0.65)
                 self.next_sortie[s] = g.turn + gap
-                if rng.random() < lvl and g.weather not in ("fog", "sandstorm") or \
-                        (rng.random() < lvl * 0.3):
+                if g.weather not in ("fog", "sandstorm") and rng.random() < lvl:
                     if g.__dict__.get("landing") is not None:
                         from .landing import sortie_gate
                         if not sortie_gate(g, s):
@@ -146,20 +145,30 @@ class Support:
         # pick a target: the densest known enemy cluster, sometimes a mistake
         brain = g.brains[side]
         cl = brain.clusters(radius=8, min_size=2, max_age=60)
-        if target is None:
+        # Smoke near the target marks the ground for the pilots: tighter run, less chance of misidentification
+        m = g.map
+        smoke_marked = False
+        if target is not None:
+            tx, ty = target
+            x0, x1 = max(0, int(tx) - 6), min(m.w, int(tx) + 7)
+            y0, y1 = max(0, int(ty) - 6), min(m.h, int(ty) + 7)
+            if x1 > x0 and y1 > y0 and float(m.smoke[x0:x1, y0:y1].max()) >= 0.45:
+                smoke_marked = True
+        else:
             if cl:
                 _, tx, ty, _ = cl[0]
             else:
                 # hunt along the enemy's side of the map
                 e_edge = g.home_edge(other_side(side))
                 tx, ty = g.random_point_near_edge(e_edge, depth=0.35)
-            if rng.random() < 0.15:
+            x0, x1 = max(0, int(tx) - 6), min(m.w, int(tx) + 7)
+            y0, y1 = max(0, int(ty) - 6), min(m.h, int(ty) + 7)
+            if x1 > x0 and y1 > y0 and float(m.smoke[x0:x1, y0:y1].max()) >= 0.45:
+                smoke_marked = True
+            if not smoke_marked and rng.random() < 0.15:
                 # misidentification: the pilot picks the wrong hedgerow
                 tx += rng.randint(-40, 40)
                 ty += rng.randint(-30, 30)
-        else:
-            tx, ty = target
-        m = g.map
         tx = max(2, min(m.w - 3, tx))
         ty = max(2, min(m.h - 3, ty))
         # they come from their airfield's direction (from the runway itself, if it's on this map)
@@ -178,7 +187,7 @@ class Support:
         mode = {"fighter": "strafe", "fighterbomber": rng.choice(["strafe", "bomb"]),
                 "divebomber": "dive", "attacker": "strafe", "bomber": "bomb", "heavybomber": "carpet",
                 "nightbomber": "bomb"}.get(role, "strafe")
-        n = 1 if mode in ("dive", "strafe") else 1
+        n = 1
         if role in ("fighterbomber", "fighter", "attacker") and rng.random() < 0.6:
             n = 2
         if role in ("bomber",):
@@ -186,11 +195,14 @@ class Support:
         if role == "heavybomber":
             n = rng.randint(3, 6)
         n = max(1, min(n, sqn.ready(g.turn)))
+        spread_xy = 2.0 if smoke_marked else 4.0
         for i in range(n):
-            off = (rng.uniform(-4, 4), rng.uniform(-4, 4))
+            off = (rng.uniform(-spread_xy, spread_xy), rng.uniform(-spread_xy, spread_xy))
             ac = Aircraft(at, side, g.side_nation(side), sx + off[0] - i * 6 * math.cos(ang),
-                          sy + off[1] - i * 6 * math.sin(ang), tx + off[0] * 2, ty + off[1] * 2, mode)
+                          sy + off[1] - i * 6 * math.sin(ang), tx + off[0] * (1.2 if smoke_marked else 2.0),
+                          ty + off[1] * (1.2 if smoke_marked else 2.0), mode)
             ac.squadron = sqn.id
+            ac.smoke_marked = smoke_marked
             self.aircraft.append(ac)
         self.fires.sortie_out(g, sqn, n)
         if side == g.player.side and target is not None and not quiet:
@@ -272,29 +284,33 @@ class Support:
                     x = int(round(tx + ac.dx * k + rng.gauss(0, 1.2)))
                     y = int(round(ty + ac.dy * k + rng.gauss(0, 1.2)))
                     self.air_round(ac, x, y, dmg, at.cannon_pen if dmg >= 90 else 0)
+            g.emit_sound(tx, ty, 90, "aircraft", f"a {at.name} strafing", ac.side, None)
+        if ac.rockets:
+            r_spread = 3 if getattr(ac, "smoke_marked", False) else 5
             for r in ac.rockets:
                 pen, power, count = r
                 for _ in range(count):
-                    x = tx + rng.randint(-5, 5)
-                    y = ty + rng.randint(-5, 5)
+                    x = tx + rng.randint(-r_spread, r_spread)
+                    y = ty + rng.randint(-r_spread, r_spread)
                     g.schedule_shell(x, y, 1, power, 3, 20, 22, None, f"a rocket from a {at.name}",
                                      whistle=False, side=ac.side, pen=pen)
                 r[2] = 0
-            g.emit_sound(tx, ty, 90, "aircraft", f"a {at.name} strafing", ac.side, None)
+            ac.rockets = []
         if ac.bombs:
+            s_mult = 0.65 if getattr(ac, "smoke_marked", False) else 1.0
             for b in ac.bombs:
                 power, radius, count = b
                 for _ in range(count):
                     if ac.mode == "carpet":
                         k = rng.uniform(-25, 25)
-                        x = int(tx + ac.dx * k + rng.gauss(0, 6))
-                        y = int(ty + ac.dy * k + rng.gauss(0, 6))
+                        x = int(tx + ac.dx * k + rng.gauss(0, 6 * s_mult))
+                        y = int(ty + ac.dy * k + rng.gauss(0, 6 * s_mult))
                     elif ac.mode == "dive":
-                        x = int(tx + rng.gauss(0, 2.5))
-                        y = int(ty + rng.gauss(0, 2.5))
+                        x = int(tx + rng.gauss(0, 2.5 * s_mult))
+                        y = int(ty + rng.gauss(0, 2.5 * s_mult))
                     else:
-                        x = int(tx + rng.gauss(0, 6))
-                        y = int(ty + rng.gauss(0, 6))
+                        x = int(tx + rng.gauss(0, 6 * s_mult))
+                        y = int(ty + rng.gauss(0, 6 * s_mult))
                     g.schedule_shell(x, y, rng.randint(1, 3), power, radius, int(power / 8), 26, None,
                                      f"a bomb from a {at.name}", whistle=True, side=ac.side,
                                      sound="the whistle of falling bombs")
@@ -332,35 +348,46 @@ class Support:
         for o in g.near(x, y, 2):
             if o.z >= 0:
                 o.suppression = min(100.0, o.suppression + 6)
-        if rng.random() < 0.3:
-            m.blood[x, y] = m.blood[x, y]
         g.effect_explosion(x, y, 0)
 
     def aa_fire(self, ac):
         g = self.game
+        m = g.map
         rng = g.rng
         enemy = other_side(ac.side)
-        # dedicated AA guns
+        # dedicated AA guns (must have working gun and ammunition)
         for v in g.vehicles:
-            if v.side != enemy or not v.active or not v.vt.aa:
+            if v.side != enemy or not v.active or not v.vt.aa or not v.gun_ok:
+                continue
+            if v.he <= 0 and v.ap <= 0 and v.mg_ammo <= 0:
                 continue
             d = math.hypot(v.x - ac.x, v.y - ac.y)
             if d < 60 and rng.random() < 0.5:
+                if v.he > 0:
+                    v.he -= 1
+                elif v.ap > 0:
+                    v.ap -= 1
+                elif v.mg_ammo > 0:
+                    v.mg_ammo = max(0, v.mg_ammo - 10)
                 g.emit_sound(v.x, v.y, 85, "cannon", "the pom-pom of flak", v.side, v)
                 if rng.random() < 0.10 * (1 - d / 80):
                     ac.hp -= rng.uniform(30, 80)
-        # machine guns and riflemen blaze away
+        # machine guns in the open blaze away (must be loaded, unjammed, and not inside a closed room/cellar)
         shooters = 0
         for a in g.actors:
             if a.side != enemy or not a.active or a.is_player or a.weapon is None:
                 continue
-            if a.weapon.t.kind != "gun" or a.weapon.t.cat not in ("lmg", "hmg"):
+            w = a.weapon
+            if w.t.kind != "gun" or w.t.cat not in ("lmg", "hmg") or w.jammed or w.loaded <= 0:
+                continue
+            if a.z < 0 or (a.z == 0 and m.in_bounds(a.x, a.y) and T.FLOOR[m.t[a.x, a.y]]):
                 continue
             if math.hypot(a.x - ac.x, a.y - ac.y) < 30:
                 shooters += 1
                 if shooters > 6:
                     break
                 if rng.random() < 0.3:
+                    w.loaded = max(0, w.loaded - min(w.loaded, 5))
                     a.fired_turn = g.turn
                     if rng.random() < 0.02:
                         ac.hp -= rng.uniform(10, 40)

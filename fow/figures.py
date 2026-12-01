@@ -542,8 +542,8 @@ def _head(f, hx, hy, skin, helm, helmc, medic, bandage=False, nation="", k=KH):
         f.ell(hx - 1.6 * k, hy - 3.6 * k, hx + 0.4 * k, hy - 2.4 * k, hi)
     elif helm == "tanker":
         f.ell(hx - 3.0 * k, hy - 3.8 * k, hx + 3.0 * k, hy + 1.6 * k, (70, 58, 44))
-        for k in (-1.2, 0.4, 2.0):
-            f.line([(hx - 2.2 * k, hy + k - 2.0), (hx + 2.2 * k, hy + k - 2.0)], (50, 40, 30), 0.35)
+        for ry in (-1.2, 0.4, 2.0):
+            f.line([(hx - 2.2 * k, hy + (ry - 2.0) * k), (hx + 2.2 * k, hy + (ry - 2.0) * k)], (50, 40, 30), 0.35)
         f.rect(hx + 0.6 * k, hy - 1.4 * k, hx + 3.0 * k, hy - 0.2 * k, (120, 130, 110))                   # goggles
     elif helm == "cap":
         f.poly([(hx - 3.0 * k, hy - 1.6 * k), (hx - 2.2 * k, hy - 3.8 * k), (hx + 2.6 * k, hy - 3.2 * k), (hx + 3.0 * k, hy - 1.4 * k)], c)

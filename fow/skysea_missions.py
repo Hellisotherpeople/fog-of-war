@@ -69,13 +69,13 @@ def has_sea(game):
 
 def eligible_sea(game, kind):
     n = game.player_nation
-    if not available(n, game.year):
+    if not available(n, game.year) or has_sea(game) is None:
         return False
     if kind == "carrier":
         return bool(available(n, game.year, ("cv", "cve")))
     if kind == "sub":
         return bool(available(n, game.year, "ss"))
-    return has_sea(game) is not None
+    return True
 
 
 # ====================================================================== the air
@@ -279,6 +279,7 @@ def launch_air(game, kind, at_id=None, station="pilot", base=None):
         me.alt = 350
         me.throttle = .65
         load(game, base, me)
+    mission["had_bombs"] = bool(me.bombs)
     ss.mission = mission
     _LD.sortie_out(game, ss, me)                 # (one of a real squadron's aircraft, if it flies that type)
     game.skysea = ss
@@ -376,7 +377,8 @@ def put_to_sea(game, kind, sid=None, station="bridge"):
         st = rng.choices(opts, [o["freq"] for o in opts])[0]
         # a screen a kilometre or so out (ships didn't steam in each other's pockets)
         off = ((i % 3) * 9 - 9, 8 + (i // 3) * 9)
-        f = Ship(st["id"], side, nat, x + off[0], y + off[1], me.hdg, rng=rng)
+        fx, fy = (x + off[0], y + off[1]) if ss.is_sea(x + off[0], y + off[1]) else (x, y)
+        f = Ship(st["id"], side, nat, fx, fy, me.hdg, rng=rng)
         f.name = _ship_name(game, nat, f, ss)
         f.ai = dict(role="screen" if st["cls"] in ("dd", "de") else "line", leader=me.id, offset=off)
         ss.ships.append(f)
@@ -487,20 +489,23 @@ def new_orders(ss, game, kind, sorties=0, home=None) -> bool:
         m["shore"] = land
         m["text"] += f" Target: {land[2]}."
     if kind == "convoy":
+        _convoy_route(ss, m)
+        if m.get("stage") == "failed":
+            return False
         opts = available(me.nation, game.year, ("ap",)) or available("usa" if side == "allies" else "japan",
                                                                    game.year, ("ap",))
         conv = []
         for i in range(4 if opts else 0):
             st_ = rng.choices(opts, [o["freq"] for o in opts])[0]
             off = ((i % 2) * 8 - 4, 10 + (i // 2) * 8)
-            sh = Ship(st_["id"], side, me.nation, x + off[0], y + off[1], me.hdg, rng=rng)
+            sx, sy = (x + off[0], y + off[1]) if ss.is_sea(x + off[0], y + off[1]) else (x, y)
+            sh = Ship(st_["id"], side, me.nation, sx, sy, me.hdg, rng=rng)
             sh.name = _ship_name(game, me.nation, sh, ss)
             sh.ai = dict(role="line", leader=me.id, offset=off)
             ss.ships.append(sh)
             conv.append(sh.id)
         m["convoy"] = conv
         m["until"] = ss.t + 1800
-        _convoy_route(ss, m)
     if kind == "cover":
         spot = _open_water(ss, x, y, 30, 80, rng) or (x, y)
         m["cover_pt"] = spot
@@ -671,9 +676,15 @@ def check(ss: SkySea):
                 hit = sum(1 for g2 in ss.ground if g2["dead"])
                 g.msg(f"Bombs away! Below, the target erupts. ({hit} aiming point{'s' if hit != 1 else ''} destroyed)",
                       "good")
+            elif k == "escort" and m["stage"] == "outbound" and bombers and not any(b is not None and b.alive for b in bombers):
+                m["stage"] = "home"
+                m["aborted"] = True
+                m["text"] = "The bombers are gone. Turn for home."
+                g.msg("None of the bombers are left. Turn for home.", "warn")
         elif k in ("attack", "dive"):
             hit = any(g2["dead"] for g2 in ss.ground) or any(s.sunk for s in ss.ships if s.side != me.side)
-            if m["stage"] != "home" and (hit or not me.bombs):
+            spent = (not me.bombs) if m.get("had_bombs", True) else (me.ammo <= 0)
+            if m["stage"] != "home" and (hit or spent):
                 m["stage"] = "home"
                 m["text"] = "Target destroyed. Get home." if hit else "You've done what you can. Get home."
         elif k == "torpedo":
@@ -714,14 +725,19 @@ def check(ss: SkySea):
                                         "The sortie ended without a delivery."), 8 if m.get("delivered") else 0)
             ss.over = ("landed", m["base"])
             return
-        if me.state == "landed" and m["stage"] == "home":
+        if me.state == "landed":
+            aborted = m["stage"] != "home" or bool(m.get("aborted"))
             hit = any(g2["dead"] for g2 in ss.ground) or any(s.sunk for s in ss.ships if s.side != me.side)
-            result = " Target destruction confirmed." if hit else " No target destruction confirmed."
-            if k not in ("attack", "dive", "strategic", "torpedo"):
-                result = " The assigned flight task is complete."
+            if aborted:
+                result = " Sortie aborted before completing the task."
+                merit = 0
+            else:
+                result = " Target destruction confirmed." if hit else " No target destruction confirmed."
+                if k not in ("attack", "dive", "strategic", "torpedo"):
+                    result = " The assigned flight task is complete."
+                merit = 8 if hit or k not in ("attack", "dive", "strategic", "torpedo") else 0
             done(f"{'The pilot puts' if g.__dict__.get('domain') == 'aboard' and ss.station != 'pilot' else 'You bring'} "
-                 f"the {me.name} down onto the field." + result, 8 if hit or k not in (
-                     "attack", "dive", "strategic", "torpedo") else 0)
+                 f"the {me.name} down onto the field." + result, merit)
             ss.over = ("landed", m["base"])
             return
         if m["stage"] == "home" and math.hypot(bx - me.x, by - me.y) < 2 and me.alt < 150 and me.kmh < 320:

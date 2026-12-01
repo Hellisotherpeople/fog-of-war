@@ -188,7 +188,7 @@ class Bank:
         for k in list(self.s):
             if k in ("rifle", "pistol", "shotgun", "atrifle", "cannon", "expl_small", "expl_med", "expl_big",
                      "mortar", "engine", "truck", "aircraft", "flamer", "rocket", "depth_charge", "flak", "stuka",
-                     "naval_gun"):
+                     "naval_gun", "crash"):
                 self.s[k + "_far"] = [_norm(_reverb(_filter(x, hi=650), taps=((0.2, 0.4), (0.45, 0.25), (0.8, 0.15))), 0.6)
                                       for x in self.s[k]]
         # loops
@@ -909,7 +909,8 @@ class Audio:
             return snd if snd is not None else b.get(cat)
         if kind in ("explosion", "crash"):
             if kind == "crash":
-                return b.get("expl_small" + suffix)
+                snd = b.get("crash" + suffix)
+                return snd if snd is not None else b.get("expl_small" + suffix)
             if extra == "flak":
                 return b.get("flak" + suffix)
             if power >= 400:
@@ -920,6 +921,7 @@ class Audio:
         if kind == "cannon":
             return b.get("cannon" + suffix)
         simple = {"mortar": "mortar" + suffix, "rocket": "rocket" + suffix, "flamer": "flamer" + suffix,
+                  "rifle": "rifle" + suffix, "pop": "pop", "digging": "thud", "melee": "thud", "music": "rustle",
                   "ping": "ping", "click": "click", "reload": "reload", "glass": "glass",
                   "ricochet": "ricochet", "penetration": "clang", "whistle": "whistle_officer",
                   "footsteps": "step", "engine": ("engine" if extra != "wheels" else "truck") + suffix,
@@ -969,7 +971,7 @@ class Audio:
                     k = m.tile(p.x, p.y).key
                     bed = "hedge" if k in ("hedge", "hedgerow", "bush", "tall_grass", "wheat", "corn",
                                            "sunflower", "orchard", "vineyard", "sugarcane", "forest") else "field"
-                if game.is_night and not getattr(p, "vehicle", None):
+                if game.is_night() and not getattr(p, "vehicle", None):
                     want["night"] = 0.12 * self.mix("ambience")
                     want["battle"] *= 0.75
             if bed:

@@ -33,8 +33,10 @@ class MapState:
         self.inspect = None
 
     # ---------------------------------------------------------------- view
-    def _view_size(self):
-        return max(10, SCREEN_W - 33), max(6, SCREEN_H - 7)
+    def _view_size(self, con=None):
+        W = con.width if con is not None else getattr(self, "_w", SCREEN_W)
+        H = con.height if con is not None else getattr(self, "_h", SCREEN_H)
+        return max(10, W - 33), max(6, H - 7)
 
     def _scroll(self, vw, vh):
         m = self.game.map
@@ -56,13 +58,15 @@ class MapState:
 
     def render(self, con):
         con.clear()
+        self._w, self._h = con.width, con.height
+        W, H = con.width, con.height
         g = self.game
         m = g.map
         p = g.player
         ox, oy = 2, 2
-        vw, vh = self._view_size()
+        vw, vh = self._view_size(con)
         self._scroll(vw, vh)
-        con.print(2, 0, f"BATTLEFIELD MAP - {m.name} ({g.time_feel()}, {g.weather})", fg=UI_HI)
+        con.print(2, 0, f"BATTLEFIELD MAP - {m.name} ({g.time_feel()}, {g.weather})  [{self.scale}x]", fg=UI_HI)
         sheet = "with a map sheet" if p.has_tool("map") is not None else "from what you remember of the walk"
         px, py = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
         dx, dy = self.cx - px, self.cy - py
@@ -115,10 +119,18 @@ class MapState:
             x, y = v.x, v.y
             if not (self.vx0 <= x < self.vx0 + vw * s and self.vy0 <= y < self.vy0 + vh * s):
                 continue
-            if v.side != p.side and not m.visible[x, y] and p.vehicle is not v:
+            if v.side != p.side and p.vehicle is not v and not any(
+                    m.in_bounds(cx, cy) and m.visible[cx, cy] for cx, cy in v.cells()):
                 continue
             con.print(ox + (x - self.vx0) // s, oy + (y - self.vy0) // s, "▮",
                       fg=(120, 190, 255) if v.side == p.side else (255, 95, 75))
+        # captured-paper intelligence (enemy bunkers, MG nests, depots, HQs)
+        _INTEL_CH = {"bunker": "B", "mg": "M", "depot": "D", "hq": "H", "arty": "A"}
+        for rec in (p.ai.get("map_intel") or ()):
+            ix_, iy_ = int(rec.get("x", -1)), int(rec.get("y", -1))
+            if self.vx0 <= ix_ < self.vx0 + vw * s and self.vy0 <= iy_ < self.vy0 + vh * s:
+                con.print(ox + (ix_ - self.vx0) // s, oy + (iy_ - self.vy0) // s,
+                          _INTEL_CH.get(rec.get("kind", ""), "!"), fg=(245, 130, 95))
         self._draw_plan(con, ox, oy, vw, vh)
         legend = self._objectives() if p.has_tool("map") is not None else []
         for letter, o, who, mine in legend:
@@ -140,48 +152,55 @@ class MapState:
             t = int(m.t[self.cx, self.cy])
             ch = chr(int(T.GLYPHS[t, int(m.var[self.cx, self.cy]) % T.MAXV])) if m.explored[self.cx, self.cy] else " "
             con.print(ox + (self.cx - self.vx0) // s, oy + (self.cy - self.vy0) // s, ch, fg=(20, 20, 20), bg=(245, 225, 120))
-        # the mark list, nearest first
-        sx = SCREEN_W - 30
+        # the mark list, nearest first (reserve room for OBJECTIVES below)
+        sx = W - 30
         con.print(sx, 1, "YOUR MARKS", fg=UI_HI)
         rows = sorted(MK.on_map(g, p.side),
                       key=lambda t: max(abs(t[0] - px), abs(t[1] - py)))
         if not rows:
             con.print(sx, 2, "None yet. 1-5 write one.", fg=UI_DIM)
-        room = SCREEN_H - 7
-        for i, (x, y, mk) in enumerate(rows[: room]):
+        obj_reserve = (min(len(legend), 8) + 2) if legend else 0
+        room = max(3, H - 7 - obj_reserve)
+        self._mark_rows = rows[:room]
+        for i, (x, y, mk) in enumerate(self._mark_rows):
             d = max(abs(x - px), abs(y - py))
             glyph, name, _c = MK.KINDS[mk["kind"]]
             label = f"{name} '{mk['note']}'" if mk.get("note") else name
             con.print(sx, 2 + i, f"{glyph} {label[:14]}  {d * 2}m ({x},{y})"[:29], fg=MK.color(mk, g.turn))
-        y = 2 + max(1, min(len(rows), room)) + 1      # (below the marks, or below "None yet", with a gap)
-        if legend and y < SCREEN_H - 7:
+        y = 2 + max(1, len(self._mark_rows)) + 1      # (below the marks, or below "None yet", with a gap)
+        self._obj_rows = []
+        if legend and y < H - 5:
             con.print(sx, y, "OBJECTIVES", fg=UI_HI)
             con.print(sx + 11, y, "ours", fg=self._held_col(p.side))
             con.print(sx + 16, y, "theirs", fg=self._held_col("x"))
             con.print(sx + 23, y, "?", fg=self._held_col(None))
             y += 1
             for letter, o, who, mine in legend:
-                if y >= SCREEN_H - 4:
+                if y >= H - 4:
                     break
                 d = max(abs(o.x - px), abs(o.y - py))
                 tail = f" {d * 2}m"
                 name = o.name[4:] if o.name.startswith("the ") else o.name
-                room = 29 - 2 - len(tail) - (2 if mine else 0)
-                con.print(sx, y, f"{letter} {name[:room]}{tail}" + (" <" if mine else ""),
+                room_o = 29 - 2 - len(tail) - (2 if mine else 0)
+                con.print(sx, y, f"{letter} {name[:room_o]}{tail}" + (" <" if mine else ""),
                           fg=self._held_col(who), bg=(60, 52, 24) if mine else None)
+                self._obj_rows.append((y, o.x, o.y))
                 y += 1
         # the edge of the sheet
-        con.print(1, SCREEN_H - 4, MK.LINE + "  × / ▮ last seen", fg=UI_DIM)
-        con.print(1, SCREEN_H - 3, "0 rub out   Enter walk there   o send the section   r rally here   "
-                  "e note   f fire mission   s smoke   n marks   x look   / find   Esc close", fg=UI_DIM)
+        con.print(1, H - 4, MK.LINE + "  ×/▮ last seen  B/M/D/H intel", fg=UI_DIM)
+        con.print(1, H - 3, "0 rub out  Enter walk  o send  r rally  e note  f arty  s smoke  z zoom  Tab obj  Home you  / find  Esc",
+                  fg=UI_DIM)
         if self.inspect is not None and self.play is not None:
             lines, _title = self.play.describe_tile(self.inspect[0], self.inspect[1], brief=True)
-            y = SCREEN_H - 3 - min(6, len(lines)) - 1
-            for ln, col in lines[-6:]:
-                con.print(2, y, ln[:SCREEN_W - 4], fg=col)
-                y += 1
+            shown = lines[-6:]
+            if shown:
+                bw = min(W - 4, max(len(ln) for ln, _ in shown) + 4)
+                y0 = H - 3 - len(shown) - 1
+                con.draw_rect(1, y0, bw, len(shown), ord(" "), bg=(16, 18, 22))
+                for i, (ln, col) in enumerate(shown):
+                    con.print(2, y0 + i, ln[:bw - 2], fg=col, bg=(16, 18, 22))
         if self.note:
-            con.print(2, SCREEN_H - 5, self.note[:SCREEN_W - 4], fg=(240, 190, 120))
+            con.print(2, H - 5, self.note[:W - 4], fg=(240, 190, 120))
 
     # ---------------------------------------------------------------- input
     @staticmethod
@@ -237,6 +256,10 @@ class MapState:
                             (250, 220, 120)))
         for x, y, mk in MK.on_map(g, g.player.side):
             out.append((MK.KINDS[mk["kind"]][1].title(), (x, y), "your mark", MK.KINDS[mk["kind"]][2]))
+        for rec in (g.player.ai.get("map_intel") or ()):
+            ix_, iy_ = int(rec.get("x", -1)), int(rec.get("y", -1))
+            if m.in_bounds(ix_, iy_):
+                out.append((f"Intel: {rec.get('kind', 'position')}", (ix_, iy_), "captured papers", (245, 130, 95)))
 
         def pick(xy):
             self.cx, self.cy = xy
@@ -293,7 +316,7 @@ class MapState:
         if key.sym == E.KeySym.TAB:
             props = [q for q in self._proposals()]
             if props:
-                i = (self.__dict__.get("prop_i", -1) + (1 if key.shift else -1)) % len(props)
+                i = (self.__dict__.get("prop_i", -1) + (-1 if key.shift else 1)) % len(props)
                 self.prop_i = i
                 self.cx, self.cy = props[i][1]
                 self._speak()
@@ -331,14 +354,23 @@ class MapState:
         return out
 
     def on_click(self, tx, ty, b):
-        if tx >= SCREEN_W - 30:
-            p = self.game.player
-            rows = sorted(MK.on_map(self.game, p.side),
-                          key=lambda t: max(abs(t[0] - p.x), abs(t[1] - p.y)))
-            i = ty - 2
-            if 0 <= i < len(rows) and b == 1:
-                self.cx, self.cy = rows[i][0], rows[i][1]
-                self._speak()
+        W = getattr(self, "_w", SCREEN_W)
+        if tx >= W - 30:
+            if b == 1:
+                for oy_, ox_, oyy_ in getattr(self, "_obj_rows", ()):
+                    if ty == oy_:
+                        self.cx, self.cy = ox_, oyy_
+                        self._speak()
+                        return
+                rows = getattr(self, "_mark_rows", None)
+                if rows is None:
+                    p = self.game.player
+                    rows = sorted(MK.on_map(self.game, p.side),
+                                  key=lambda t: max(abs(t[0] - p.x), abs(t[1] - p.y)))
+                i = ty - 2
+                if 0 <= i < len(rows):
+                    self.cx, self.cy = rows[i][0], rows[i][1]
+                    self._speak()
             return
         ox, oy = 2, 2
         vw, vh = self._view_size()
@@ -354,7 +386,7 @@ class MapState:
                 if self.live:
                     self.play.start_travel(x, y)
             return
-        if b == 1:
+        if b == 3:
             self.app.pop()
 
 

@@ -18,6 +18,12 @@ def setup(game, notes):
     for a in list(game.actors):
         if a.side != p.side and a.alive and max(abs(a.x - p.x), abs(a.y - p.y)) < 55:
             game.remove_actor(a)
+    for v in list(game.vehicles):
+        if v.side != p.side and not v.dead and max(abs(v.x - p.x), abs(v.y - p.y)) < 55:
+            game.lift_vehicle(v)
+            game.vehicles.remove(v)
+            if v.squad is not None and v in v.squad.vehicles:
+                v.squad.vehicles.remove(v)
     # the stores table behind the section, with the quartermaster
     dx, dy = {"N": (0, 3), "S": (0, -3), "W": (3, 0), "E": (-3, 0)}.get(home or "N", (0, 3))
     sx, sy = max(1, min(m.w - 2, p.x + dx)), max(1, min(m.h - 2, p.y + dy))
@@ -44,6 +50,7 @@ def setup(game, notes):
     px, py = max(2, min(m.w - 3, bx + (8 if bx > p.x else -8))), by
     game.mission = dict(kind="enlist", stage="issue", text="Draw your kit from the stores table, then report to "
                         f"the sergeant ({nco.rank_short} {nco.last_name}).", nco=nco.id, board=(bx, by),
+                        stores=(sx, sy), kit0=sum(i.count for i in p.inv),
                         range_at=(px, py), zero_marks=p.stats.get("shots", 0), patrol=(px, py),
                         stage_at=game.turn, contact=0, done_at=None)
     notes[:] = ["Nothing shoots at you yet. Read the panel: the mission is one small thing at a time.",
@@ -83,30 +90,34 @@ def tick(game, ms, done):
     stage = ms.get("stage")
     t = game.turn
     if stage == "issue":
-        # a weapon in hand and something to eat: that is the whole test
-        if p.weapon is not None and t - ms.get("stage_at", t) > 20:
+        # a weapon in hand and kit drawn from the table (or having walked to the stores)
+        drew = sum(i.count for i in p.inv) > ms.get("kit0", 0) or _near(game, p, ms.get("stores"), 3)
+        if p.weapon is not None and drew and t - ms.get("stage_at", t) > 5:
             ms.update(stage="range", stage_at=t,
                       text=f"Five rounds at the board ({ms['board'][0]},{ms['board'][1]}) to zero your rifle.",
                       zero_marks=p.stats.get("shots", 0))
             game.msg("The quartermaster: 'Sign for it. Now the board - five rounds, and don't lean on the table.' "
                      "(w to take the rifle out; aim with f and Tab; fire with f)", "info")
             game.update_orders(force=True)
-        elif t - ms.get("stage_at", t) > 40 and p.weapon is None:
+        elif t - ms.get("stage_at", t) > 40 and (p.weapon is None or not drew):
             game.msg("The quartermaster nods at the stores: 'Rifle, rounds. Take them.' (g to pick up, w to hold)",
                      "info")
             ms["stage_at"] = t
     elif stage == "range":
         if p.stats.get("shots", 0) - ms.get("zero_marks", 0) >= 5:
-            nco = next((a for a in game.actors if a.id == ms.get("nco")), None)
+            nco = next((a for a in game.actors if a.id == ms.get("nco") and a.alive), None)
             if nco is not None:
                 ms.update(stage="report", stage_at=t,
                           text=f"Report to {nco.rank_short} {nco.last_name}. Walk up to {nco.him} ({nco.he} is by the stores).")
                 game.msg("'Groups good enough,' the sergeant says. 'Now come and tell me so, properly.'", "info")
-                game.update_orders(force=True)
+            else:
+                ms.update(stage="patrol", stage_at=t, text="Follow the section out on patrol.")
+            game.update_orders(force=True)
     elif stage == "report":
-        nco = next((a for a in game.actors if a.id == ms.get("nco")), None)
+        nco = next((a for a in game.actors if a.id == ms.get("nco") and a.alive), None)
         if nco is None:
             ms.update(stage="patrol", stage_at=t, text="Follow the section out on patrol.")
+            game.update_orders(force=True)
             return
         if max(abs(p.x - nco.x), abs(p.y - nco.y)) <= 2:
             if t - ms.get("stage_at", t) > 15:
@@ -144,7 +155,7 @@ def tick(game, ms, done):
             from collections import Counter
             enemy = other_side(p.side)
             try:
-                spawn_units(game, enemy, Counter({"inf": 4}), game.home_edge(enemy), True, [], wave=True)
+                spawn_units(game, enemy, Counter({"inf": 4}), game.home_edge(enemy) or "N", True, [], wave=True)
             except Exception:
                 pass
             game.msg("Movement in the treeline. They're coming through the fields.", "warn")

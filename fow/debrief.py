@@ -263,8 +263,6 @@ def tick(game):
         job = v.ai.get('hq_refit')
         if not job or not v.active or not headquarters(game, v) or not quiet(game, v):
             continue
-        if job['sector'] != (game.sector.x, game.sector.y):
-            continue
         job['work'] += dt
         if job['work'] < job.get('duration', 300):
             continue
@@ -294,5 +292,9 @@ def maybe_report(game):
 
 
 def menu(ps):
+    g = ps.game
+    s = R.state(g)
+    if s.get('report_order') and s.get('debrief_started') is None and settled(g):
+        review(g)
     from .career import menu as field_menu
     return field_menu(ps)

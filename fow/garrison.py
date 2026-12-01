@@ -42,7 +42,7 @@ def assign(game, sq):
     if not men:
         return
     sq.rep["routine"] = (t, )
-    play = game.player.side == sq.side
+    play = game.player is not None and game.player.side == sq.side
     # two sentries on the enemy side of the position, rotated fairly; the rest get work or rest
     men.sort(key=lambda m: (m.ai.get("sentry_last", -9999), m.id))
     sentries = men[:2] if len(men) > 3 else men[:1]
@@ -63,7 +63,7 @@ def assign(game, sq):
     for i, m in enumerate(others):
         was_asleep = m.ai.get("sleeping") is not None
         m.ai.pop("chore", None)
-        if m.weapon is not None and m.weapon.condition < 0.8:
+        if m.weapon is not None and m.weapon.functional and m.weapon.condition < 0.8:
             m.ai["chore"] = ("clean", t + 90)
         elif m.weapon is not None and m.weapon.loaded < m.weapon.t.mag and m.ammo_for(m.weapon) is not None:
             m.ai["chore"] = ("ammo", t + 60)
@@ -128,7 +128,7 @@ def act(game, a, sq, vis) -> int | None:
         return A.dig(game, a)
     if kind == "clean":
         w = a.weapon
-        if w is None or w.condition >= 0.995:
+        if w is None or not w.functional or w.condition >= 0.995:
             a.ai.pop("chore", None)
             return None
         w.condition = min(1.0, w.condition + 0.025)

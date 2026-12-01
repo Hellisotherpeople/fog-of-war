@@ -205,6 +205,10 @@ def turn_in_papers(game, player, it):
         from .intelligence import merge_map
         merge_map(player, reports)
         info.append("dated enemy dispositions copied to your map")
+    if level >= 5:
+        plan_note = _enemy_plan(game, player.side)
+        if plan_note:
+            info.append(plan_note)
     return credit, merit, info
 
 

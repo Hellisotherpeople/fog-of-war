@@ -67,15 +67,15 @@ def investigate(game, side):
     if not reports:
         return False
     pos = reports[-1]["pos"]
-    patrols = [sq for sq in game.squads if sq.id in st["patrols"] and any(a.active for a in sq.members)]
+    patrols = [sq for sq in game.squads if sq.id in st["patrols"] and sq.anchor() is not None]
     if not patrols and len(st["patrols"]) < 3:
         from .spawn import arrival_point
         edge = game.home_edge(side) or "N"
         patrols = [checkpoint(game, side, arrival_point(game, edge, game.rng))]    # (where they can walk from)
-        patrols = [sq for sq in patrols if sq.members]
+        patrols = [sq for sq in patrols if sq.anchor() is not None]
     if not patrols:
         return False
-    sq = min(patrols, key=lambda sq: math.hypot(sq.leader.x - pos[0], sq.leader.y - pos[1]))
+    sq = min(patrols, key=lambda sq: math.hypot(sq.anchor()[0] - pos[0], sq.anchor()[1] - pos[1]))
     sq.order = Order("move", target=pos, radius=12, issued=game.turn)
     sq.arrived = False
     st["last_search"] = game.turn
@@ -172,7 +172,9 @@ def infiltrate(game, side):
     a.side = enemy
     a.ai.update(civilian=True, covert=True, home=target, sabotage_target=target, sabotage_at=game.turn + 900,
                 occupation="traveller", cover_quality=game.rng.uniform(.2, .75))
-    a.invent.slots["body"] = Item("civvies")
+    civ = Item("civvies")
+    civ.where = "body"
+    a.invent.slots["body"] = civ
     a.add_item(Item("forged_papers"))
     a.add_item(Item("time_pencil"))
     xy = arrival_point(game, game.home_edge(side) or "N", game.rng)       # (on the lived ground, or he never arrives)
@@ -247,11 +249,12 @@ def interview(ps, person):
     trained = .6 * level(p, "observation") + .4 * level(p, "languages")
     lines = [(line, UI_TEXT) for text in st["transcript"][-3:] for line in textwrap.wrap(text, 62)]
     lines += [(line, UI_DIM) for text in st["evidence"] for line in textwrap.wrap("Evidence: " + text, 62)]
+    can_detain = len(st["evidence"]) >= 2 or bool(st.get("contraband"))
     opts = [("Ask about their occupation", "trade", None, True), ("Ask where they came from", "route", None, True),
             ("Repeat the question about their route", "repeat", None, "route" in st["asked"]),
             ("Compare the permit with their answers", "papers", None, bool(st["asked"])),
             ("Search their bag", "search", None, p.role in ("mp", "intel") or bool(st["evidence"])),
-            ("Detain on the evidence", "detain", None, len(st["evidence"]) >= 2),
+            ("Detain on the evidence", "detain", None, can_detain),
             ("Let them go", "leave", None, True)]
 
     def choose(v):
@@ -281,10 +284,13 @@ def interview(ps, person):
                          i.t.tool in ("time_pencil", "code"))), None)
             if found:
                 discovered = "Concealed equipment: " + found.t.name + "."
+                st["contraband"] = True
             st["transcript"].append(discovered or "Clothes and ordinary belongings. Nothing incriminating.")
-        elif v == "detain" and len(st["evidence"]) >= 2:
+        elif v == "detain" and (len(st["evidence"]) >= 2 or st.get("contraband")):
             person.ai.pop("civilian", None)
             person.ai.pop("covert", None)
+            if suspect:
+                person.role = "agent"
             person.state = "surrendered"
             person.ai["captor"] = p.id
             g._arr_turn = -1

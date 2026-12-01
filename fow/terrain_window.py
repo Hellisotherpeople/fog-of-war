@@ -30,20 +30,25 @@ class TerrainWindow:
     def prepare(self, old, old_origin, origin, size, layers):
         dx, dy = origin[0]-old_origin[0], origin[1]-old_origin[1]
         overlap = (max(0,-dx), max(0,-dy), min(size,old.w-dx), min(size,old.h-dy))
-        reuse = self.origin == old_origin and self.size == (old.w,old.h)
+        reuse = self.origin == old_origin and self.size == (old.w, old.h) and set(layers) <= set(self.slabs)
         ox, oy = self.offset
         if reuse:
             for name, slab in self.slabs.items():
                 current = getattr(old, name, None)
                 view = slab[ox:ox+old.w, oy:oy+old.h]
-                if current is not None and (current.shape != view.shape or
-                        current.ctypes.data != view.ctypes.data or current.strides != view.strides):
-                    view[:] = current
-            nx, ny = ox+dx, oy+dy
-            reuse = nx >= 0 and ny >= 0 and nx+size <= next(iter(self.slabs.values())).shape[0] and ny+size <= next(iter(self.slabs.values())).shape[1]
+                if current is not None:
+                    if current.shape != view.shape:
+                        reuse = False
+                        break
+                    if current.ctypes.data != view.ctypes.data or current.strides != view.strides:
+                        view[:] = current
+            if reuse:
+                nx, ny = ox+dx, oy+dy
+                slab0 = next(iter(self.slabs.values()))
+                reuse = nx >= 0 and ny >= 0 and nx+size <= slab0.shape[0] and ny+size <= slab0.shape[1]
         if not reuse:
             self.slabs = {name: np.empty((size+2*self.PAD, size+2*self.PAD),
-                dtype=getattr(old, name).dtype if hasattr(old,name) else np.float32) for name in layers}
+                dtype=(getattr(old, name).dtype if getattr(old, name, None) is not None else np.float32)) for name in layers}
             nx = ny = self.PAD
         views = {name: slab[nx:nx+size, ny:ny+size] for name,slab in self.slabs.items()}
         x0,y0,x1,y1 = overlap

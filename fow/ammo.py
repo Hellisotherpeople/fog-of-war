@@ -59,15 +59,47 @@ def best_source(actor, gun):
 
 
 def spare_rounds(actor, gun) -> int:
+    if gun is None or gun.t.kind != "gun" or not gun.t.cal:
+        return 0
+    gt = gun.t
+    gtid = gun.tid
+    gcal = gt.cal
+    gmag = gt.get("magtype")
+    gstrip = gt.get("stripper")
     n = 0
-    for it in sources(actor, gun):
-        t = it.t
-        if t.kind == "mag":
-            n += it.loaded
-        elif t.kind == "clip":
-            n += it.count * t.mag
-        elif t.kind == "ammo":
-            n += it.count
+    inv = actor.invent
+    sl = inv.slots
+    for g in inv.pockets:
+        for it in g.items:
+            t = it.t
+            k = t.kind
+            if k == "mag":
+                if it.loaded > 0 and it.functional and (gtid in t.compat or gmag == it.tid):
+                    n += it.loaded
+            elif k == "clip":
+                if it.count > 0 and it.functional and (gtid in t.compat or gstrip == it.tid):
+                    n += it.count * t.mag
+            elif k == "ammo":
+                if t.cal == gcal and it.count > 0 and it.functional:
+                    n += it.count
+    for key in ("rig", "body", "pack"):
+        c = sl[key]
+        if c is not None and c.data:
+            gs = c.data.get("grids")
+            if gs:
+                for g in gs:
+                    for it in g.items:
+                        t = it.t
+                        k = t.kind
+                        if k == "mag":
+                            if it.loaded > 0 and it.functional and (gtid in t.compat or gmag == it.tid):
+                                n += it.loaded
+                        elif k == "clip":
+                            if it.count > 0 and it.functional and (gtid in t.compat or gstrip == it.tid):
+                                n += it.count * t.mag
+                        elif k == "ammo":
+                            if t.cal == gcal and it.count > 0 and it.functional:
+                                n += it.count
     return n
 
 

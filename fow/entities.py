@@ -428,7 +428,7 @@ class Actor:
     def downed(self) -> bool:
         b = self.body
         return b.dead or b.unconscious > 0 or b.hp["l_leg"] <= 0 or b.hp["r_leg"] <= 0 or \
-            b.pain - b.morphine >= 120 or b.blood < 3400
+            b.pain - b.morphine >= 120 or b.blood < 3400 or b.__dict__.get("shock", 0.0) >= 100
 
     @property
     def pos(self):
@@ -528,7 +528,7 @@ class Actor:
         cache = inv.__dict__.get("_tool_cache")
         if cache is not None and cache[0] == sig:
             hit = cache[1].get(tool, _MISS)
-            if hit is not _MISS:
+            if hit is not _MISS and (hit is None or hit.functional):
                 return hit
         else:
             cache = (sig, {})
@@ -606,13 +606,21 @@ class Actor:
 
     def speed(self, turn: int | None = None) -> int:
         b0 = self.body
+        bd = b0.__dict__
         key = None
         if turn is not None:
             ws = b0.wounds
             wkey = tuple((w.part, w.fracture, b0.splinted_at(w.part)) for w in ws) if ws else ()
-            key = (turn // 10, self.stance, self.stamina, self.fatigue,
-                   b0.hp["l_leg"], b0.hp["r_leg"], b0.pain, b0.morphine,
-                   b0.blood, b0.__dict__.get("shock", 0.0), wkey, b0.__dict__.get("temp"),
+            st_k = self.stamina if self.stamina < 30.0 else 30.0
+            ft_k = self.fatigue if self.fatigue > 60.0 else 60.0
+            t0 = bd.get("temp")
+            t_k = 0 if (t0 is None or 34.5 <= t0 <= 39.5) else (2 if t0 < 33.0 else 1 if t0 < 34.5 else 3)
+            pm = b0.pain - b0.morphine
+            pm_k = pm if pm > 40.0 else 0.0
+            bl_k = b0.blood if b0.blood < 4000.0 else 4000.0
+            sh = bd.get("shock", 0.0)
+            sh_k = sh if sh > 60.0 else 0.0
+            key = (turn // 10, st_k, ft_k, b0.hp["l_leg"], b0.hp["r_leg"], pm_k, bl_k, sh_k, wkey, t_k,
                    bool(self.ai.get("splinted")))
             c = self.__dict__.get("_spd")
             if c is not None and c[0] == key:

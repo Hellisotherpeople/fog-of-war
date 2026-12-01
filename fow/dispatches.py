@@ -141,8 +141,14 @@ def act(game, a, visible):
         if distance(a.pos, dest.pos) <= 20 and los_clear(game, *a.pos, *dest.pos):
             job['target'] = dest.pos
         point = job['target']
-        if distance(a.pos, dest.pos) <= 2 and a.suppression < 30 and los_clear(game, *a.pos, *dest.pos):
+        if distance(a.pos, dest.pos) <= 2 and a.z == dest.z and a.suppression < 30 and los_clear(game, *a.pos, *dest.pos):
             deliver(game, dest, job['data'], 'runner ' + a.full_name)
+            if dest.ai.get('staff_courier') == a.id:
+                dest.ai.pop('staff_courier', None)
+            job['returning'] = True
+            return 100
+        if distance(a.pos, point) <= 1 and distance(a.pos, dest.pos) > 3:
+            # Commander left the rendezvous before runner arrived: report back to HQ instead of freezing
             if dest.ai.get('staff_courier') == a.id:
                 dest.ai.pop('staff_courier', None)
             job['returning'] = True

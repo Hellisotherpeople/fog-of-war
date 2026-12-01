@@ -144,7 +144,8 @@ def rotate(game) -> None:
             billet = _sheltered_billet(game, side, back)
             # swap them over: the fresh section takes the ground and the order; the battered one goes to a billet
             from .ai import Order
-            fresh.order = Order(sq.order.kind, target=sq.order.target, obj=sq.order.obj,
+            take_pos = sq.order.target if sq.order.target is not None else anc
+            fresh.order = Order(sq.order.kind, target=take_pos, obj=sq.order.obj,
                                 radius=sq.order.radius, issued=game.turn, roe=sq.order.roe)
             fresh.arrived = False
             fresh.rep["relieved"] = game.turn + ROTATE_REST
@@ -156,13 +157,13 @@ def rotate(game) -> None:
             sq.rep["lull_stage"] = "rest"
             idle.remove(fresh)
             p = game.player
-            if p is not None and (sq is p.squad or (p.squad is not None and sq.side == p.side and
-                                                    max(abs(anc[0] - p.x), abs(anc[1] - p.y)) < 25)):
+            if p is not None and sq is p.squad:
                 game.msg(f"{fresh.name} comes up through you to take the ground over: you're relieved. "
                          f"Back to the billet for hot food, a pull-through, and sleep.", "good")
-                if sq is p.squad:
-                    from . import diary
-                    diary.entry(game, "lull", f"Relieved off the line by {fresh.name}. Heading back to a billet to eat and sleep.")
+                from . import diary
+                diary.entry(game, "lull", f"Relieved off the line by {fresh.name}. Heading back to a billet to eat and sleep.")
+            elif p is not None and sq.side == p.side and max(abs(anc[0] - p.x), abs(anc[1] - p.y)) < 25:
+                game.msg(f"{fresh.name} files past to relieve {sq.name} on the line.", "info")
             net = getattr(game, "opponents", None)
             if net is not None:
                 from .opponent import net as say_net

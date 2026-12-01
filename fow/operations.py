@@ -175,22 +175,17 @@ class Operations:
         return out
 
     # ------------------------------------------------------------ orders
-    def order(self, game, did, kind, target=None):
+    def order(self, game, did, kind, target=None, standing=False):
         """A division order: attack / hold / move / reserve / counterattack."""
         d = self.divs.get(did)
         if d is None:
             return "No such division."
         from .intelligence import headquarters, map_sector
-        if not game.command.player_radio(game) and not headquarters(game):
+        if not standing and not game.command.player_radio(game) and not headquarters(game):
             return "The staff needs a working radio or a command post to transmit these orders."
         st = game.strategic
-        d["order"], d["target"] = kind, target
-        d["since"] = game.turn
         cmd = game.command
         side = game.player_side
-        # the staff turns it into sector orders for every battalion in the division
-        for k in list(d["sectors"]):
-            cmd.strategic_orders = [o for o in cmd.strategic_orders if tuple(o["src"]) != k]
         if kind == "attack" and target:
             tgt = st.at(*target)
             if tgt is None or map_sector(game, tgt).control == side:
@@ -198,6 +193,17 @@ class Operations:
             srcs = [k for k in d["sectors"] if abs(k[0] - target[0]) + abs(k[1] - target[1]) == 1]
             if not srcs:
                 return f"{d['name']} isn't next to {tgt.name}. Move it up first."
+        elif kind == "move" and target:
+            tgt = st.at(*target)
+            if tgt is None or map_sector(game, tgt).control != side:
+                return "No friendly route is marked there on your situation sheet."
+        d["order"], d["target"] = kind, target
+        if not standing:
+            d["since"] = game.turn
+        # the staff turns it into sector orders for every battalion in the division
+        for k in list(d["sectors"]):
+            cmd.strategic_orders = [o for o in cmd.strategic_orders if tuple(o["src"]) != k]
+        if kind == "attack" and target:
             for k in srcs:
                 cmd.add_strategic_order(game, "attack", k, target)
             for k in d["sectors"]:
@@ -206,9 +212,6 @@ class Operations:
             d["status"] = f"attacking {tgt.name}"
             return f"{d['name']} will attack {tgt.name}."
         if kind == "move" and target:
-            tgt = st.at(*target)
-            if tgt is None or map_sector(game, tgt).control != side:
-                return "No friendly route is marked there on your situation sheet."
             for k in d["sectors"]:
                 if k != tuple(target):
                     cmd.add_strategic_order(game, "move", k, target)
@@ -258,9 +261,14 @@ class Operations:
         for did, d in list(self.divs.items()):
             if d["order"] in ("attack", "move") and d["target"]:
                 c = st.at(*d["target"])
-                done = c is None or (d["order"] == "attack" and c.control == game.player_side)
-                if not done:
-                    self.order(game, did, d["order"], d["target"])
+                done = c is None or (d["order"] == "attack" and c.control == game.player_side) or (
+                    d["order"] == "move" and (c.control != game.player_side or
+                                              all(k == tuple(d["target"]) for k in d["sectors"])))
+                if done:
+                    d["order"], d["target"] = "hold", None
+                    d["status"] = "holding"
+                else:
+                    self.order(game, did, d["order"], d["target"], standing=True)
         targets = Counter(tuple(o["dst"]) for o in game.command.strategic_orders if o["kind"] == "attack" and o.get("dst"))
         st.concentration = {t: n for t, n in targets.items() if n >= 2}
 

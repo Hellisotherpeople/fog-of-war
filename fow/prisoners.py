@@ -146,6 +146,8 @@ def treachery_tick(game):
             continue
         a.state = "ok"
         a.ai.pop("captor", None)
+        game._arr_turn = -1
+        game._enemy_arr = {}
         g = next((i for i in a.inv if i.t.kind == "grenade"), None)
         if g is not None:
             game.msg(f"{_cap(game.name_of(a))} pulls a grenade from under {a.his} tunic!", "death")

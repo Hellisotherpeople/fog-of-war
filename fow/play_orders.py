@@ -24,11 +24,11 @@ class PlayOrdersMixin:
             if not near:
                 return g.msg("There's nobody at hand to follow you.", "info")
             sq = min(near, key=lambda s: max(abs(s.anchor()[0] - p.x), abs(s.anchor()[1] - p.y)))
-        sq.player_led = True
-        sq.leader = p
         ok, why = g.command.authority(g, sq)
         if not ok:
             return g.msg(why, "warn")
+        if sq is p.squad and sq.leader is p:
+            sq.player_led = True
         sent, fails = g.command.issue(g, [sq], "follow", drill="follow_me")
         if not sent:
             g.msg(fails[0][1] if fails else "Nobody hears you.", "warn")
@@ -200,6 +200,12 @@ class PlayOrdersMixin:
                 self._queue_mode = False
                 self.act(30)
             return choose_target(self, what, [sq], put, (p.x, p.y), what)
+        if self.__dict__.get("_queue_mode") and what in ("hold", "dig", "follow", "retreat", "ambush"):
+            from .orders import queue_order
+            queue_order(sq, what, None, 4)
+            g.msg(f"Queued follow-up order: '{what.title()}' ({len(sq.rep['queue'])} queued)", "shout")
+            self._queue_mode = False
+            return self.act(30)
         self._queue_mode = False
         if isinstance(what, tuple) and what[0] == "rally_at":
             return self._order_rally(what[1])
@@ -303,12 +309,19 @@ class PlayOrdersMixin:
         g = self.game
         p = g.player
         sq = p.squad
+        if sq is None or sq.gone:
+            return g.msg("You have no section to order.", "info")
+        ok, why = g.command.authority(g, sq)
+        if not ok:
+            return g.msg(why, "warn")
         sq.order = Order("move", target=pos, radius=4, issued=g.turn, src="player")
         sq.arrived = False
-        sq.player_led = True
+        if sq.leader is p:
+            sq.player_led = True
         text = "Move up! Go, go!"
         p.say(text, g.turn, voice=self._native_order("move"))
         g.msg(f"You point and shout: '{text}'", "shout")
+        g.emit_sound(p.x, p.y, 55, "shout", text, p.side, p)
         self._squad_follow_order(sq)
         self.act(50)
 
@@ -316,11 +329,17 @@ class PlayOrdersMixin:
         g = self.game
         p = g.player
         sq = p.squad
+        if sq is None or sq.gone:
+            return g.msg("You have no section to rally.", "info")
+        ok, why = g.command.authority(g, sq)
+        if not ok:
+            return g.msg(why, "warn")
         from . import marks as MK
         MK.place(g, *pos, "rally", p)          # the point is written down as well as shouted
         sq.order = Order("rally", target=pos, radius=4, issued=g.turn, src="player")
         sq.arrived = False
-        sq.player_led = True
+        if sq.leader is p:
+            sq.player_led = True
         sq.__dict__.pop("rally", None)
         text = "Rally on me! Back by bounds, in pairs!"
         p.say(text, g.turn, voice=self._native_order("retreat"))
@@ -332,6 +351,12 @@ class PlayOrdersMixin:
         g = self.game
         p = g.player
         sq = p.squad
+        if sq is None or sq.gone:
+            g.msg("You have no squad to order.", "info")
+            return
+        if not g.command.authority(g, sq):
+            g.msg("You don't have the rank to order this section.", "info")
+            return
         sq.order = Order("attack", target=pos, radius=4, issued=g.turn, src="player")
         sq.arrived = False
         sq.state = "assault"
@@ -341,6 +366,8 @@ class PlayOrdersMixin:
         g.msg(f"You shout: '{text}'", "shout")
         if p.has_tool("whistle"):
             g.emit_sound(p.x, p.y, 60, "whistle", "a whistle blast", p.side, p)
+        else:
+            g.emit_sound(p.x, p.y, 40, "shout", "a shouted attack order", p.side, p)
         self._squad_follow_order(sq)
         self.act(50)
 

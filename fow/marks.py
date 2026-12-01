@@ -198,17 +198,14 @@ REMEMBER = 600                    # ten minutes: where the enemy was, and no lon
 def remember_enemies(game):
     """What you have seen of the enemy stays on the sheet a while after he's gone to ground."""
     p = game.player
-    if p is None or game.map is None:
+    if p is None or game.map is None or game.__dict__.get("domain", "land") != "land":
         return
     seen = game.__dict__.setdefault("enemy_seen", {})
     m = game.map
     vis_list = list(getattr(p, "visible", ()) or ())
     if not vis_list and m.visible is not None:
-        # Human player vision lives on m.visible / seen_enemies rather than p.visible
+        # Human player vision lives on m.visible / seen_enemies (already includes active visible vehicles)
         vis_list = list(game.seen_enemies(90))
-        for v in game.vehicles:
-            if not v.dead and v.side != p.side and m.in_bounds(v.x, v.y) and m.visible[v.x, v.y]:
-                vis_list.append(v)
     for a in vis_list:
         if a.side == p.side or not getattr(a, "alive", not getattr(a, "dead", False)) or \
                 getattr(a, "vehicle", None) is not None or (getattr(a, "ai", None) or {}).get("civilian"):

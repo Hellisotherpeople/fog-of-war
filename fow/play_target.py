@@ -96,7 +96,17 @@ class PlayTargetMixin:
             return self.aim()
         if key.char == "A" and self.mode == "target":
             return self.aim(then_fire=True)
+        if key.char == "F" and self.mode == "target":
+            self.cycle_mode()
+            return
+        if key.char in ("%", "n") and self.mode == "target":
+            self.app.show_numbers = not self.app.show_numbers
+            return
         if key.char == "c" and self.mode == "throw":
+            it = (self.pending or {}).get("item")
+            if it is not None and (it.t.get("launch") or it.t.kind != "grenade"):
+                g.msg("You can't cook that — just aim and release.", "info")
+                return
             self.cook = (self.cook + 1) % 4
             g.msg(f"You'll hold it {self.cook} second{'s' if self.cook != 1 else ''} before throwing." if self.cook
                   else "You'll throw it straight away.", "info")
@@ -175,11 +185,13 @@ class PlayTargetMixin:
     def visible_targets(self):
         g = self.game
         p = g.player
+        m = g.map
         ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
         ts = [a for a in g.actors if a.side != p.side and not a.ai.get("civilian") and a.alive and a.state == "ok" and a.vehicle is None
               and player_can_see_actor(g, a)]
-        ts += [v for v in g.vehicles if v.side != p.side and not v.dead and g.map.visible[v.x, v.y]]
-        ts.sort(key=lambda e: (e.x - ox) ** 2 + (e.y - oy) ** 2)
+        ts += [v for v in g.vehicles if v.side != p.side and not v.dead
+               and any(m.in_bounds(cx, cy) and m.visible[cx, cy] for cx, cy in v.cells())]
+        ts.sort(key=lambda e: (1 if getattr(e, "downed", False) else 0, (e.x - ox) ** 2 + (e.y - oy) ** 2))
         return ts
 
     def captive_blocks(self, what="that"):
@@ -336,8 +348,9 @@ class PlayTargetMixin:
                       .get(p.aim_turns, "You aim."), "info")
                 return
         if then_fire:
-            self.mode, self.cursor = "normal", None
-            return self.fire_at(cur[0], cur[1], self.pending or {})
+            pend = self.pending or {}
+            self.mode, self.cursor, self.pending = "normal", None, None
+            return self.fire_at(cur[0], cur[1], pend)
 
     def _target_at(self, pos):
         g = self.game
@@ -370,7 +383,7 @@ class PlayTargetMixin:
         if (x, y) == (p.x, p.y):
             return
         tgt = self._target_at((x, y))
-        if tgt is not None and getattr(tgt, "side", None) == p.side and getattr(tgt, "vt", None) is None:
+        if tgt is not None and getattr(tgt, "side", None) == p.side and not getattr(tgt, "dead", False):
             g.msg("That's one of ours!", "warn")
             return
         if w.t.cat == "mortar":

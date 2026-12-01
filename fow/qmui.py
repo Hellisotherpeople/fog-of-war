@@ -100,6 +100,9 @@ def _turn_in(ps, qm, it):
     v = L.value(it, p.nation)
     p.remove_item(it)
     add_credit(g, v)
+    from .sustain import category, deliver
+    sec = g.sector_at(qm.x, qm.y) if hasattr(g, "sector_at") else g.sector
+    deliver(sec or g.sector, p.side, category(it.t), max(1, it.count if it.t.kind in ("ammo", "medical", "food") else 1))
     if L.souvenir(it, p.nation):
         g.msg(f"'A real {it.t.name}? Some supply clerk'll give his right arm for that.' +{v} credit.", "good")
     else:

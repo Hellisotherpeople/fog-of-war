@@ -300,15 +300,16 @@ def _engineer(game, a, vis, sq):
     # no target for a charge: wire in the section's way (an engineer on a held line leaves his own wire alone)
     if a.has_tool("wirecutters") and (sq is None or sq.order.kind in ("attack", "assault", "move", "flank")):
         for r in range(2, 12):
-            for dx in range(-r, r + 1):
-                for dy in (-r, r):
-                    x, y = a.x + dx, a.y + dy
-                    if m.in_bounds(x, y) and T.DEFS[int(m.t[x, y])].key == "wire":
-                        c = _go(game, a, x, y, stance=1)
-                        if c:
-                            card(game, "wire", "Going to the wire", (x, y))
-                            return c
-                        break
+            ring = [(dx, dy) for dx in range(-r, r + 1) for dy in (-r, r)] + \
+                   [(dx, dy) for dx in (-r, r) for dy in range(-r + 1, r)]
+            for dx, dy in ring:
+                x, y = a.x + dx, a.y + dy
+                if m.in_bounds(x, y) and T.DEFS[int(m.t[x, y])].key == "wire":
+                    c = _go(game, a, x, y, stance=1)
+                    if c:
+                        card(game, "wire", "Going to the wire", (x, y))
+                        return c
+                    break
     if sq is not None and sq.rep.get("construction"):
         from .fieldworks import act as build_act
         c = build_act(game, a, vis)
@@ -676,7 +677,8 @@ def _do_task(game, a, vis, sq, near_enemy, t):
     if k == "help" and who is not None:
         if _dist(a, who.x, who.y) > 1:
             return _go(game, a, who.x, who.y, stance=1)
-        c = A.treat(game, a, who)
+        from . import medical as MED
+        c = MED.first_aid(game, a, who) or A.treat(game, a, who)
         if c:
             _credit(game, "patched", who)
             return c
@@ -924,7 +926,7 @@ def _medical_care(game, a, vis, near_enemy):
     b = a.body
     # 1. Stop bleeding / dress / splint / morphine yourself first if carrying supplies
     if MED.can_help(game, a, a) and (b.bleed_rate() > 0.8 or near_enemy > 10 or a.downed):
-        c = A.treat(game, a, a)
+        c = MED.first_aid(game, a, a) or A.treat(game, a, a)
         if c:
             card(game, "aid", "Treating your own wounds")
             return c
@@ -950,7 +952,7 @@ def _medical_care(game, a, vis, near_enemy):
     medics = [m for m in game.near(a.x, a.y, 2, a.side) if m is not a and m.active and not m.downed and
               m.role in ("medic", "surgeon") and MED.can_help(game, m, a)]
     if medics:
-        c = MED.treat(game, medics[0], a)
+        c = MED.first_aid(game, medics[0], a)
         if c:
             card(game, "aid", f"Being treated by {medics[0].rank_short} {medics[0].last_name}")
             return c

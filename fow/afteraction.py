@@ -88,7 +88,7 @@ def report(game, killer=None):
         if s["treating"] and not prev["treating"]:
             out.append((ago, "You stopped to put a dressing on.", "fact"))
         if s["aid"] is not None and (prev["aid"] is None or s["aid"] < prev["aid"] - 8):
-            out.append((ago, f"The nearest aid post was {s['aid']} yards off.", "fact"))
+            out.append((ago, f"The nearest aid post was {int(round(s['aid'] * 2.2))} yards off.", "fact"))
         prev = s
     # coalesce repeats, keep the end of the story, then the start
     lines = []
@@ -105,11 +105,16 @@ def report(game, killer=None):
     if killer is not None:
         if getattr(killer, "vt", None) is not None:
             tail.append((0, f"A {killer.vt.name} was firing at you.", "fact"))
-        elif getattr(killer, "visible", False) or killer in (getattr(game.player, "visible", ()) or ()):
-            tail.append((0, f"{killer.He} was in your sight when {killer.he} fired.", "fact"))
         else:
-            tail.append((0, f"{killer.He} was not in your sight when {killer.he} fired.", "infer"))
-    final = (end, "You died of your wounds.", "fact")
+            seen_killer = killer in (getattr(game.player, "visible", ()) or ())
+            if not seen_killer and game.map is not None and game.map.in_bounds(killer.x, killer.y):
+                from .senses import player_can_see_actor
+                seen_killer = player_can_see_actor(game, killer)
+            if seen_killer:
+                tail.append((0, f"{killer.He} was in your sight when {killer.he} fired.", "fact"))
+            else:
+                tail.append((0, f"{killer.He} was not in your sight when {killer.he} fired.", "infer"))
+    final = (0, "You died of your wounds.", "fact")
     result = [(a, t, k) for a, t, k in lines] + tail + [final]
     game.death_advice = _advice(result, game)
     return result
@@ -120,7 +125,7 @@ _ADVICE = (
     ("ran dry", "Change magazines in cover before the pouches are empty."),
     ("left cover", "Cross open ground in bounds, with a man watching for you."),
     ("Rounds came in", "Rounds coming in: get flat and crawl to the nearest cover. Look for the flash."),
-    ("hurt badly", "A dressing on early is worth ten on later."),
+    ("You were hit", "A dressing on early is worth ten on later."),
     ("bled badly", "Bad bleeding: pressure dressing now; a tourniquet if it is a limb."),
     ("put a dressing on", "Treat in cover. The enemy shoots the man kneeling in the open."),
     ("aid post was", "Find the aid post before the shooting starts."),
@@ -155,17 +160,20 @@ def remark(game):
     return about(game.player, REMARKS[game.turn % len(REMARKS)])
 
 
-def render(con, x, y, width, lines):
+def render(con, x, y, width, lines, max_y=None):
     """Draw the timeline; returns the row after it."""
     from . import textfit
+    limit = max_y if max_y is not None else max(26, getattr(con, "height", 50) - 9)
     wcol = max(1, width - 12)
     for ago, text, kind in lines:
-        if y > 26:
+        if y >= limit:
             break
         stamp = _turn_word(ago)[:11]
         col = (200, 190, 160) if kind == "fact" else (175, 175, 160)
         stamp = textfit.fit(stamp, 11)
         for i, w in enumerate(textfit.wrap(text, wcol)):
+            if y >= limit:
+                break
             con.print(x, y, (stamp if i == 0 else ""), fg=(150, 145, 125))
             con.print(x + 12, y, textfit.fit(w, wcol), fg=col)
             y += 1

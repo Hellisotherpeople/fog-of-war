@@ -287,9 +287,12 @@ def _comrade_choice(ps, who, v):
         else:
             say = "Get your own."
     elif v == "water":
-        cw = who.find(lambda i: i.t.tool == "canteen" and i.uses > 0)
+        cw = who.find(lambda i: i.t.tool == "canteen" and i.functional and i.uses > 0)
         if cw is not None and (op > -20 or cw.uses > 3):
             cw.uses -= 1
+            from . import needs as _N
+            n = _N.of(p)
+            n["thirst"] = max(0.0, n["thirst"] - 28.0)
             if getattr(p.body, "temp", 37.0) > 37.0:
                 p.body.temp = max(37.0, p.body.temp - 0.4)        # (it cools a man who's overheating)
             say = "Go easy. That's all I've got till the jeep comes up."
@@ -433,7 +436,8 @@ def _ask_ammo(ps, who):
         _reply(ps, who, "Ask somebody who likes you.")
     else:
         n = hand_over(g, who, p, w, max_items=1 if same else 2)
-        PP.like(g, who, -1)
+        if n:
+            PP.like(g, who, -1)
         _reply(ps, who, "Here. Don't waste it." if n else "Hang on - no, that's the last.")
     ps.act(200)
     open_talk(ps, who)
@@ -521,6 +525,9 @@ def _last_words(ps, who):
 # ============================================================================ the enemy: prisoners and wounded
 def _enemy(ps, who, said):
     g = ps.game
+    if not who.body.conscious:
+        g.msg(f"{g.name_of(who)} is out cold and cannot answer.", "info")
+        return
     und = understands(g, who)
     lines = [(f"{g.name_of(who)}" + (" - your prisoner" if who.ai.get("captor") == g.player.id else ""), UI_DIM)]
     if said:
@@ -598,9 +605,12 @@ def _enemy_choice(ps, who, v, und):
             say = {"germany": "Danke.", "ussr": "Spasibo.", "japan": "...", "italy": "Grazie.", "france": "Merci."}.get(
                 who.nation, "...")
     elif v == "water":
-        cw = p.find(lambda i: i.t.tool == "canteen" and i.uses > 0)
+        cw = p.find(lambda i: i.t.tool == "canteen" and i.functional and i.uses > 0)
         if cw is not None:
             cw.uses -= 1
+            from . import needs as _N
+            n = _N.of(who)
+            n["thirst"] = max(0.0, n["thirst"] - 28.0)
             PP.like(g, who, 10, "gave me water")
             say = {"germany": "Danke... danke.", "ussr": "Spasibo...", "italy": "Grazie..."}.get(who.nation, "...")
     elif v == "trade":
@@ -650,6 +660,18 @@ def trade(ps, who):
                   lambda it: _trade_offer(ps, who, it) if it is not None else open_talk(ps, who))
 
 
+def _trade_unit(it):
+    """Representative piece offered/requested: full stack for money/ammo, one piece (with real wear) otherwise."""
+    if it.count <= 1 or it.t.tool == "money" or it.t.kind == "ammo":
+        return it
+    from .entities import Item
+    one = Item(it.tid, 1)
+    one.condition = it.condition
+    one.uses = it.uses
+    one.loaded = it.loaded
+    return one
+
+
 def _trade_offer(ps, who, want):
     g = ps.game
     p = g.player
@@ -658,9 +680,11 @@ def _trade_offer(ps, who, want):
         g.msg(f"You've nothing {who.he}'d take.", "info")
         return open_talk(ps, who)
     fav = PP.opinion(g, who)
+    w1 = _trade_unit(want)
     opts = []
     for i in mine[:18]:
-        ok = PP.deal(g, who, want, i, fav)
+        g1 = _trade_unit(i)
+        ok = PP.deal(g, who, w1, g1, fav)
         cue = f"{who.he}'d take it" if ok else f"{who.he} shakes {who.his} head"
         opts.append((f"{PP.name_of_item(i)} - {cue}", i, GOOD if ok else UI_DIM, True))
     opts.append(("Never mind.", None, UI_DIM, True))
@@ -672,23 +696,24 @@ def _trade_close(ps, who, want, give):
     g = ps.game
     p = g.player
     fav = PP.opinion(g, who)
-    from .entities import Item
-    # one for one: a packet for a packet (the menu names one of each), not the whole stack
-    w1 = want if want.count <= 1 else Item(want.tid, 1)
-    g1 = give if give.count <= 1 else Item(give.tid, 1)
+    # one for one (except money and loose ammo, which trade as their stack)
+    w1 = _trade_unit(want)
+    g1 = _trade_unit(give)
     if not PP.deal(g, who, w1, g1, fav):
         from .social import line
         _reply(ps, who, "Not a chance." if lang(who.nation) == "en" else (line(g, who, "trade_no") or "No."))
         ps.act(200)
         return open_talk(ps, who)
-    got = who.remove_item(want, 1 if want.count > 1 else None)
-    gave = p.remove_item(give, 1 if give.count > 1 else None)
+    take_w = None if (want.count <= 1 or want.t.tool == "money" or want.t.kind == "ammo") else 1
+    take_g = None if (give.count <= 1 or give.t.tool == "money" or give.t.kind == "ammo") else 1
+    got = who.remove_item(want, take_w)
+    gave = p.remove_item(give, take_g)
     if who.add_item(gave) is None:
         g.map.add_item(who.x, who.y, gave)           # (he'll sort out where it goes)
     where = _take(g, p, got)
     PP.like(g, who, 2)
     _reply(ps, who, g.rng.choice(["Deal.", "Done.", "You drive a hard bargain.", "Pleasure."]))
-    g.msg(f"You swap {PP.name_of_item(give)} for {who.last_name}'s {PP.name_of_item(want)}" +
+    g.msg(f"You swap {PP.name_of_item(gave)} for {who.last_name}'s {PP.name_of_item(got)}" +
           {"hands": " - no room for it, so you carry it", "ground": " - and put it down: you've no room"}.get(where, "")
           + ".", "good")
     ps.act(500)

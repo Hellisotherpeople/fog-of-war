@@ -211,8 +211,26 @@ class GameMap:
         cx0, cy0, cx1, cy1 = max(0, x0 - 1), max(0, y0 - 1), min(self.w, x1 + 1), min(self.h, y1 + 1)
         self.cover_dir[:, cx0:cx1, cy0:cy1] = self._cover_dir_window(cx0, cy0, cx1, cy1)
 
+    def refresh_rect(self, x0: int, y0: int, x1: int, y1: int):
+        """O(1) local refresh for a known dirty rectangle (avoids scanning the full map)."""
+        prev = self.__dict__.get("_t_prev")
+        if prev is None or prev.shape != self.t.shape or "walk" not in self.__dict__:
+            return self.refresh()
+        x0 = max(0, min(self.w, int(x0)))
+        y0 = max(0, min(self.h, int(y0)))
+        x1 = max(x0, min(self.w, int(x1)))
+        y1 = max(y0, min(self.h, int(y1)))
+        if x1 <= x0 or y1 <= y0:
+            return
+        self._refresh_rect(x0, y0, x1, y1)
+        prev[x0:x1, y0:y1] = self.t[x0:x1, y0:y1]
+        self.version += 1
+
     def refresh_at(self, x: int, y: int):
-        self.refresh()
+        if 0 <= x < self.w and 0 <= y < self.h:
+            self.refresh_rect(x, y, x + 1, y + 1)
+        else:
+            self.refresh()
 
     def update_see(self, force=False):
         """Smoke and terrain together block sight.  Counts a change only when something actually changed."""

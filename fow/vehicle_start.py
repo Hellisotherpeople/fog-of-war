@@ -114,7 +114,8 @@ def assign(game, p, notes):
         if old is not None:
             if p in old.crew_actors:
                 old.crew_actors.remove(p)
-                old.crew = max(0, old.crew - 1)
+                if old.crew > old.vt.crew:
+                    old.crew = max(0, old.crew - 1)
                 old.player_crewed, old.player_station = False, None
             if p in old.passengers:
                 old.passengers.remove(p)

@@ -174,7 +174,7 @@ def open_command(ps):
         for sq in others:
             row, col = unit_row(g, sq, 1)
             opts.append((row, ("sq", sq.id), col, True))
-    if not opts:
+    if len(opts) == 1:
         opts.append(("Nobody here answers to you.", None, UI_DIM, False))
     vr = cmd.voice_range(g)
     lines = [(f"{p.rank_full} {p.name}" + (f" - {cmd.billet_title(g)}" if cmd.billet_title(g) else ""), UI_HI),

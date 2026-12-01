@@ -122,7 +122,8 @@ def stock_ammo_dump(game, x: int, y: int) -> int:
         for _ in range(3 * scale):
             m.add_item(x, y, Item(gid, 1))
             added += 1
-    for tid, cnt in (("smoke_grenade", 2), ("bandage", 3), ("ration", 2), ("morphine", 1)):
+    smoke_tid = "nebel39" if nat == "germany" else "m18_smoke"
+    for tid, cnt in ((smoke_tid, 2), ("bandage", 3), ("ration", 2), ("morphine", 1)):
         if tid in ITEMS:
             m.add_item(x, y, Item(tid, cnt))
             added += 1

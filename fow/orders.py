@@ -676,6 +676,11 @@ def next_queued(game, sq) -> bool:
     sq.arrived = False
     sq.positions = {}
     sq.rep.pop("queued_called", None)
+    if nxt["kind"] == "flank" and nxt.get("target") is not None:
+        sq.flank_target = nxt["target"]
+        sq.state = "flank"
+        from . import maneuver
+        maneuver.bind(game, sq, nxt["target"])
     return True
 
 

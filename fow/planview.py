@@ -47,15 +47,17 @@ def marks(plan, clk=0.0):
     if plan["kind"] == "flank":
         ex, ey = plan["end"]
         out.append((ex, ey, "bracket", OURS, 240))
-        sx, sy = plan["start"]
-        out.append((sx, sy, "ring", FIRE, 220))
-        # the party that stays: its line of fire; and the party that went: its last rush
-        for n, (x, y) in enumerate(los.bresenham((sx, sy), tgt)[1:-1]):
-            if n % 3 == 0:
-                out.append((int(x), int(y), "dot", FIRE, 150))
+        if plan.get("base"):
+            sx, sy = plan["start"]
+            out.append((sx, sy, "ring", FIRE, 220))
+            # the party that stays: its line of fire
+            for n, (x, y) in enumerate(los.bresenham((sx, sy), tgt)[1:-1]):
+                if n % 3 == 0:
+                    out.append((int(x), int(y), "dot", FIRE, 150))
+        # and the party that went: its last rush
         for x, y in los.bresenham((ex, ey), tgt)[1:-1]:
             out.append((int(x), int(y), "dot", RED, 230))
-    elif plan["kind"] == "suppress":
+    elif plan["kind"] == "suppress" and plan.get("can"):
         sx, sy = plan["start"]
         for n, (x, y) in enumerate(los.bresenham((sx, sy), tgt)[1:-1]):
             if n % 2 == 0:

@@ -454,6 +454,8 @@ def _seen(game, a, text):
 
 def replies(game, a):
     """The other half of an exchange a moment later (a thanks, a 'deal')."""
+    if not a.body.conscious:
+        return
     r = a.ai.get("replies")
     if r is not None and game.turn >= r[1]:
         a.ai.pop("replies", None)
@@ -486,13 +488,16 @@ def errand_act(game, a) -> int | None:
         a.morale = min(100.0, a.morale + 6)
         from .entities import return_thing, take_thing, things_at
         found = next(((i, h) for i, h in things_at(m, x, y) if i.t.tool == "dogtags"), None)
-        tags = found[0] if found else None
+        took_tags = False
         if found is not None:
+            tags = found[0]
             take_thing(m, x, y, *found)
             if a.add_item(tags) is None:
                 return_thing(m, x, y, *found)
+            else:
+                took_tags = True
         _seen(game, a, f"{game.name_of(a)} kneels by {name} for a moment" +
-              (", and takes one of the tags." if tags is not None else "."))
+              (", and takes one of the tags." if took_tags else "."))
         return 300
     if kind == "souvenir":
         from .entities import return_thing, take_thing, things_at

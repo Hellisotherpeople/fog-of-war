@@ -1531,7 +1531,7 @@ class GameOverState:
             con.print(4, y, "WHAT LED TO IT", fg=(200, 175, 130), bg=UI_BG)
             y += 1
             from .afteraction import render as draw_timeline, remark
-            y = draw_timeline(con, 4, y, 49, timeline) + 1
+            y = draw_timeline(con, 4, y, 49, timeline, max_y=SCREEN_H - 9) + 1
             advice = getattr(g, "death_advice", ()) or ()
             if advice and y < SCREEN_H - 6:
                 con.print(4, y, "NEXT TIME", fg=(170, 205, 165), bg=UI_BG)
@@ -1641,7 +1641,7 @@ class GameOverState:
                     y += 1
         else:
             from . import reportcard
-            cols = {"dim": (155, 150, 130), "": UI_TEXT}
+            cols = {"dim": (155, 150, 130), "good": (150, 225, 150), "bad": (235, 120, 100), "": UI_TEXT}
             for text, tone in reportcard.lines(g):
                 for w in _tf.clip(text, SCREEN_W - 16, max(1, SCREEN_H - 7 - y)):
                     if y >= SCREEN_H - 7:
@@ -1747,11 +1747,11 @@ class GameOverState:
         if self.page in (1, 2, 3, 4) and key.sym in (E.KeySym.RETURN, E.KeySym.KP_ENTER, E.KeySym.ESCAPE):
             self.app.reset_to_menu()
             return
-        if key.sym in (E.KeySym.RIGHT, E.KeySym.DOWN, E.KeySym.PAGEDOWN):
+        if self.page == 0 and key.sym in (E.KeySym.RIGHT, E.KeySym.DOWN, E.KeySym.PAGEDOWN):
             from .awards import records
             pages = max(1, (len(records(self.game.command, self.game.player.nation)) + 2) // 3)
             self.award_page = (self.award_page + 1) % pages
-        elif key.sym in (E.KeySym.LEFT, E.KeySym.UP, E.KeySym.PAGEUP):
+        elif self.page == 0 and key.sym in (E.KeySym.LEFT, E.KeySym.UP, E.KeySym.PAGEUP):
             self.award_page = max(0, self.award_page - 1)
         elif key.sym in (E.KeySym.RETURN, E.KeySym.KP_ENTER, E.KeySym.ESCAPE, E.KeySym.SPACE):
             self.app.reset_to_menu()
@@ -1823,34 +1823,52 @@ class OrdersState:
         self.play = play
         self.orders = book(play.game)
         self.sel = 0
+        self.scroll = 0
 
     def render(self, con):
         from .orders import _clock, _left
         con.clear()
         g = self.play.game
-        W, H = SCREEN_W, SCREEN_H
+        W, H = con.width, con.height
         con.draw_rect(1, 1, W - 2, H - 2, ord(" "), bg=self.PAPER)
         watch = g.player.has_tool("watch") is not None
         con.print(3, 2, f"ORDERS - {g.now().strftime('%H:%M, %d %B %Y' if watch else '%d %B %Y')}", fg=self.INK,
                   bg=self.PAPER)
-        con.print(3, 3, "Higher orders govern. Enter: follow. / find order. Esc: close.", fg=self.FAINT, bg=self.PAPER)
+        con.print(3, 3, "Higher orders govern. Enter: follow. g: locate on map. / find. Esc: close.", fg=self.FAINT, bg=self.PAPER)
         if not self.orders:
             con.print(3, 6, "Nothing. For once, nobody wants anything of you.", fg=self.INK, bg=self.PAPER)
             return
+        self.sel = self.sel % len(self.orders)
+        rows = max(1, (H - 9) // 2)
+        if self.sel < self.scroll:
+            self.scroll = self.sel
+        elif self.sel >= self.scroll + rows:
+            self.scroll = self.sel - rows + 1
+        _ETAG = {"medical": "MED", "hq": "HQ", "battalion": "BN", "company": "COY",
+                 "platoon": "PLT", "squad": "SQD", "personal": "DUTY"}
+        _ECOL = {"medical": (255, 115, 95), "hq": (245, 210, 120), "battalion": (235, 200, 125),
+                 "company": (165, 210, 240), "platoon": (175, 215, 235), "squad": (180, 220, 150),
+                 "personal": (225, 210, 170)}
         y = 5
-        for k, o in enumerate(self.orders):
+        for k in range(self.scroll, min(len(self.orders), self.scroll + rows)):
+            o = self.orders[k]
+            ec = o.get("echelon", "")
+            tag = _ETAG.get(ec, "")
             who = o["who"].split(",")[0]
             due = "paused" if o["deferred"] and o["due"] is not None else _left(g, o["due"]) if o["due"] is not None else ""
             mark = "*" if o["governing"] else ">" if o["active"] else "~" if o["deferred"] else "-"
-            fg = self.FAINT if o["deferred"] else (180, 220, 150) if o["governing"] else self.INK
+            fg = self.FAINT if o["deferred"] else _ECOL.get(ec, (180, 220, 150) if o["governing"] else self.INK)
             bg = (95, 82, 55) if k == self.sel else self.PAPER
-            con.print(3, y, f"{mark} {who}"[:self.LEFT - 4], fg=fg, bg=bg)
+            head = f"{mark} [{tag}] {who}" if tag else f"{mark} {who}"
+            con.print(3, y, head[:self.LEFT - 4], fg=fg, bg=bg)
             if due:
                 con.print(self.LEFT - len(due) - 1, y, due, fg=self.FAINT, bg=bg)
             y += 2
-            if y > H - 4:
-                break
-        o = self.orders[self.sel % len(self.orders)]
+        if self.scroll > 0:
+            con.print(self.LEFT - 3, 4, "▲", fg=self.INK, bg=self.PAPER)
+        if self.scroll + rows < len(self.orders):
+            con.print(self.LEFT - 3, H - 3, "▼", fg=self.INK, bg=self.PAPER)
+        o = self.orders[self.sel]
         x = self.LEFT + 2
         wdt = W - x - 4
         y = 5
@@ -1863,18 +1881,31 @@ class OrdersState:
 
         def put(label, text, col=None):
             nonlocal y
-            if not text:
+            if not text or y >= H - 3:
                 return
             con.print(x, y, label, fg=self.FAINT, bg=self.PAPER)
-            for line in textwrap.wrap(str(text), wdt - 12) or [""]:
+            for line in textwrap.wrap(str(text), max(12, wdt - 12)) or [""]:
+                if y >= H - 3:
+                    break
                 con.print(x + 12, y, line, fg=col or self.INK, bg=self.PAPER)
                 y += 1
             y += 1
         wdt = wdt - (15 if icons.on() else 0)
+        ec_name = {"medical": "Medical (urgent)", "hq": "Headquarters", "battalion": "Battalion",
+                   "company": "Company", "platoon": "Platoon", "squad": "Squad / Section",
+                   "personal": "Personal duty"}.get(o.get("echelon", ""), "")
+        put("Level", ec_name, _ECOL.get(o.get("echelon", "")))
         put("From", o["who"])
         put("How", o["how"])
         put("Authority", o["authority_name"])
         put("Priority", o["status"] + (" / Enter follows this" if o["active"] else ""))
+        pt = o.get("point")
+        if pt is not None and g.player is not None:
+            from .senses import direction_word
+            from .play import yards
+            px, py = (g.player.vehicle.x, g.player.vehicle.y) if g.player.vehicle is not None else (g.player.x, g.player.y)
+            dx_, dy_ = pt[0] - px, pt[1] - py
+            put("Where", f"{direction_word(dx_, dy_)}, {yards(math.hypot(dx_, dy_))} (g: centre map)", (235, 220, 145))
         put("Why", o["reason"])
         put("Given", _clock(g, o["issued"]) if o.get("issued") is not None and o["issued"] <= g.turn else "")
         if o["due"] is not None:
@@ -1882,12 +1913,12 @@ class OrdersState:
             put("By", "Paused while higher orders apply" if o["deferred"] else
                 f"{clk} ({_left(g, o['due'])})" if clk else _left(g, o["due"]),
                 (250, 200, 120) if o["due"] - g.turn < 120 else None)
-        put("Order", o["text"], (240, 230, 190))
+        put("Order", o["text"], (255, 165, 140) if o.get("echelon") == "medical" else (240, 230, 190))
         put("The plan", o.get("detail"))                      # (the company's whole plan: orders.squad_words)
         put("If done", o["reward"], (180, 220, 150))
         put("If not", "No penalty while deferred. Once active: " + o["penalty"] if o["deferred"] else o["penalty"],
             (240, 160, 130))
-        con.print(3, H - 2, "* governing   > following   ~ deferred   |   Equal or higher authority can issue new orders.",
+        con.print(3, H - 2, "* governing   > following   ~ deferred   |   g: locate objective   Enter: follow",
                   fg=self.FAINT, bg=self.PAPER)
 
     def on_key(self, key):
@@ -1902,6 +1933,17 @@ class OrdersState:
             self.sel = (self.sel + 1) % max(1, len(self.orders))
         elif key.sym in (E.KeySym.UP, E.KeySym.KP_8) or key.char == "k":
             self.sel = (self.sel - 1) % max(1, len(self.orders))
+        elif key.char == "g" and self.orders:
+            o = self.orders[self.sel % len(self.orders)]
+            pt = o.get("point")
+            if pt is not None and self.play is not None and self.play.game.map.in_bounds(pt[0], pt[1]):
+                self.app.pop()
+                self.play.enter_mode("look", (int(pt[0]), int(pt[1])))
+                self.play.cam.focus(self.play.game, int(pt[0]), int(pt[1]))
+                self.play.view_center = (int(pt[0]) + 0.5, int(pt[1]) + 0.5)
+                self.play._cam_locked = True
+            else:
+                self.play.game.msg("That order has no specific point on this ground.", "info")
         elif key.sym in (E.KeySym.RETURN, E.KeySym.KP_ENTER) and self.orders:
             o = self.orders[self.sel % len(self.orders)]
             accepted = focus(self.play.game, o["key"])
@@ -1912,7 +1954,7 @@ class OrdersState:
 
     def on_click(self, tx, ty, b):
         if ty >= 5 and tx < self.LEFT:
-            k = (ty - 5) // 2
+            k = self.scroll + (ty - 5) // 2
             if 0 <= k < len(self.orders):
                 self.sel = k
                 return
@@ -2033,6 +2075,9 @@ class HelpState:
                     out.append(segs + self._inline(kw + 1, d, UI_TEXT))
                 continue
             keys = [k for k in r[1].split("|") if k] if r[1] else []
+            if keys and hasattr(self.app, "settings"):
+                from . import keybinds
+                keys = [keybinds.label(self.app.settings, k) if len(k) == 1 else k for k in keys]
             desc = self._wrap(r[2], dw)
             # keycaps, wrapping inside their column
             cap_lines = [[]]
@@ -2615,7 +2660,7 @@ class StatusState:
         elif self.PAGES[self.page % len(self.PAGES)] == "record" and key.sym not in (E.KeySym.ESCAPE,) and \
                 key.char not in ("@", "q"):
             self.record.on_key(key)
-        else:
+        elif key.sym == E.KeySym.ESCAPE or key.char in ("@", "q"):
             self.app.pop()
 
     def on_wheel(self, dy):
@@ -3787,15 +3832,18 @@ class OvermapState:
                         pa = power(u)
                         lines.append(("Our forces: " + ("none that you know of" if not pa else "some of ours, they say"
                                                         if pa < 10 else "a lot of ours, they say"), SIDE_COLOR[p.side]))
-                    if map_report(g, s) and map_report(g, s).get("enemy_known"):
+                    rep = map_report(g, s)
+                    enemy_seen = bool(rep and rep.get("enemy_known"))
+                    if enemy_seen:
                         lines += self._enemy_estimate(s)
                     else:
                         lines.append(("Enemy strength: unknown", UI_DIM))
-                    inst = [(k, side) for k, side, ok in s.installations if ok and (side == p.side or s.visited)]
+                    inst = [(k, side) for k, side, ok in s.installations if ok and (side == p.side or s.visited or enemy_seen)]
                     if inst:
                         lines.append(("Installations:", UI_TEXT))
                         for k, side in inst:
-                            lines.append((f"  {'our' if side == p.side else 'enemy'} {k.replace('_', ' ')}", UI_DIM))
+                            lines.append((f"  {'our' if side == p.side else 'enemy'} {k.replace('_', ' ')}",
+                                          (140, 210, 150) if side == p.side else (235, 130, 110)))
                     if s.fort:
                         lines.append((f"Fortified ({s.fort}/3)", (230, 150, 120)))
                     from . import marks as _MK
@@ -3813,46 +3861,51 @@ class OvermapState:
                 lines.append(("Without a map you know only the ground you've walked.", UI_DIM))
             else:
                 lines.append(("Off the edge of your map sheet.", UI_DIM))
+        cmd_lines = []
         if self.reach and s is not None:
-            lines.append(("", None))
             mine = [o for o in self._orders() if tuple(o["src"]) == (s.x, s.y)]
             for o in mine:
                 what = {"attack": "attack", "move": "move up to", "hold": "dig in", "arty": "artillery priority",
                         "air": "air priority"}[o["kind"]]
                 dst = st.at(*o["dst"]).name if o.get("dst") else ""
-                lines.append((f"Orders: {what} {dst}".strip(), (240, 210, 120)))
+                cmd_lines.append((f"Orders: {what} {dst}".strip(), (240, 210, 120)))
             ok, why = self.game.command.can_order_sector(self.game, s)
             if self.mode:
-                lines.append(("Pick the " + ("enemy-held ground to attack" if self.mode == "attack" else
-                                             "ground to move to") + ", Enter to confirm, Esc to cancel.",
-                              (250, 200, 140)))
+                cmd_lines.append(("Pick the " + ("enemy-held ground to attack" if self.mode == "attack" else
+                                                 "ground to move to") + ", Enter confirm, Esc cancel.",
+                                  (250, 200, 140)))
             elif ok:
-                for t in ("o  general staff: divisions and the reserve", "a  attack a neighbour", "r  move reserves",
-                          "d  dig in and hold",
-                          "p  artillery priority", "f  air priority" if p.rank >= 15 else "",
-                          "x  cancel orders here"):
-                    if t:
-                        lines.append((t, (200, 190, 150)))
+                for t in ("o: staff  a: attack  r: reserve", "d: dig in  p: arty" + ("  f: air" if p.rank >= 15 else "") + "  x: cancel"):
+                    cmd_lines.append((t, (200, 190, 150)))
             elif s.control == p.side:
-                lines.append((why, UI_DIM))
+                cmd_lines.append((why, UI_DIM))
             if self.note:
-                lines.append((self.note, (250, 220, 150)))
+                cmd_lines.append((self.note, (250, 220, 150)))
         from . import opponent as _opp
         dossier = _opp.dossier_lines(g)
         if dossier:
             lines.append(("", None))
-            lines.extend(dossier[:5])
+            lines.extend(dossier[:4])
+        leg = ["blue ours, red theirs: wash/front", "X foot, O armour, strokes=strength",
+               "green/red icons: depots/HQs/arty", "arrows: red attack, blue move, org fire", "faint: stale report"]
+        leg_y = SCREEN_H - 8
+        cmd_y = leg_y - len(cmd_lines) - (1 if cmd_lines else 0)
         yy = 3
         for t, col in lines:
             for w in textwrap.wrap(t, iw) or [""]:
-                if yy >= SCREEN_H - 9:
+                if yy >= cmd_y - 1:
                     break
                 con.print(ix, yy, w, fg=col or UI_TEXT)
                 yy += 1
-        leg = ["blue ours, red theirs: the wash", "is whose ground, the line the front", "boxes: units (X foot, O armour)",
-               "strokes under a box: strength", "faint: an old report"]
+        cy_ = cmd_y
+        for t, col in cmd_lines:
+            for w in textwrap.wrap(t, iw) or [""]:
+                if cy_ >= leg_y:
+                    break
+                con.print(ix, cy_, w, fg=col or UI_TEXT)
+                cy_ += 1
         for i, l in enumerate(leg):
-            con.print(ix, SCREEN_H - 8 + i, l, fg=UI_DIM)
+            con.print(ix, leg_y + i, l[:iw], fg=UI_DIM)
         foot = "Arrows (shift: faster) move the pencil, z nearer or wider, Home back to you, / find a place, Esc close."
         if self.reach:
             foot = ("Orders go out with the next situation report (about every ten minutes). "
@@ -4050,9 +4103,15 @@ class OvermapState:
         self.view = vx, vy = math.floor(vx / snap) * snap, math.floor(vy / snap) * snap
         orders = [o for o in self._orders()]
         reports = g.player.ai.get("map_reports", {})
-        token = "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s" % (vx, vy, self.zoom, self.cx, self.cy, g.strategic.ticks,
-                                                      g.turn // 120, len(orders), len(reports),
-                                                      g.strategic.__dict__.get("rev", 0), self.mode or "-")
+        rsig = hash(tuple(sorted((k, v.get("turn", 0) if isinstance(v, dict) else 0) for k, v in reports.items())))
+        msig = len(g.__dict__.get("map_marks") or ())
+        psig = len(g.__dict__.get("places_taken") or ())
+        px, py = (g.player.x // 4, g.player.y // 4) if g.player is not None else (0, 0)
+        osig = hash(tuple((o["kind"], tuple(o["src"]), tuple(o["dst"]) if o.get("dst") else None) for o in orders))
+        token = "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s" % (
+            vx, vy, self.zoom, self.cx, self.cy, g.strategic.ticks, g.turn // 120, osig, rsig,
+            g.strategic.__dict__.get("rev", 0), msig, psig, int(bool(self.has_map)), px, py, g.seed,
+            self.mode or "-")
         sh = self._sheet if self._sheet is not None and self._sheet.token == token else None
         if sh is None:
             sh = sitmap.sheet(g, vx, vy, tiles_w, vw * 5, max(8, int(round(vh * 5 * ar))), self._knows, self.has_map,
@@ -4073,12 +4132,23 @@ class OvermapState:
             block = img[:vw * bx, :vh * by].reshape(vw, bx, vh, by, 3).mean(axis=(1, 3)).astype(np.uint8)
             con.rgb["bg"][ox:ox + vw, oy:oy + vh] = block
             con.rgb["ch"][ox:ox + vw, oy:oy + vh] = ord(" ")
+            _IGLYPH = {"hq": "H", "artillery": "A", "aid": "+", "hospital": "+", "airfield": "✈", "fortress": "F"}
             for it in sh.items:
                 if it[0] == "unit":
                     x, y = cell(it[1], it[2])
                     if inside(x, y):
                         con.print(x, y, "O" if it[4] == "armour" else "X", fg=SIDE_COLOR[g.player.side if it[3]
                                   else other_side(g.player.side)], bg=(236, 228, 204))
+                elif it[0] == "inst":
+                    x, y = cell(it[1], it[2])
+                    if inside(x, y):
+                        own_i = it[4] if len(it) > 4 else True
+                        con.print(x, y, _IGLYPH.get(it[3], "D"),
+                                  fg=(40, 140, 75) if own_i else (200, 60, 55), bg=(236, 228, 204))
+                elif it[0] == "mark":
+                    x, y = cell(it[1], it[2])
+                    if inside(x, y):
+                        con.print(x, y, "!", fg=(240, 190, 60))
                 elif it[0] == "you":
                     x, y = cell(it[1], it[2])
                     if inside(x, y):
@@ -4124,16 +4194,24 @@ class OvermapState:
             con.print(x, y, "┼", fg=col)
 
     def on_click(self, tx, ty, b):
+        if b == 3:
+            if self.mode:
+                self.mode = None
+                self.src = None
+            else:
+                self.app.pop()
+            return
         vw, vh = self._view_size()
         if 2 <= tx < 2 + vw and 3 <= ty < 3 + vh and self.view is not None:
             tpc = self.ZOOMS[self.zoom]
             self.wx = self.view[0] + (tx - 2 + 0.5) * tpc
             self.wy = self.view[1] + (ty - 3 + 0.5) * tpc * self._aspect()
             self._point()
-            if self.mode:
+            if self.mode and b == 1:
                 self._confirm()
-        elif not self.mode:
-            self.app.pop()
+
+    def on_wheel(self, dy):
+        self.zoom = max(0, min(len(self.ZOOMS) - 1, self.zoom + (-1 if dy > 0 else 1)))
 
 
 class GeneratingState:
@@ -4366,14 +4444,26 @@ class App:
                     from . import anim as _anim
                     from .constants import PANEL_W as _PANEL_W
                     _anim.interface(con, st, self.settings, max(40, con.width - _PANEL_W))
+                    layers = getattr(st, "layers", None)
+                    overlay = getattr(st, "overlay", None)
                     if self.settings.get("colorsafe"):
                         from .colorsafe import apply as _colorsafe
                         _colorsafe(con)
+                        if overlay is not None:
+                            _colorsafe(overlay)
+                        if layers:
+                            for lay in layers:
+                                if hasattr(lay, "fg") and getattr(lay, "rgba", None) is None:
+                                    _colorsafe(lay)
                     if self.settings.get("high_contrast"):
                         from .contrast import apply as _contrast
                         _contrast(con)
-                    layers = getattr(st, "layers", None)
-                    overlay = getattr(st, "overlay", None)
+                        if overlay is not None:
+                            _contrast(overlay)
+                        if layers:
+                            for lay in layers:
+                                if hasattr(lay, "rgb") and getattr(lay, "rgba", None) is None:
+                                    _contrast(lay)
                 except Exception:
                     tb = traceback.format_exc()
                     con.clear()
@@ -4504,6 +4594,12 @@ class App:
                     k = Key(sym=event.sym, shift=shift)
                     k.ctrl = bool(event.mod & (E.Modifier.CTRL | E.Modifier.GUI | E.Modifier.ALT))
                     st.on_key(k)
+                elif (event.mod & E.Modifier.CTRL) and ord("a") <= int(event.sym) <= ord("z"):
+                    shift = bool(event.mod & E.Modifier.SHIFT)
+                    ch = chr(int(event.sym)).upper() if shift else chr(int(event.sym))
+                    k = Key(char=ch, shift=shift)
+                    k.ctrl = True
+                    st.on_key(k)
             elif isinstance(event, E.TextInput):
                 from .search import typing_in
                 for ch in event.text:
@@ -4517,7 +4613,8 @@ class App:
                         #             mark on the map, a seed, a way up at the briefing)
                     if ch == "." and time.time() - self._last_kp_period < 0.2:
                         continue
-                    if isinstance(st, PlayState) and not typing_in(st) and hasattr(self, "settings"):
+                    if isinstance(st, PlayState) and not st.popups and st.inv_screen is None and \
+                            not typing_in(st) and hasattr(self, "settings"):
                         from . import keybinds
                         ch = keybinds.remap(self.settings, ch)
                     st.on_key(Key(char=ch))

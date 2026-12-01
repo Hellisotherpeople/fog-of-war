@@ -256,7 +256,7 @@ class SkySeaState:
             here = me or ship
             if tp and here is not None:
                 brg = bearing(here.x, here.y, tp[0], tp[1])
-                dist = math.hypot(tp[0] - here.x, tp[1] - here.y) * (SEC if me is not None else 1) / 1000
+                dist = math.hypot(tp[0] - here.x, tp[1] - here.y) / 10
                 line(f"  {int(brg):03d}° {compass(brg)}, {dist:.1f} km   (t: next target)", UI_DIM)
             y += 1
         if me is not None:
@@ -808,6 +808,8 @@ class SkySeaState:
     def _check_end(self):
         ss = self.ss
         g = self.game
+        if not ss.over and (g.game_over or (g.player is not None and (not g.player.alive or g.player.body.dead))):
+            ss.over = "dead"
         if not ss.over:
             return
         over = ss.over

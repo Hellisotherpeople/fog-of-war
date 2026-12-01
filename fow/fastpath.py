@@ -232,6 +232,9 @@ def sight_lines(see, high, elev, rel, ax, ay, h0, vhigh, tx, ty, h1, thigh):
     first: without numba, senses.py checks them one at a time)."""
     if native.core is not None:
         return native.core.sight_lines(see, high, elev, rel, ax, ay, h0, vhigh, tx, ty, h1, thigh)
+    if _lines is None:
+        _compile_lines()
     out = np.zeros(len(tx), np.bool_)
-    _lines(see, high, elev, rel, ax, ay, h0, vhigh, tx, ty, h1, thigh, out)
+    if _lines:
+        _lines(see, high, elev, rel, ax, ay, h0, vhigh, tx, ty, h1, thigh, out)
     return out

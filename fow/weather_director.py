@@ -49,7 +49,7 @@ def tick(game) -> None:
             game.msg(game.rng.choice(WARN.get(kind, ["Weather coming."])), "info")
             from . import diary
             diary.entry(game, "weather", "The weather is turning.")
-    if st["front"] is not None and game.turn >= w["next"]:
+    if st["front"] is not None and game.turn >= st["front"]:
         st["front"] = None
     # stand-to
     hr = game.now().hour
@@ -78,6 +78,8 @@ def stand_to(game, hour: int) -> None:
     if game.player.squad is not None:
         people.update({id(m): m for m in game.player.squad.members})
     for a in people.values():
+        if not a.active or a.downed or a.ai.get("prisoner"):
+            continue
         if a.ai.get("sleeping") is not None:
             sleep.wake(game, a, "order")
             woke += 1

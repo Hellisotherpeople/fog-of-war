@@ -159,20 +159,20 @@ def board_ship(game, ship, role_station=None):
     game.domain = "aboard"
     for name in order:
         d = dks[name]
-        d.actors, d.vehicles, d.squads, d.soldier_at, d.vehicle_at = [], [], [], {}, {}
+        d.actors, d.vehicles, d.squads, d.soldier_at, d.soldier_at_z, d.vehicle_at = [], [], [], {}, {}, {}
         d.shells, d.explosives = [], []
     # the guns on the open decks
     for name in order:
         d = dks[name]
         game.map, game.actors, game.vehicles, game.squads = d.map, d.actors, d.vehicles, d.squads
-        game.soldier_at, game.vehicle_at = d.soldier_at, d.vehicle_at
+        game.soldier_at, game.soldier_at_z, game.vehicle_at = d.soldier_at, d.soldier_at_z, d.vehicle_at
         SB.mount_guns(game, ship, d)
     # her company, at their stations for the condition she's in
     SB.assign_player(game, ship, role_station)
     for name in order:
         d = dks[name]
         game.map, game.actors, game.vehicles, game.squads = d.map, d.actors, d.vehicles, d.squads
-        game.soldier_at, game.vehicle_at = d.soldier_at, d.vehicle_at
+        game.soldier_at, game.soldier_at_z, game.vehicle_at = d.soldier_at, d.soldier_at_z, d.vehicle_at
         SB.populate(game, ship, d, "III")
     # and you
     start = game.aboard["watch_station"] or game.aboard["battle_station"]
@@ -854,6 +854,8 @@ def fire_aa(game, p, v, ac):
             ac.dead = True
             game.msg(f"Your burst walks into the {ac.at.name} - it flames, rolls over and goes into the sea!", "good")
             game.command.merit += 3
+            p.kills += 1
+            game.stats["kills"] = game.stats.get("kills", 0) + 1
             p.stats["kills"] = p.stats.get("kills", 0) + 1
             cx = int(ac.x + ac.dx * rng.randint(3, 12))
             cy = int(ac.y + ac.dy * rng.randint(3, 12))

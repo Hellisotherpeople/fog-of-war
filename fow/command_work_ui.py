@@ -102,13 +102,18 @@ def staff(ps):
             lines.append((f"Civilian ration provision: {hf.get('relief', 1):.0%}; "
                           f"shortage: {hf.get('shortage_hours', 0):.1f} hours. "
                           "Food, workforce and power determine workshop output.", UI_DIM))
+    has_projects = False
     for p in projects(g):
         if p["side"] == g.player.side:
+            has_projects = True
             spec = WORKS[p["kind"]]
             lines.append((f"{spec[0]} at {p['point']}: {p['status']}, {min(100, p['work'] / spec[2] * 100):.0f}%", UI_TEXT))
-    if len(lines) == 1:
+    if not has_projects:
         lines.append(("No work parties assigned here. Select an engineer unit to start works.", UI_DIM))
     from .data.ranks import GENERAL
+    if g.player.rank >= GENERAL and g.__dict__.get("politics") is None:
+        from . import politics as POL
+        POL.start(g)
     theatre = g.player.rank >= GENERAL and g.__dict__.get("politics") is not None
     opts = [("Theatre direction...", "politics", None, theatre),
             ("HQ debrief, decorations and career / support requests (Q)", "debrief", None, True),

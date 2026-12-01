@@ -555,16 +555,16 @@ def plane(id, name, role, nations, years, **kw):
 
 
 plane("p47", "P-47 Thunderbolt", "fighterbomber", ["usa", "france"], (1943.3, 1950), speed=9,
-      hp=110, guns=((70, 12, 40),), bombs=((520, 7, 2),), rockets=((0, 180, 6),), freq=14,
+      hp=110, guns=((70, 12, 40),), bombs=((520, 7, 2),), rockets=((55, 180, 6),), freq=14,
       sound="the roar of a radial engine")
 plane("p51", "P-51 Mustang", "fighter", ["usa"], (1943.9, 1950), speed=10, hp=70,
       guns=((70, 12, 30),), bombs=((360, 6, 2),), freq=8)
 plane("p38", "P-38 Lightning", "fighterbomber", ["usa"], (1942.5, 1950), speed=10, hp=90,
-      guns=((70, 12, 30), (110, 10, 6)), bombs=((520, 7, 2),), freq=5)
+      guns=((70, 12, 30), (110, 10, 6)), bombs=((520, 7, 2),), cannon_pen=28, freq=5)
 plane("p40", "P-40 Warhawk", "fighterbomber", ["usa", "uk", "australia", "china"],
       (1941, 1945), speed=8, hp=70, guns=((70, 11, 30),), bombs=((360, 6, 1),), freq=8)
 plane("f4u", "F4U Corsair", "fighterbomber", ["usa", "newzealand"], (1943, 1950), speed=10,
-      hp=90, guns=((70, 12, 36),), bombs=((520, 7, 2),), rockets=((0, 180, 8),), freq=10,
+      hp=90, guns=((70, 12, 36),), bombs=((520, 7, 2),), rockets=((55, 180, 8),), freq=10,
       sound="the whistle of a gull-winged fighter")
 plane("sbd", "SBD Dauntless", "divebomber", ["usa"], (1941, 1945), speed=7, hp=70,
       guns=((70, 10, 10),), bombs=((600, 7, 1),), freq=6)
@@ -573,14 +573,14 @@ plane("b25", "B-25 Mitchell", "bomber", ["usa", "uk", "ussr", "china"], (1942, 1
 plane("b17", "B-17 Flying Fortress", "heavybomber", ["usa"], (1942.5, 1950), speed=6, hp=300,
       guns=(), bombs=((360, 6, 12),), freq=3, sound="the drone of four-engine bombers")
 plane("typhoon", "Hawker Typhoon", "fighterbomber", ["uk", "canada"], (1943.5, 1950), speed=9,
-      hp=90, guns=((95, 11, 16),), rockets=((80, 220, 8),), bombs=((520, 7, 2),), freq=12,
+      hp=90, guns=((95, 11, 16),), rockets=((80, 220, 8),), bombs=((520, 7, 2),), cannon_pen=28, freq=12,
       sound="the howl of a Sabre engine")
 plane("spitfire", "Supermarine Spitfire", "fighter", ["uk", "canada", "poland", "australia"],
-      (1939, 1950), speed=10, hp=60, guns=((50, 11, 30), (95, 11, 8)), freq=8)
+      (1939, 1950), speed=10, hp=60, guns=((50, 11, 30), (95, 11, 8)), cannon_pen=26, freq=8)
 plane("hurricane", "Hawker Hurricane", "fighterbomber", ["uk", "poland", "india"],
       (1939, 1944), speed=8, hp=70, guns=((50, 11, 36),), bombs=((250, 5, 2),), freq=8)
 plane("beaufighter", "Bristol Beaufighter", "fighterbomber", ["uk", "australia"], (1941, 1950),
-      speed=8, hp=110, guns=((95, 11, 20),), rockets=((80, 220, 8),), freq=4)
+      speed=8, hp=110, guns=((95, 11, 20),), rockets=((80, 220, 8),), cannon_pen=28, freq=4)
 plane("blenheim", "Bristol Blenheim", "bomber", ["uk", "australia", "finland"], (1939, 1943),
       speed=6, hp=120, guns=((40, 8, 10),), bombs=((250, 5, 4),), freq=4)
 plane("lancaster", "Avro Lancaster", "heavybomber", ["uk", "canada"], (1942.2, 1950), speed=6,
@@ -589,7 +589,7 @@ plane("il2", "Il-2 Sturmovik", "attacker", ["ussr", "poland"], (1941.5, 1950), s
       guns=((95, 11, 20), (50, 10, 30)), rockets=((50, 200, 8),), bombs=((250, 5, 4),),
       cannon_pen=35, freq=16, sound="the growl of a Sturmovik")
 plane("yak9", "Yak-9", "fighter", ["ussr", "poland"], (1942.8, 1950), speed=10, hp=60,
-      guns=((95, 11, 12), (60, 11, 20)), freq=8)
+      guns=((95, 11, 12), (60, 11, 20)), cannon_pen=26, freq=8)
 plane("i16", "Polikarpov I-16", "fighter", ["ussr", "china"], (1935, 1943), speed=8, hp=50,
       guns=((45, 10, 30),), bombs=((250, 5, 2),), freq=6)
 plane("pe2", "Pe-2", "divebomber", ["ussr"], (1941, 1950), speed=8, hp=120,
@@ -599,9 +599,9 @@ plane("po2", "Po-2", "nightbomber", ["ussr"], (1941, 1950), speed=3, hp=30,
       sound="the rattle of a biplane engine, cutting out")
 plane("bf109", "Bf 109", "fighter", ["germany", "finland", "hungary", "romania", "italy"],
       (1937, 1950), speed=10, hp=60, guns=((50, 11, 24), (95, 11, 10)),
-      bombs=((250, 5, 1),), freq=10, sound="the scream of a Daimler-Benz engine")
+      bombs=((250, 5, 1),), cannon_pen=26, freq=10, sound="the scream of a Daimler-Benz engine")
 plane("fw190", "Fw 190 F-8", "fighterbomber", ["germany"], (1942, 1950), speed=10, hp=85,
-      guns=((50, 11, 24), (95, 11, 16)), bombs=((520, 7, 1),), freq=8)
+      guns=((50, 11, 24), (95, 11, 16)), bombs=((520, 7, 1),), cannon_pen=28, freq=8)
 plane("ju87", "Ju 87 Stuka", "divebomber", ["germany", "italy", "hungary", "romania"],
       (1937, 1944.8), speed=6, hp=80, guns=((50, 10, 16),), bombs=((1100, 9, 1), (250, 5, 4)),
       siren=True, freq=12, sound="the wail of a Jericho trumpet")
@@ -614,7 +614,7 @@ plane("ju88", "Ju 88", "bomber", ["germany", "finland", "hungary", "romania"], (
 plane("he111", "He 111", "bomber", ["germany"], (1937, 1950), speed=6, hp=170,
       guns=((50, 10, 10),), bombs=((360, 6, 8),), freq=5, sound="the throb of bombers")
 plane("me262", "Me 262", "fighterbomber", ["germany"], (1944.7, 1950), speed=15, hp=80,
-      guns=((140, 11, 16),), bombs=((520, 7, 2),), freq=1,
+      guns=((140, 11, 16),), bombs=((520, 7, 2),), cannon_pen=45, freq=1,
       sound="an unearthly jet scream")
 plane("mc202", "Macchi C.202 Folgore", "fighter", ["italy"], (1941.5, 1950), speed=10, hp=60,
       guns=((70, 11, 20), (45, 10, 20)), freq=10)
@@ -624,7 +624,7 @@ plane("cr42", "Fiat CR.42 Falco", "fighterbomber", ["italy", "hungary"], (1939, 
 plane("sm79", "SM.79 Sparviero", "bomber", ["italy"], (1937, 1943.8), speed=7, hp=150,
       guns=((50, 10, 10),), bombs=((360, 6, 5),), freq=5)
 plane("zero", "A6M Zero", "fighterbomber", ["japan"], (1940.5, 1950), speed=10, hp=45,
-      guns=((95, 11, 12), (45, 10, 30)), bombs=((250, 5, 2),), freq=12)
+      guns=((95, 11, 12), (45, 10, 30)), bombs=((250, 5, 2),), cannon_pen=22, freq=12)
 plane("ki43", "Ki-43 Hayabusa", "fighter", ["japan"], (1941.5, 1950), speed=9, hp=40,
       guns=((70, 11, 20),), bombs=((250, 5, 2),), freq=8)
 plane("d3a", "D3A 'Val'", "divebomber", ["japan"], (1940, 1945), speed=7, hp=60,

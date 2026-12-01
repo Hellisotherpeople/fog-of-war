@@ -485,8 +485,14 @@ class InventoryScreen:
         if c == "e":
             return self.use(it, cell)
         if c == "l":
+            if cell["pane"] is not self.own:
+                self.say("Take it first before loading it.")
+                return
             return self.load(it)
         if c == "u":
+            if cell["pane"] is not self.own:
+                self.say("Take it first before unloading it.")
+                return
             return self.do_unload(it)
         if c == "c":
             return self.count(it)
@@ -570,7 +576,11 @@ class InventoryScreen:
             self.src_idx = cell["idx"]
             return
         if button == 3:
-            if cell.get("item") is not None and self.held is None:
+            if self.held is not None:
+                self.held = None
+                self.drag = False
+                return
+            if cell.get("item") is not None:
                 self.open_menu(cell["item"], cell)
             return
         if self.held is None and cell.get("item") is not None:
@@ -578,6 +588,13 @@ class InventoryScreen:
             self.drag = True
         elif self.held is not None:
             self._drop_held(cell)
+
+    def on_wheel(self, dy):
+        pane = self.own if self.focus == 0 or self.loot is None else self.loot
+        if dy < 0 and pane.more:
+            pane.page += 1
+        elif dy > 0 and pane.page > 0:
+            pane.page -= 1
 
     def on_release(self, tx, ty, button):
         if self.drag and self.held is not None:

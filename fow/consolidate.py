@@ -51,8 +51,10 @@ def begin(game, sq) -> None:
     rec["own"] = sorted({(x, y) for x, y, _c in dead})
     rec["foe"] = sorted({(x, y) for x, y, _c in enemies})
     men = [m for m in sq.members if m.active and not m.downed and m.vehicle is None]
-    # the sentry is the steadiest man
-    men.sort(key=lambda m: -m.morale)
+    # the sentry is the steadiest AI man (never pick the player as sole sentry when others can watch)
+    men.sort(key=lambda m: (1 if m.is_player else 0, -m.morale))
+    ai_men = [m for m in men if not m.is_player]
+    sentry_name = ai_men[0].last_name if ai_men else "someone"
     for i, m in enumerate(men):
         m.ai.pop("after", None)
         if i == 0 and len(men) > 2:
@@ -67,7 +69,7 @@ def begin(game, sq) -> None:
             m.ai["after"] = ("ammo", t + LENGTH)
     p = game.player
     if p is not None and sq is p.squad:
-        game.msg("The firing's died down. 'Get the wounded seen to. Top up. Tags off the dead. Wynn, watch "
+        game.msg(f"The firing's died down. 'Get the wounded seen to. Top up. Tags off the dead. {sentry_name}, watch "
                  "the front.' The section moves like tired men.", "info")
         from . import diary
         diary.entry(game, "lull", "The lull after it. Wounded, pouches, tags, and someone watching the hedge.")
@@ -183,9 +185,10 @@ def act(game, a, vis, sq) -> int | None:
         a.stance = 1 if a.stance == 0 else a.stance
         return 100
     if kind == "dress":
+        from . import medical as MED
         hurt = [o for o in game.near(a.x, a.y, 20, a.side)
-                if o.alive and o.downed and o.ai.get("carried_by") is None and o.ai.get("at_aid") is None
-                and o.body.bleed_rate() > 0.05]
+                if o.alive and o.ai.get("carried_by") is None and o.ai.get("at_aid") is None
+                and (o.downed or o.body.bleed_rate() > 0.05) and MED.can_help(game, a, o)]
         if not hurt:
             a.ai["after"] = ("ammo", t + 120)
             return None
@@ -193,7 +196,6 @@ def act(game, a, vis, sq) -> int | None:
         if max(abs(o.x - a.x), abs(o.y - a.y)) > 1:
             from .ai import path_step
             return path_step(game, a, o.x, o.y)
-        from . import medical as MED
         if MED.can_help(game, a, o):
             return MED.first_aid(game, a, o)
         a.ai["after"] = ("ammo", t + 120)
@@ -202,7 +204,7 @@ def act(game, a, vis, sq) -> int | None:
         bodies = [q for q in rec.get("own" if kind == "tags" else "foe", ())     # (found when the lull began)
                   if max(abs(q[0] - a.x), abs(q[1] - a.y)) <= 18 and _on_body(game, a, kind, *q) is not None]
         if not bodies:
-            a.ai["after"] = ("ammo", t + 120)
+            a.ai["after"] = ("watch", t + 120) if kind == "search" else ("ammo", t + 120)
             return None
         bx, by = min(bodies, key=lambda q: math.hypot(q[0] - a.x, q[1] - a.y))
         if max(abs(bx - a.x), abs(by - a.y)) > 1:
@@ -219,17 +221,12 @@ def act(game, a, vis, sq) -> int | None:
             a.ai["after"] = ("ammo", t + 120)                # one tag each: the rest are for the other men
         return 100
     if kind == "ammo":
-        from .ammo import spare_rounds
-        w = a.weapon
-        if w is None or spare_rounds(a, w) <= 0:
-            a.ai["after"] = (a.ai["after"][0], t + 60)
-            return None
+        from .ammo import hand_over, hand_over_possible
         for o in game.near(a.x, a.y, 8, a.side):
             if o is a or not o.active or o.downed or o.weapon is None:
                 continue
             if o.ammo_count(o.weapon) >= o.weapon.t.mag * 2:
                 continue
-            from .ammo import hand_over, hand_over_possible
             if not hand_over_possible(a, o.weapon):
                 continue                  # (nothing of his that fits that man's weapon)
             if max(abs(o.x - a.x), abs(o.y - a.y)) > 1:
@@ -237,7 +234,8 @@ def act(game, a, vis, sq) -> int | None:
                 return path_step(game, a, o.x, o.y)
             if hand_over(game, a, o, o.weapon, max_items=1):
                 return 120
-        a.ai["after"] = ("watch" if a is sq.members[0] else "search", t + 120)
+        has_foe = bool(rec.get("foe"))
+        a.ai["after"] = ("search" if (has_foe and a is not sq.members[0]) else "watch", t + 120)
         return None
     a.ai.pop("after", None)
     return None

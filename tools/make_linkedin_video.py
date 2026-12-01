@@ -114,18 +114,49 @@ class Capture:
         from fow.sprites import SpriteBank
         self.px = 36
         self.bank = SpriteBank()
-        tileset = self.bank.build(self.px)
-        self.ctx = tcod.context.new(width=WIDTH, height=MAP_HEIGHT, tileset=tileset)
+        self.tileset = self.bank.build(self.px)
+        self.ctx = tcod.context.new(width=WIDTH, height=MAP_HEIGHT, tileset=self.tileset)
         self.renderer = self.ctx.sdl_renderer
-        atlas = tcod.render.SDLTilesetAtlas(self.renderer, tileset)
-        self.renders = [tcod.render.SDLConsoleRender(atlas) for _ in range(8)]
+        self.atlas = tcod.render.SDLTilesetAtlas(self.renderer, self.tileset)
+        self.renders = []
+        self._loose = {}
+        self._loose_gen = 0
         self.cam = Camera()
         self.cam.configure(math.ceil(WIDTH / self.px) + 1,
                            math.ceil(MAP_HEIGHT / self.px) + 1)
         self.ui = SimpleNamespace(anim=4, mode="normal", cursor=None,
                                   hover=None, travel_dest=None)
 
+    def _draw_loose(self, items, ox, oy, mw, mh):
+        import numpy as np
+        import tcod.sdl.render
+        r = self.renderer
+        ts = self.tileset
+        gen = getattr(self.bank, "recycled", 0)
+        if gen != self._loose_gen:
+            self._loose.clear()
+            self._loose_gen = gen
+        for cp, x, y, rgba, ang, sc, piv in items:
+            tex = self._loose.get(cp)
+            if tex is None:
+                try:
+                    tex = r.upload_texture(np.ascontiguousarray(ts.get_tile(cp)))
+                    tex.blend_mode = tcod.sdl.render.BlendMode.BLEND
+                except Exception:
+                    tex = False
+                self._loose[cp] = tex
+            if not tex:
+                continue
+            tex.color_mod = rgba[:3]
+            tex.alpha_mod = rgba[3]
+            dw, dh = mw * sc, mh * sc
+            px = ox + (x + 0.5) * mw - dw * 0.5
+            py = oy + (y + 0.5) * mh - dh * 0.5
+            center = ((ox + piv[0] * mw) - px, (oy + piv[1] * mh) - py) if piv is not None else None
+            r.copy(tex, dest=(px, py, dw, dh), angle=ang, center=center)
+
     def frame(self, game, center, phase):
+        import tcod.render
         from PIL import Image
         from fow.render_sprites import draw_sprite_layers
         self.cam.set_float(center[0] - WIDTH / (2 * self.px),
@@ -135,14 +166,24 @@ class Capture:
         game.map.explored[:] = True
         layers = draw_sprite_layers(self.bank, game, self.cam, phase, self.ui)
         dx, dy = self.cam.frac()
+        ox, oy = -round(dx * self.px), -round(dy * self.px)
         r = self.renderer
         r.draw_color = (0, 0, 0, 255)
         r.clear()
+        loose = getattr(layers, "loose", None)
+        shift = getattr(layers, "shift", None) or {}
         # The last layer is the player's injury vignette; the observer has no HUD.
         for i, layer in enumerate(layers[:-1]):
-            r.copy(self.renders[i].render(layer),
-                   dest=(-round(dx * self.px), -round(dy * self.px),
-                         self.cam.vw * self.px, self.cam.vh * self.px))
+            while len(self.renders) <= i:
+                self.renders.append(tcod.render.SDLConsoleRender(self.atlas))
+            if layer is not None and (i == 0 or layer.ch.any() or layer.rgba["bg"][..., 3].any()):
+                sh = shift.get(i)
+                r.copy(self.renders[i].render(layer),
+                       dest=(ox + (int(sh[0] * self.px) if sh else 0),
+                             oy + (int(sh[1] * self.px) if sh else 0),
+                             self.cam.vw * self.px, self.cam.vh * self.px))
+            if loose and loose.get(i):
+                self._draw_loose(loose[i], ox, oy, self.px, self.px)
         r.present()
         return Image.fromarray(r.read_pixels()[:, :, :3])
 

@@ -41,9 +41,23 @@ def reinforce_tick(game) -> None:
         if vid is not None:
             heading[vid] = heading.get(vid, 0) + 1
     for v in game.vehicles:
-        if v.dead or v.abandoned or v.vt.crew < 2:
+        if v.dead or v.vt.crew < 2:
             continue
-        need = v.vt.crew - v.crew - heading.get(v.id, 0)
+        if v.ai.get("dismounted_until", -999) > t:
+            continue
+        if v.abandoned:
+            # Allow dismounted tank crews to reman quiet, salvageable, non-burning armed friendly vehicles
+            from . import vdamage as _VD
+            if v.burning or _VD.peek(v).get("burnt"):
+                continue
+            armed = (v.vt.main and _VD.state(v, "gun") > _VD.OUT and (v.ap + v.he) > 0) or \
+                (any(_VD.state(v, f"mg{i}") > _VD.OUT for i in range(len(v.vt.mgs or ()))) and v.mg_ammo > 0)
+            if not armed or any(e.side != v.side and e.active for e in game.near(v.x, v.y, 16)):
+                continue
+        # Hold the player's seat briefly after they step out so nobody immediately snatches it
+        reserved = 1 if (v.ai.get("player_tank") and p is not None and p.alive and p.vehicle is None and
+                         t - v.ai.get("player_left_turn", -999) < 90 and v.near(p.x, p.y) <= 20) else 0
+        need = v.vt.crew - v.crew - heading.get(v.id, 0) - reserved
         if need <= 0:
             continue
         is_player_v = p is not None and p.vehicle is v
@@ -71,7 +85,7 @@ def reinforce_tick(game) -> None:
             need -= 1
             if is_player_v:
                 game.msg(f"{a.rank_short} {a.last_name} runs over to fill an empty seat on your {v.vt.name}.", "info")
-        if need <= 0:
+        if need <= 0 or v.abandoned:
             continue
         # 2. Automatic trained rear replacement draft (more frequent for the player's tank/gun)
         cadence = 120 if is_player_v else 240
