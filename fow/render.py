@@ -191,7 +191,7 @@ def _view(con):
     return con.width, con.height
 
 
-def draw_map(con, game, cam, frame=0, going=False):
+def draw_map(con, game, cam, frame=0, going=False, danger=False, cover=False):
     m = game.map
     VW, VH = _view(con)
     x0, y0, ox, oy, w, h = view_window(m, cam, VW, VH)
@@ -279,6 +279,18 @@ def draw_map(con, game, cam, frame=0, going=False):
         ga = np.where(ga >= 0.5, 0.75, ga * 1.3)[..., None]      # the glyphs are small: tint the cell hard
         bg = bg * (1 - ga) + gcol * ga * 0.85
         fg = fg * (1 - ga * 0.3) + gcol * ga * 0.3
+    if danger:
+        from . import planview
+        hcol, ha = planview.heat(game, game.player.side, slice(x0, x0 + w), slice(y0, y0 + h))
+        ha = np.where(exp, ha, 0.0)[..., None]
+        bg = bg * (1 - ha * 0.85) + hcol * ha * 0.85
+        fg = fg * (1 - ha * 0.3) + hcol * ha * 0.3
+    if cover:
+        from . import planview
+        ccol, ca = planview.cover(game, slice(x0, x0 + w), slice(y0, y0 + h))
+        ca = np.where(exp, ca, 0.0)[..., None]
+        bg = bg * (1 - ca * 0.85) + ccol * ca * 0.85
+        fg = fg * (1 - ca * 0.3) + ccol * ca * 0.3
     unk = ~exp
     glyph[unk] = ord(" ")
     fg[unk] = 0
@@ -406,8 +418,14 @@ def draw_entities(con, game, cam, frame=0):
         elif a.downed:
             col = tuple(int(c * 0.6) for c in col)
             bg = (90, 0, 0)
+        elif a.body.burning:
+            col, bg = (255, 240, 120), (160, 45, 0)
+        elif a.suppression >= 65 and a is not p:
+            bg = (68, 46, 18) if a.side != p.side else (32, 42, 62)
         elif a.stance == 2 and a is not p:
             col = tuple(int(c * 0.8) for c in col)
+        if a is not p and a.side == p.side and a.role in ("medic", "surgeon") and a.state == "ok" and not a.downed:
+            ch = "+"
         if bg is None and a.side == p.side and game.__dict__.get("comrades"):
             from .comrades import cue_bg
             bg = cue_bg(game, a)                   # (the man waiting on you; the man doing something for you)
@@ -644,13 +662,17 @@ def draw_tactical_cues(con, game, cam):
                 if m.in_bounds(wx, wy) and cam.on_screen(wx, wy):
                     sx, sy = cam.to_text(wx, wy)
                     put(con, sx, sy, "·" if step < 4 else "+", (240, 210, 120))
-        # hull-down check: local hull cover or low rise immediately ahead along turret line
-        hull_cov = float(m.pos_cover[v.x, v.y]) if m.in_bounds(v.x, v.y) else 0.0
-        ahead_x, ahead_y = v.x + txv, v.y + tyv
-        ahead_cov = float(m.pos_cover[ahead_x, ahead_y]) if m.in_bounds(ahead_x, ahead_y) else 0.0
-        h_self = float(m.height[v.x, v.y]) if getattr(m, "height", None) is not None and m.in_bounds(v.x, v.y) else 0.0
-        h_ahead = float(m.height[ahead_x, ahead_y]) if getattr(m, "height", None) is not None and m.in_bounds(ahead_x, ahead_y) else h_self
-        hull_down = (hull_cov >= 25 or ahead_cov >= 30 or (h_ahead - h_self >= 0.4 and h_ahead - h_self <= 2.2))
+        elif not v.vt.turret and v.mount is not None:
+            # Fixed casemate / static gun firing arc bounds (±45 deg around hull facing)
+            for delta in (-1, 1):
+                ax_, ay_ = OCTANT_VEC[(int(v.facing) + delta) % 8]
+                for step in (3, 5):
+                    wx, wy = v.x + ax_ * step, v.y + ay_ * step
+                    if m.in_bounds(wx, wy) and cam.on_screen(wx, wy):
+                        sx, sy = cam.to_text(wx, wy)
+                        put(con, sx, sy, "·", (210, 180, 100))
+        from . import vdamage as _VD
+        hull_down = _VD.is_hull_down(game, v, v.x + txv * 2, v.y + tyv * 2)
         if hull_down:
             tag = " HULL-DOWN "
             con.print(1, H - 1, tag, fg=(165, 230, 155), bg=(20, 34, 22))
@@ -658,30 +680,52 @@ def draw_tactical_cues(con, game, cam):
             tag = " HULL EXPOSED "
             con.print(1, H - 1, tag, fg=(235, 180, 110), bg=(38, 24, 16))
 
-    # 3. Ghosted floor-below cues when upstairs (p.z > 0)
+    # 3. Ghosted floor-below / cellar cues and cross-storey actor elevation badges
     pz = getattr(p, "z", 0)
-    if pz > 0 and v is None:
+    if pz != 0 and v is None:
         b = m.building_at(p.x, p.y, pz)
         if b is not None:
             from . import floors
-            rx0, ry0, rx1, ry1 = b[0]
-            for gy in range(max(0, ry0), min(m.h, ry1 + 1)):
-                for gx in range(max(0, rx0), min(m.w, rx1 + 1)):
+            rx0, ry0, bw, bh = b[0]
+            for gy in range(max(0, ry0), min(m.h, ry0 + bh)):
+                for gx in range(max(0, rx0), min(m.w, rx0 + bw)):
                     if not m.explored[gx, gy] or not cam.on_screen(gx, gy):
                         continue
                     up = floors.tile_at(m, gx, gy, pz)
+                    uk = up.key if up is not None else ""
+                    if pz < 0:
+                        if uk in ("stairs", "trapdoor", "stairwell"):
+                            tx, ty = cam.to_text(gx, gy)
+                            put(con, tx, ty, "▲", (180, 215, 235))
+                        continue
                     dn = floors.tile_at(m, gx, gy, pz - 1)
                     if dn is None:
                         continue
-                    uk = up.key if up is not None else ""
                     dk = dn.key
-                    if uk in ("hole", "stairwell"):
+                    if uk in ("hole", "floor_hole", "floor_broken", "stairwell"):
                         tx, ty = cam.to_text(gx, gy)
                         put(con, tx, ty, "▼" if uk == "stairwell" else "○", (140, 175, 200))
                     elif pz == 1 and dk in ("door", "door_open", "stairs", "trapdoor") and uk not in ("upper_window", "loophole"):
                         tx, ty = cam.to_text(gx, gy)
                         if (gx, gy) != (p.x, p.y):
                             put(con, tx, ty, "▫" if dk.startswith("door") else "≡", (105, 125, 145))
+
+    # 4. Elevation badges for visible actors on a different storey (↑1, ↑2, ↓B) and ASCII flares
+    for a in game.actors:
+        az = getattr(a, "z", 0)
+        if az == pz or not a.alive or a.vehicle is not None or not cam.on_screen(a.x, a.y):
+            continue
+        if not player_can_see_actor(game, a):
+            continue
+        tx, ty = cam.to_text(a.x, a.y)
+        tag = f"↓B" if az < 0 else f"↑{az}" if az > pz else f"↓{az}" if az > 0 else "↓G"
+        if 0 <= tx < W - 2 and 0 <= ty - 1 < H:
+            con.print(tx, max(0, ty - 1), tag, fg=(240, 215, 130), bg=(28, 24, 16))
+    for fl in (game.map.lights or ()):
+        if len(fl) >= 4 and fl[3] > game.turn and fl[2] >= 18 and cam.on_screen(int(fl[0]), int(fl[1])):
+            tx, ty = cam.to_text(int(fl[0]), int(fl[1]))
+            if 0 <= tx < W and 0 <= ty < H:
+                put(con, tx, ty, "☼", (255, 250, 195))
 
 
 def draw_player_pointer(con, game, cam):
@@ -898,6 +942,7 @@ def _book(game):
 
 def draw_panel(con, game):
     p = game.player
+    game._objective_button = None
     VW, _VH = _view(con)
     SH = con.height
     x0 = VW
@@ -971,6 +1016,15 @@ def draw_panel(con, game):
         for line in textwrap.wrap(text, wdt):
             con.print(x, y, line, fg=col, bg=UI_BG)
             y += 1
+    from . import medevac as _MV
+    if b.bleed_rate() > 0.15 or game.__dict__.get("medevac") is not None or _MV.needs_medical_attention(game):
+        crit = _MV.critical_wounds(game) or b.bleed_rate() > 0.45
+        alert = ("MEDEVAC ACTIVE" if game.__dict__.get("medevac") is not None
+                 else "BLEEDING — B: dress  Y: medic" if b.bleed_rate() > 0.15
+                 else "CRITICAL — Seek aid  Y: medic")
+        con.print(x, y, alert[:wdt], fg=(255, 240, 235) if crit else (255, 210, 110),
+                  bg=(135, 24, 24) if crit else (62, 42, 16))
+        y += 1
     y += 1
     # stance and nerves
     st = {0: "Standing", 1: "Crouching", 2: "Prone"}[p.stance]
@@ -982,7 +1036,10 @@ def draw_panel(con, game):
     elif p.ai.get("groggy_until", 0) > 0:
         st += ", groggy"
     if p.vehicle is not None:
-        st = "Inside " + p.vehicle.vt.name
+        from .entities import riding
+        st = ("Riding on " if riding(p) else "Inside ") + p.vehicle.vt.name
+        if p.vehicle.burning:
+            st += " (ON FIRE!)"
     elif getattr(p, "z", 0):
         from .actions import floor_word
         st += " - " + floor_word(game, p)
@@ -1113,7 +1170,7 @@ def draw_panel(con, game):
             y += 1
             con.print(x, y, f"{ready}  [{v.ammo_choice.upper()}]", fg=(200, 220, 150), bg=UI_BG)
             y += 1
-            con.print(x, y, f"AP {v.ap}  HE {v.he}", fg=UI_DIM, bg=UI_BG)
+            con.print(x, y, f"AP {v.ap}  HE {v.he}" + (f"  SMK {v.smoke}" if v.smoke > 0 else ""), fg=UI_DIM, bg=UI_BG)
             y += 1
         from . import crew as C
         seat = C.player_seat(v)
@@ -1252,14 +1309,15 @@ def draw_panel(con, game):
         con.print(x, y, ("Section: " + ", ".join(bits))[:wdt], fg=(210, 185, 150), bg=UI_BG)
         y += 1
     # the section's own order, pinned: what they are doing, and how far there is to go
+    yb = SH - 2
     sq = p.squad
-    if sq is not None and sq.player_led:
+    if sq is not None and sq.player_led and y < yb - 1:
         q = sq.order
-        dist = (f"{max(abs(q.target[0] - p.x), abs(q.target[1] - p.y))} m"
+        dist = (f"{max(abs(q.target[0] - p.x), abs(q.target[1] - p.y)) * 2} m"
                 if q.target is not None else "")
         queued = len(sq.rep.get("queue") or [])
         pin = f"Section: {q.kind}" + (f" {dist}" if dist else "") + \
-              (f"  +{queued} queued" if queued else "") + ("  [Bksp: cancel]" if q.kind != "hold" else "")
+              (f"  +{queued} queued" if queued else "") + ("  [Bksp: cancel]" if q.kind not in ("hold", "follow") else "")
         con.print(x, y, pin[:wdt], fg=(220, 205, 150), bg=(42, 38, 24))
         y += 1
     # orders: the one you're on, and the others you hold (T: the orders book)
@@ -1267,41 +1325,60 @@ def draw_panel(con, game):
     from .orders import panel_text as order_summary
     order_text = (order_summary(game, book) if game.__dict__.get("domain", "land") == "land" and
                   not getattr(game, "renegade", False) else None) or game.player_orders
-    con.print(x, y, "Orders" + (f" ({len(book)})  T: all" if len(book) > 1 else ""), fg=UI_FRAME, bg=UI_BG)
-    y += 1
-    # (five lines: the task, the manoeuvre of the moment and your unit's part in the plan fit in them)
-    for line in textwrap.wrap(order_text or "None.", wdt)[:9 if game.__dict__.get("aboard") else 5]:
-        con.print(x, y, line, fg=(200, 190, 150), bg=UI_BG)
+    if y < yb - 1:
+        con.print(x, y, "Orders" + (f" ({len(book)})  T: all" if len(book) > 1 else ""), fg=UI_FRAME, bg=UI_BG)
         y += 1
+    gov = next((o for o in book if o.get("governing")), None)
+    med_gov = gov is not None and gov.get("key") in ("medical", "medevac")
+    order_col = (255, 130, 105) if med_gov else (200, 190, 150)
+    # (five lines: the task, the manoeuvre of the moment and your unit's part in the plan fit in them)
+    for line in textwrap.wrap(order_text or "None.", wdt)[:9 if game.__dict__.get("aboard") else 4]:
+        if y >= yb - 1:
+            break
+        con.print(x, y, line, fg=order_col, bg=UI_BG)
+        y += 1
+    _ETAG = {"medical": "MED", "company": "COY", "platoon": "PLT", "squad": "SQD", "battalion": "BN",
+             "hq": "HQ", "personal": "DUTY"}
     shown = order_text or ""
     more = [o for o in book if (o["text"] or "")[:30] not in shown][:2]
     for o in more:
-        who = o["who"].split(",")[0]
-        con.print(x, y, f"{o['status']}: {who}: {o['text']}"[:wdt],
-                  fg=(160, 150, 120) if o["deferred"] else (190, 200, 150), bg=UI_BG)
+        if y >= yb - 1:
+            break
+        tag = _ETAG.get(o.get("echelon", ""), "")
+        who = f"[{tag}]" if tag else o["who"].split(",")[0]
+        oc = (255, 130, 100) if o.get("key") in ("medical", "medevac") else \
+            (160, 150, 120) if o["deferred"] else (190, 200, 150)
+        con.print(x, y, f"{who} {o['text']}"[:wdt], fg=oc, bg=UI_BG)
         y += 1
     from .orders import ground_line
     at = ground_line(game)
-    if at:
+    if at and y < yb - 1:
         for line in textwrap.wrap(at, wdt)[:2]:
+            if y >= yb - 1:
+                break
             con.print(x, y, line, fg=(230, 220, 120), bg=UI_BG)
             y += 1
-    label = "[F7 Go to objective]"
-    con.print(x, y, label[:wdt], fg=(190, 235, 170), bg=(35, 52, 32))
-    game._objective_button = (x, y, min(wdt, len(label)))
-    y += 1
+    if y < yb - 1:
+        label = "[F7 Go to objective]"
+        con.print(x, y, label[:wdt], fg=(190, 235, 170), bg=(35, 52, 32))
+        game._objective_button = (x, y, min(wdt, len(label)))
+        y += 1
     hint = game.__dict__.get("_order_hint")
-    if hint:
+    if hint and y < yb - 1:
         for line in textwrap.wrap(hint, wdt)[:2]:
+            if y >= yb - 1:
+                break
             con.print(x, y, line, fg=(150, 200, 140), bg=UI_BG)
             y += 1
     ctx = game.__dict__.get("_ctx_hint")
-    if ctx:
-        for line in textwrap.wrap(ctx, wdt)[:3]:
+    if ctx and y < yb - 1:
+        for line in textwrap.wrap(ctx, wdt)[:2]:
+            if y >= yb - 1:
+                break
             con.print(x, y, line, fg=(140, 180, 210), bg=UI_BG)
             y += 1
     ptr = game.order_pointer()
-    if ptr is not None:
+    if ptr is not None and y < yb - 1:
         from .senses import OCTANTS, direction_word
         px, py = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
         dxo, dyo = ptr[0] - px, ptr[1] - py
@@ -1309,7 +1386,7 @@ def draw_panel(con, game):
         yd = int(round(math.hypot(dxo, dyo) * 2.2 / 50.0) * 50) or 50
         known = p.has_tool("map") or p.has_tool("compass")
         way = f"{direction_word(dxo, dyo, bearing)}, {yd} yards" if known else "the ordered direction"
-        if pics:
+        if pics and y + 2 <= yb:
             vx, vy = OCTANTS[bearing] if bearing is not None else (dxo, dyo)
             ang = math.degrees(math.atan2(vx, -vy)) % 360
             from .anim import settle                  # (a new bearing: the needle swings round and settles)
@@ -1322,40 +1399,49 @@ def draw_panel(con, game):
             con.print(x, y, f"{arrow_for(dxo, dyo, bearing)} {way}"[:wdt], fg=(245, 215, 110), bg=UI_BG)
             y += 1
         read = game.__dict__.get("_ground_read")
-        if read and y < SCREEN_H - 8:
+        if read and y < yb - 4:
             for line in textwrap.wrap(read, wdt)[:2]:
+                if y >= yb - 1:
+                    break
                 con.print(x, y, line, fg=(225, 170, 90), bg=UI_BG)
                 y += 1
-    y += 1
+    if y < yb - 1:
+        y += 1
     # command
     cmd = getattr(game, "command", None)
-    if cmd is not None and cmd.billet is not None and y < SCREEN_H - 8:
+    if cmd is not None and cmd.billet is not None and y < yb - 3:
         con.print(x, y, "Command", fg=UI_FRAME, bg=UI_BG)
         y += 1
         for line in textwrap.wrap(cmd.billet_title(game), wdt)[:2]:
+            if y >= yb - 1:
+                break
             con.print(x, y, line, fg=(200, 190, 150), bg=UI_BG)
             y += 1
-        n = len(cmd.chain_squads(game))
-        pend = len(cmd.pending)
-        con.print(x, y, (f"{n} unit{'s' if n != 1 else ''}" + (f", {pend} order{'s' if pend != 1 else ''} out"
-                                                              if pend else "") + "  (C)")[:wdt],
-                  fg=UI_DIM, bg=UI_BG)
-        y += 2
+        if y < yb - 1:
+            n = len(cmd.chain_squads(game))
+            pend = len(cmd.pending)
+            con.print(x, y, (f"{n} unit{'s' if n != 1 else ''}" + (f", {pend} order{'s' if pend != 1 else ''} out"
+                                                                  if pend else "") + "  (C)")[:wdt],
+                      fg=UI_DIM, bg=UI_BG)
+            y += 2
     # squad (only those you can see or hear nearby)
     sq = p.squad
-    if sq is not None and len(sq.members) > 1:
+    if sq is not None and len(sq.members) > 1 and y < yb - 2:
         con.print(x, y, "Squad", fg=UI_FRAME, bg=UI_BG)
         y += 1
         for mbr in sq.members:
-            if (mbr is p or y >= SCREEN_H - 3 or mbr.__dict__.get('_stream_dormant') or
+            if (mbr is p or y >= yb - 1 or mbr.__dict__.get('_stream_dormant') or
                     not game.map.in_bounds(mbr.x, mbr.y)):
                 continue
-            close = mbr.vehicle is None and mbr.alive and (
+            in_same = mbr.vehicle is not None and mbr.vehicle is p.vehicle
+            close = in_same or (mbr.vehicle is None and (
                 math.hypot(mbr.x - p.x, mbr.y - p.y) < 8 or
-                (game.map.visible[mbr.x, mbr.y] and math.hypot(mbr.x - p.x, mbr.y - p.y) < 40))
+                (game.map.visible[mbr.x, mbr.y] and math.hypot(mbr.x - p.x, mbr.y - p.y) < 40)))
             if not close:
                 continue
             if not mbr.alive:
+                if game.turn - getattr(mbr, "died_turn", game.turn) > 120:
+                    continue
                 col, st = (120, 40, 40), "dead"
             elif mbr.downed:
                 col, st = (240, 80, 80), "down!"
@@ -1408,6 +1494,9 @@ def draw_log(con, game, scroll=0):
         for i, line in enumerate(textwrap.wrap(txt, VW - 1 - lx) or [""]):
             lines.append((" " * int(round(new * 5)) + (line if i == 0 else "  " + line), col, mm.cat if i == 0 else None))
     scroll = max(0, min(scroll, max(0, len(lines) - (LOG_H - 1))))
+    if scroll > 0:
+        badge = f" ▲ +{scroll} older (wheel down / P: log) "
+        con.print(max(1, VW - len(badge) - 2), y0, badge[:max(0, VW - 2)], fg=(250, 215, 115), bg=(48, 38, 18))
     show = lines[max(0, len(lines) - (LOG_H - 1) - scroll): len(lines) - scroll if scroll else None]
     for i, (line, col, cat) in enumerate(show[-(LOG_H - 1):]):
         con.print(lx, y0 + 1 + i, line, fg=col, bg=(8, 8, 7))
@@ -1710,6 +1799,9 @@ def draw_line(con, game, cam, x0, y0, x1, y1, color_fn=None):
     pts = tcod.los.bresenham((x0, y0), (x1, y1))
     blocked = False
     m = game.map
+    p = game.player
+    pz = getattr(p, "z", 0) if p is not None else 0
+    high_sight = m.high() if (pz > 0 or (p is not None and p.vehicle is not None)) else m.see
     for i, (x, y) in enumerate(pts[1:], 1):
         x, y = int(x), int(y)
         if not cam.on_screen(x, y):
@@ -1717,15 +1809,25 @@ def draw_line(con, game, cam, x0, y0, x1, y1, color_fn=None):
         sx, sy = cam.to_screen(x, y)
         if not (0 <= sx < con.width and 0 <= sy < con.height):
             continue
-        if m.in_bounds(x, y) and not m.see[x, y]:
+        if m.in_bounds(x, y) and not high_sight[x, y]:
             blocked = True
-        col = (220, 60, 60) if blocked else ((230, 230, 120) if i < len(pts) - 1 else (255, 255, 255))
-        if m.in_bounds(x, y) and m.cover[x, y] > 40 and not blocked:
+        ff = False
+        if not blocked and i < len(pts) - 1 and p is not None and m.in_bounds(x, y):
+            fo = game.actor_at(x, y, pz)
+            fv = game.vehicle_at.get((x, y))
+            if (fo is not None and fo is not p and fo.alive and (fo.side == p.side or fo.ai.get("civilian"))
+                    and player_can_see_actor(game, fo)) or \
+                    (fv is not None and fv is not p.vehicle and not fv.dead and fv.side == p.side and m.visible[x, y]):
+                ff = True
+        col = (255, 70, 50) if ff else (220, 60, 60) if blocked else ((230, 230, 120) if i < len(pts) - 1 else (255, 255, 255))
+        if m.in_bounds(x, y) and m.cover[x, y] > 40 and not blocked and not ff:
             col = (240, 160, 60)
         ch = con.rgb["ch"][sx, sy] if i == len(pts) - 1 else ord("·") if con.rgb["ch"][sx, sy] in (ord(" "), ord("."), ord(","), ord("'"), ord("`")) else con.rgb["ch"][sx, sy]
         con.rgb["ch"][sx, sy] = ch
         con.rgb["fg"][sx, sy] = col
-        if i == len(pts) - 1:
+        if ff:
+            con.rgb["bg"][sx, sy] = (120, 26, 18)
+        elif i == len(pts) - 1:
             con.rgb["bg"][sx, sy] = (90, 70, 20)
     return blocked
 

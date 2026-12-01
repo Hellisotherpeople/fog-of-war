@@ -883,7 +883,7 @@ def held_up(game, plan, squads, main) -> None:
         if sq.player_led or getattr(sq.order, "src", "ai") == "player" or sq.strength() < 3:
             continue
         sq.rep.pop("intent", None)                # "Again!" - and they are given the same order
-        sq.morale -= 6
+        sq.morale = max(0.0, sq.morale - 6)
         verdict(game, sq, -3.0)
     plan["again"] = plan.get("again", 0) + 1
     plan.setdefault("log", []).append((t, "The attack is to be renewed at once, on the same axis."))

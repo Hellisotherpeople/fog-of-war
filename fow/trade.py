@@ -53,13 +53,21 @@ def find(game, role, sup):
             if o.body.bleed_rate() > 0.4:
                 continue
             return "evac", o.id, dict(need=1)
+    # a bleeding comrade who needs first aid right now
+    if "help" in kinds:
+        for o in game.near(p.x, p.y, 14, p.side):
+            if o is p or not o.alive or o.state != "ok" or o.vehicle is not None or o.z != p.z:
+                continue
+            if o.body.bleed_rate() > 0.3 and MED.can_help(game, p, o):
+                return "help", o.id, {}
     # empty pouches, and the aid post has stock
     if "restock" in kinds and _medical(p) < 2:
         post = MED.nearest_aid(game, p)
         if post is not None and max(abs(post[0] - p.x), abs(post[1] - p.y)) <= 30:
             return "restock", (post[0], post[1]), {}
-    # wire
-    if "wire" in kinds and p.has_tool("wirecutters"):
+    # wire (only when not digging in or defending — never cut your own defensive wire)
+    defending = p.squad is not None and p.squad.order.kind in ("defend", "dig")
+    if "wire" in kinds and not defending and p.has_tool("wirecutters"):
         from . import tiles as T
         m = game.map
         best = None
@@ -73,18 +81,34 @@ def find(game, role, sup):
                     best = (d, x, y)
         if best is not None:
             return "wire", best[1:], {}
-    # a charge, on something worth it
+    # a charge, on something worth it (never demolish a friendly bunker)
     if "charge" in kinds and p.find(lambda i: i.t.kind == "explosive") is not None:
         for e in game.seen_enemies(14):
             if getattr(e, "vt", None) is not None and not e.dead:
                 return "charge", (e.x, e.y), dict(vid=e.id)
-        from . import tiles as T
-        m = game.map
-        for dx in range(-14, 15):
-            for dy in range(-14, 15):
-                x, y = p.x + dx, p.y + dy
-                if m.in_bounds(x, y) and "bunker" in T.DEFS[int(m.t[x, y])].key:
-                    return "charge", (x, y), {}
+        if not defending:
+            from . import tiles as T
+            m = game.map
+            own_bunkers = [(r["x"], r["y"]) for r in getattr(m, "gen_positions", ())
+                           if r.get("side") == p.side and "bunker" in str(r.get("kind", ""))]
+            for dx in range(-14, 15):
+                for dy in range(-14, 15):
+                    x, y = p.x + dx, p.y + dy
+                    if m.in_bounds(x, y) and "bunker" in T.DEFS[int(m.t[x, y])].key:
+                        if any(abs(x - bx) <= 3 and abs(y - by) <= 3 for bx, by in own_bunkers):
+                            continue
+                        return "charge", (x, y), {}
+    # thrown track or broken wheel for tank crew / motor sergeants
+    if "track" in kinds:
+        from . import maintenance as MT
+        cands = [p.vehicle] if p.vehicle is not None else []
+        cands += [v for v in game.vehicles if v is not p.vehicle and v.side == p.side and not v.dead and not v.abandoned]
+        for v in cands:
+            if v is None or v.dead or v.abandoned or v.near(p.x, p.y) > 20:
+                continue
+            jobs = [j for j in MT.repairs(v) if j in ("tracks", "wheels")]
+            if jobs:
+                return "track", (v.x, v.y), dict(vid=v.id, job=jobs[0])
     # a broken vehicle, and this man's the fitter
     if "recover" in kinds:
         from . import maintenance as MT
@@ -127,6 +151,10 @@ def check(game, t) -> bool:
         if a is None or not a.alive:
             return bool(t.get("tried"))
         return a.ai.get("at_aid") is not None or a.ai.get("carried_by") is not None
+    if k == "help":
+        from . import medical as MED
+        a = _actor(game, tgt)
+        return a is None or not a.alive or a.body.bleed_rate() < 0.2 or not MED.can_help(game, p, a)
     if k == "restock":
         return _medical(p) >= 3
     if k == "wire":
@@ -138,7 +166,7 @@ def check(game, t) -> bool:
                        for dx in (-1, 0, 1) for dy in (-1, 0, 1))
     if k == "charge":
         return p.ai.get("last_charge", -1) >= t["issued"]
-    if k == "recover":
+    if k in ("recover", "track"):
         from . import maintenance as MT
         v = next((v for v in game.vehicles if v.id == t.get("vid")), None)
         if v is None or v.dead or v.abandoned:

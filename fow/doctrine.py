@@ -97,7 +97,7 @@ DRILLS = {
         radius=4),
     # ------------------------------------------------------------------ others
     "infiltration": dict(
-        label="Infiltration", verb="Shin'nyū", nation=("japan",), grade=0, lead=4.5, kind="attack",
+        label="Infiltration", verb="Shin'nyū", nation=("japan",), grade=0, lead=4.5, kind="flank",
         blurb="Small parties through the gaps, in the dark and the dead ground; avoid the strongpoints.",
         mods=dict(infiltrate=True, exposure=1.4), phrase="o_infiltration", target=True, radius=8,
         ground=("night", "cover")),

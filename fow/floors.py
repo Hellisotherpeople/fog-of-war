@@ -263,7 +263,7 @@ def fall(game, a, from_z=None):
     if z <= 0:
         return
     old_z = z
-    dz = 0
+    dz = 1
     nz = z - 1
     while nz > 0 and not floor_under(m, a.x, a.y, nz):      # (down until there is something to land on)
         nz -= 1
@@ -323,9 +323,10 @@ def tick(game):
             fall(game, a)
             continue
         if m.fire[a.x, a.y] > 0 or m.tile(a.x, a.y).key in ("rubble_heavy", "rubble"):
-            if z > 0 and (m.fire[a.x, a.y] > 0 or d.hp <= 0):
+            if z > 0:
                 # a burning or shelled floor gives way under him
                 if game.rng.random() < 0.35:
+                    set_at(m, a.x, a.y, z, "floor_hole")
                     fall(game, a)
 
 
@@ -510,17 +511,18 @@ def los_clear(game, v, t) -> bool:
         return max(abs(v.x - st[0]), abs(v.y - st[1])) <= 2 and \
             max(abs(t.x - st[0]), abs(t.y - st[1])) <= 2
     # from height: over the ground clutter, but not through another building's walls
-    own = open_top(game, v) if v.z > 0 else None
+    own_v = open_top(game, v) if v.z > 0 else None
+    own_t = open_top(game, t) if t.z > 0 else None
     dx, dy = t.x - v.x, t.y - v.y
     n = max(abs(dx), abs(dy))
     for i in range(1, n):
         x = round(v.x + dx * i / n)
         y = round(v.y + dy * i / n)
-        if own is not None and inside(own, x, y):
-            continue                              # over the battlements: your own walls don't block you
+        if (own_v is not None and inside(own_v, x, y)) or (own_t is not None and inside(own_t, x, y)):
+            continue                              # over the battlements: open-top walls don't block sight either way
         d = m.tile(x, y)
         if v.z > t.z:
-            if d.key.startswith("wall") or d.see is False or d.tall and d.cover >= 90:
+            if d.key.startswith("wall") or (not d.see and d.tall) or (d.tall and d.cover >= 90):
                 return False
         else:
             if not d.see and d.tall:
@@ -649,7 +651,7 @@ def ai_act(game, a, vis, sq):
                 squad_up = sq is not None and any(o is not a and o.alive and o.z > 0 for o in sq.members)
                 if (hold and a.suppression < 60 and game.rng.random() < 0.3) or \
                         (moving and squad_up and game.rng.random() < 0.5) or \
-                        ((a.suppression > 55 or m.fire[a.x, a.y] > 0) and game.rng.random() < 0.35):
+                        (a.suppression > 55 and m.fire[a.x, a.y] == 0 and game.rng.random() < 0.35):
                     return A.climb(game, a, 1)
         d = m.tile(a.x, a.y)
     else:
@@ -686,7 +688,7 @@ def ai_act(game, a, vis, sq):
                     return c
             if d.key == "stairwell":
                 return A.climb(game, a, -1)
-            if st is None and z == 1:
+            if st is None and z >= 1:
                 # the stairs are gone: over a sill and drop
                 if d.key in ("upper_window", "upper_window_broken"):
                     return A.climb(game, a, -1)

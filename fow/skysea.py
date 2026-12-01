@@ -546,6 +546,7 @@ class SkySea:
                 if d < 1.5 and p.alt <= 150 and p.kmh <= 320:
                     from .weather import flight_factor
                     if flight_factor(self.game) < .2:
+                        p.ai.pop("landing_assist", None)
                         p.hdg = (p.hdg + 12) % 360
                         p.pitch = 0
                         return                  # hold above the field/deck until it can receive us
@@ -675,7 +676,9 @@ class SkySea:
             return "He's outside your arc."
         if d > t[4] + 1:
             return "Out of range - wait for him."
-        c["ammo"] -= t[5]
+        if c["ammo"] <= 0:
+            return "Out of ammunition."
+        c["ammo"] = max(0, c["ammo"] - t[5])
         rv = abs(angdiff(p.hdg, tgt.hdg))
         defl = 1.0 if rv < 30 or rv > 150 else 0.55
         pr = 0.28 * (1 - d / (t[4] + 1.5)) * defl * (0.6 + self.game.player.skill * 0.07)
@@ -751,14 +754,22 @@ class SkySea:
         from .combat import hit_actor
         g = self.game
         part = self.rng().choice(("torso", "l_arm", "r_arm", "l_leg", "head"))
-        hit_actor(g, g.player, amt * 0.5, "fragment", None, "cannon fire in the cockpit")
+        hit_actor(g, g.player, amt * 0.5, "fragment", None, "cannon fire in the cockpit", part=part)
         g.msg("Something smashes into the cockpit - you're hit!", "hurt")
+        if not g.player.alive or g.player.body.dead:
+            self.over = "dead"
 
     def _down(self, p, how):
         rng = self.rng()
         if p.state != "flying":
             return
         p.state = "down"
+        if not getattr(p, "_doomed", False) and p.last_hit_by is not None:
+            p._doomed = True
+            src = self.entity(p.last_hit_by)
+            if src is not None and hasattr(src, "kills"):
+                src.kills += 1
+                self._victory(src, p)
         self.add_effect("explosion", p.x, p.y, 3)
         if p.player:
             self.game.msg(f"Your {p.name} {how}.", "death")
@@ -1058,7 +1069,7 @@ class SkySea:
         if role in ("line", "screen", "escort") and ldr is not None and ldr.alive:
             ox, oy = s.ai.get("offset", (0, 2))
             h = math.radians(ldr.hdg)
-            rx = ox * math.cos(h) - oy * math.sin(h) * -1
+            rx = ox * math.cos(h) - oy * math.sin(h)
             ry = ox * math.sin(h) + oy * math.cos(h)
             tx, ty = ldr.x + rx, ldr.y + ry
             d = math.hypot(tx - s.x, ty - s.y)
@@ -1104,6 +1115,10 @@ class SkySea:
             self._captain(s, enemies)
         if s.cls in ("cv", "cve") and s.air:
             self._carrier_ops(s, enemies)
+        if s.target is not None:
+            cur_tgt = self.entity(-s.target)
+            if not isinstance(cur_tgt, Ship) or not cur_tgt.alive or not self._seen_by(s, cur_tgt):
+                s.target = None
         if role != "sub" and enemies and s.target is None:
             s.target = min(enemies, key=lambda e: math.hypot(e.x - s.x, e.y - s.y)).id
 

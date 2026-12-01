@@ -494,6 +494,9 @@ def carry_out(game, plan, squads, held):
         post = idx.get(plan["posts"].get(_head(plan, sq.id)))
         if role is None or sq.player_led or getattr(sq.order, "src", "ai") == "player":
             continue                                # (the player is told his part; he gives his own orders)
+        if sq.rep.get("probe", 0) > game.turn or (sq.order.kind == "move" and sq.rep.get("relieved", 0) > game.turn):
+            done.add(sq.id)                         # keep its role in the plan, but don't cancel its probe/relief order
+            continue
         if plan["posture"] in ("attack", "meeting"):
             tgt = {"main": main_i, "support": main_i, "fix": fix_i if fix_i is not None else main_i}.get(role)
             if tgt is not None and held.get(ob_key(game.map.objectives[tgt])):
@@ -503,7 +506,7 @@ def carry_out(game, plan, squads, held):
                     role, "press" if plan["scheme"] == "concentrated" else "normal"))
             elif role == "reserve" and plan["reserve_at"] is not None:
                 _order(game, sq, "defend", target=to_local(game, plan["reserve_at"]), mission="reserve",
-                       freedom="restricted")
+                       freedom="bounded")
             elif role == "hold" and post is not None:
                 _order(game, sq, "defend", post)
             else:
@@ -515,7 +518,7 @@ def carry_out(game, plan, squads, held):
                 _order(game, sq, "defend", post if post is not None else main_i)
             elif role == "reserve" and plan["reserve_at"] is not None:
                 _order(game, sq, "defend", target=to_local(game, plan["reserve_at"]), mission="reserve",
-                       freedom="restricted")
+                       freedom="bounded")
             elif role == "counter" and idx.get(plan["counter"]) is not None:
                 _order(game, sq, "attack", idx[plan["counter"]], risk="press")
             else:
@@ -567,7 +570,8 @@ def _attack_progress(game, plan, squads, held, idx):
         return
     # the main effort has stopped: the reserve goes in where it's held up
     main = [sq for sq in squads if plan["roles"].get(sq.id) == "main"]
-    stopped = bool(main) and all(sq.rep.get("intent", {}).get("halted") or sq.morale < 25 for sq in main)
+    stalled_n = sum(1 for sq in main if sq.rep.get("intent", {}).get("halted") or sq.morale < 25)
+    stopped = bool(main) and stalled_n * 2 >= len(main)
     from . import judgement as J
     if not stopped:
         plan.pop("held_since", None)
@@ -582,6 +586,9 @@ def _attack_progress(game, plan, squads, held, idx):
                     g["role"] = "main"
                     for sid in g["ids"]:
                         plan["roles"][sid] = "main"
+                        for sq in squads:
+                            if sq.id == sid:
+                                sq.rep.pop("probe", None)
                 _news(game, plan, f"The attack on {_name(game, idx, plan['main'])} is held up. "
                                   f"The reserve is committed.")
 
@@ -647,9 +654,9 @@ def _defence_progress(game, plan, squads, held, idx):
             continue
         res = [g for g in plan["groups"].values() if g["role"] == "reserve"]
         ours = sum(sq.strength() for sq in squads if any(sq.id in g["ids"] for g in res))
-        from .judgement import counter_odds
+        from .opponent import counter_need
         if res and ours >= max(1.0, _enemy_near(game, side, game.map.objectives[idx[k]])) * \
-                counter_odds(game, side, 1.2):
+                counter_need(game, side):
             plan["counter"] = k
             for g in res:
                 g["role"] = "counter"

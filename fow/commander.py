@@ -93,8 +93,6 @@ def commander_update(game, side: str):
     observers = game.near_people_many([(o.x, o.y, o.radius + 6) for o in objs])
     owners = {i: objective_owner(game, side, i, observers[i]) for i in range(len(objs))}
     enemy = other_side(side)
-    from .opponent import tick as opponent_tick
-    opponent_tick(game, side, squads, owners)
     attacker = game.attacker
     my_str = sum(sq.strength() for sq in squads)
     en_str = sum(c.threat for c in game.brains[side].live_contacts(120, False))
@@ -164,8 +162,12 @@ def commander_update(game, side: str):
     told = [p.squad] if p is not None and p.squad is not None and p.squad.side == side and p.squad.player_led \
         and p.squad.kind not in ("staff", "rear", "aid", "supply") and not game.command.billet else []
     planned = plan_update(game, side, [sq for sq in free if sq.kind != "hq"], owners, told)
+    from .opponent import tick as opponent_tick
+    opponent_tick(game, side, squads, owners)
     for sq in free:
         if sq.id in planned:
+            continue
+        if sq.rep.get("probe", 0) > game.turn or (sq.order.kind == "move" and sq.rep.get("relieved", 0) > game.turn):
             continue
         anc = sq.anchor()
         o = sq.order

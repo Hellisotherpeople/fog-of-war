@@ -31,11 +31,12 @@ def ambient(game) -> float:
 def insulation(a) -> float:
     """How warm the clothes are (1 = a wool uniform)."""
     ins = 1.0
-    body = a.invent.slots.get("body") if hasattr(a, "invent") else None
+    slots = a.invent.slots if hasattr(a, "invent") else {}
+    body = slots.get("body")
     if body is not None:
         ins += (body.t.get("warmth", 0) * 0.8 or 0.3) * body.condition
-    for it in a.inv:
-        if it.t.kind == "armor" and it.t.get("warmth") and it is not body:
+    for it in slots.values():
+        if it is not None and it is not body and it.t.kind == "armor" and it.t.get("warmth"):
             ins += it.t.warmth * 0.25 * it.condition
     if a.helmet is not None:
         ins += 0.1 * a.helmet.condition
@@ -44,11 +45,12 @@ def insulation(a) -> float:
 
 def feels_like(game, a) -> float:
     from .weather import exposure, state, sheltered
+    from .entities import riding
     m = game.map
     t = ambient(game)
     if t < 15:
         t -= state(game)["wind"] * .45 * exposure(game, a)
-    if a.vehicle is not None:
+    if a.vehicle is not None and not riding(a):
         vt = a.vehicle.vt
         if not vt.open_top and not vt.static and vt.vtype not in ("wagon", "lc"):
             if t < 15:

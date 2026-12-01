@@ -818,7 +818,7 @@ class Animator:
             # each gun has its own voice: the burst and the beat come from the weapon in his hands
             wt = shooter.weapon.t if shooter is not None and shooter.weapon is not None else None
             n = max(2, min(6, int(getattr(wt, "burst", 4) or 4)))
-            gap = max(0.035, min(0.15, (getattr(wt, "shot", 60) or 60) / 100.0 * 0.11))
+            gap = max(0.035, min(0.15, (getattr(wt, "shot_cost", None) or getattr(wt, "shot", None) or 60) / 100.0 * 0.11))
         speed = 26.0 if rocket else 70.0
         flight = max(0.07, min(0.45, dist / speed))
         seed = x0 * 31 + y0 * 17 + x1 * 7 + y1 + int(e.get("t", 0)) * 3

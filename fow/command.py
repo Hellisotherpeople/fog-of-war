@@ -1181,6 +1181,8 @@ class CommandState:
                 game.msg(f"{unit_label(sq)} is running. Nobody's listening.", "warn")
             return False
         # how the leader hears it: a shifted reference, a better way, or an argument (friction.py)
+        if t - self.refused.get(sq.id, -999) <= 120:
+            job["_insisted"] = True
         from .friction import receive as _receive
         if not _receive(game, sq, job):
             line = job.get("friction")
@@ -1204,7 +1206,7 @@ class CommandState:
                 return False
             if t - last <= 120:
                 for m in sq.members:
-                    m.morale -= 6
+                    m.morale = max(0.0, m.morale - 6)
         if kind in ("mission", "appointment", "reassign"):
             from .intent import administer
             if not administer(game, sq, kind, job.get("payload") or {}):
@@ -1300,6 +1302,8 @@ class CommandState:
         elif mod.get("infiltrate") and o.target is not None:
             sq.flank_target = o.target
             sq.state = "flank"
+            from . import maneuver
+            maneuver.bind(game, sq, o.target, sq.__dict__.get("rep", {}).pop("flank_side", None))
         elif mod.get("watch"):
             sq.arrived = True
             sq.state = "hold"

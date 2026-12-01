@@ -164,12 +164,12 @@ def block(con, it, x, y, w, h, sel=False, layer="over", tag=None, label=True):
     key = key_of(it) if icons.on() else None
     if key is not None:
         base = tuple(int(c * 0.55) for c in base)       # (a pouch, a pocket: the thing itself on it)
-    bg = tuple(min(255, int(c * 1.5)) + (18 if key else 0) for c in base) if sel else base
+    bg = tuple(min(255, int(c * 1.5) + (18 if key else 0)) for c in base) if sel else base
     con.draw_rect(x, y, w, h, ord(" "), bg=bg)
     if label:
         lab = label_for(it)
         lab_col = (240, 235, 215) if key is None else bg
-        if it.t.kind == "gun":
+        if it.t.kind == "gun" and key is None:
             lab_col = quality.color(it.t)
         lines = textwrap.wrap(lab, max(1, w)) or [lab]
         for k, line in enumerate(lines[: max(1, h - (1 if h > 1 else 0))]):
@@ -214,7 +214,7 @@ def stacks(items) -> list:
         if n == 1:
             res.append((it, tag_for(it), total))
         elif it.t.kind == "mag":
-            res.append((it, f"{n}x{it.loaded}", n))      # (three magazines of thirty)
+            res.append((it, f"{n}x{getattr(it, 'loaded', it.t.mag)}", n))      # (three magazines of thirty)
         else:
             res.append((it, f"x{total}", total))
     return res

@@ -43,10 +43,8 @@ def draw(con, ps):
         if o.kind in ("move", "attack", "assault", "flank", "probe", "suppress", "ambush", "dig",
                       "defend", "hold", "follow", "resupply"):
             _area(heat, tgt, r, cam, 2 if o.kind in ("defend", "hold", "ambush", "suppress") else 1)
-        # its line
-        _line(con, cam, anchor, tgt, col, stale)
         # what its fire covers: a cone toward the enemy side of its order
-        if o.kind in FIRE_KINDS:
+        if (o.drill or o.kind) in FIRE_KINDS:
             _cone(heat, anchor, tgt, cam, col)
         labels.append((tgt, anchor, sq, o, col, stale))
     # the heat first, under the pencil.  (The trace is drawn on the text over the ground, and a tile of ground
@@ -59,17 +57,21 @@ def draw(con, ps):
                 n = heat.get(cam.world_at(sx + 0.5, sy + 0.5))
                 if n:
                     con.print(sx, sy, HATCH[min(3, n // 2)], fg=COL[min(4, n)])
-    # then units, areas and names
+    # then advance lines, units, areas and names (on top of the heat)
     for tgt, anchor, sq, o, col, stale in labels:
+        _line(con, cam, anchor, tgt, col, stale)
         if cam.on_screen(*tgt):
             _ring(con, cam, tgt, max(2, int(o.radius)), col)
             tx, ty = cam.to_text(*tgt)
             name = (sq.short or sq.name)[:5]
             tail = "?" if stale else ""
-            con.print(tx, ty, f"[{name}{tail}]", fg=(18, 18, 14), bg=col)
+            tag = f"[{name}{tail}]"
+            if 0 <= tx < vw and 0 <= ty < vh:
+                con.print(tx, ty, tag[:max(0, vw - tx)], fg=(18, 18, 14), bg=col)
         if cam.on_screen(*anchor):
             ax, ay = cam.to_text(*anchor)
-            con.print(ax, ay, _sym(o), fg=col)
+            if 0 <= ax < vw and 0 <= ay < vh:
+                con.print(ax, ay, _sym(o), fg=col)
     if not units:
         con.print(2, 2, "No units under your hand.", fg=UI_DIM)
 

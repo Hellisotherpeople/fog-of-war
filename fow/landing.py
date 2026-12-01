@@ -1007,9 +1007,7 @@ def _unload(game, L, v) -> int:
             return 100
     if v.passengers and game.turn - st.get("ramp", 0) < 90:
         return 100
-    if not v.passengers or all(p.is_player for p in v.passengers):
-        if v.passengers:
-            return 100                                # (you are still aboard: she waits for you)
+    if not v.passengers or (all(p.is_player for p in v.passengers) and game.turn - st.get("ramp", 0) >= 90):
         st["lc"] = "retract"
         st["retract_at"] = game.turn + 6
         for sq in [q for q in game.squads if v in q.vehicles and q.members]:
@@ -1823,8 +1821,9 @@ def strategic_tick(game):
         s["vehicles"] = sum(n for k, n in got.items() if k in VEHICLE_UNITS)
         L.landed["men"] += s["men"]
         L.landed["vehicles"] += s["vehicles"]
-        if s["extra"] == "supply" and L.dump is None:
-            L.dump = (L.lanes[len(L.lanes) // 2]["lat"], L.lanes[0]["d_dry"] + 6)
+        if s["extra"] == "supply" and L.dump is None and L.lanes:
+            mid = L.lanes[len(L.lanes) // 2]
+            L.dump = (mid["lat"], mid["d_dry"] + 6)
         if got:
             land = game.__dict__.get("landscape")
             if land is not None and L.sec in getattr(st, "materialized", ()):

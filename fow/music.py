@@ -149,6 +149,8 @@ class MusicDirector:
         if changed:
             prev = self.ctx
             self.ctx = ctx
+            if prev in ("death", "memorial") and ctx != prev:
+                self.played_once = {k for k in self.played_once if k[0] != prev}
             keep = prev in ("title", "briefing") and ctx in ("title", "briefing") and self.source is not None and \
                 (ctx == "title" or self.track is not None and nation in self.track.nations)
             if not keep:

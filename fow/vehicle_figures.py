@@ -127,7 +127,7 @@ def occupants(v, climate="summer", turn=0):
                   frame=v.turret if vt.turret else hull, scale=.55, tanker=True)
 
     passengers = [a for a in v.passengers if a.alive and a.vehicle is v]
-    riders = not vt.seats and vt.vtype in ("tank", "td", "spg")
+    riders = not vt.seats and vt.vtype in ("tank", "ltank", "td", "spg")
     if passengers and (exposed or riders):
         rows = max(1, math.ceil(max(len(passengers), vt.seats if not riders else 6) / 2))
         for i, actor in enumerate(passengers):
@@ -137,16 +137,19 @@ def occupants(v, climate="summer", turn=0):
                 x = -.4 * length + row * .16 * length
                 y = side * .29 * width
                 scale = .6
+                hdg = 2 if side > 0 else 6
             elif vc == "car":
                 x = .2 * length if i == 0 else -.2 * length
                 y = .22 * width if i == 0 else side * .22 * width
                 scale = .52
+                hdg = 0
             else:
                 start, end = (-.3, .32) if vc in ("lc", "amtrac") else (-.37, -.02)
                 x = (start + (end - start) * row / max(1, rows - 1)) * length
                 y = side * .24 * width
                 scale = .48 if width == 1 else .57
-            place(x, y, "seated", actor, heading=2 if side > 0 else 6, scale=scale)
+                hdg = 2 if side > 0 else 6
+            place(x, y, "seated", actor, heading=hdg, scale=scale)
     return tuple(out)
 
 
@@ -195,7 +198,10 @@ def paint_person(spec):
     if helmet == "bare":
         c.ellipse((hx - 10, hy - 9, hx + 7, hy + 9), fill=(hair or (77, 59, 43)) + (255,), outline=edge, width=2)
     else:
-        _helmet(c, "cap" if helmet in ("tanker", "peaked") else helmet, helm, hx, hy, 11)
+        hc = Canvas()
+        _helmet(hc, "cap" if helmet in ("tanker", "peaked") else helmet, helm, 32, 32, 11)
+        himg = hc.img.rotate(-90, resample=Image.Resampling.BICUBIC)
+        c.img.alpha_composite(himg, (hx - 32, hy - 32))
     img = c.img.resize((round(M * spec.scale), round(M * spec.scale)), Image.Resampling.LANCZOS)
     return img.rotate(spec.facing * 45, resample=Image.Resampling.BICUBIC, expand=True)
 

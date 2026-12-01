@@ -60,6 +60,11 @@ def can(game, a) -> tuple[bool, str]:
         return False, "out cold"
     if a.suppression > 30:
         return False, "under fire"
+    temp = getattr(a.body, "temp", 37.0)
+    if temp < 35.4:
+        return False, "too cold to sleep"
+    if temp > 40.2:
+        return False, "feverish"
     seen = (game.seen_enemies(12) or ()) if a.is_player else (getattr(a, "visible", ()) or ())
     if any(o.side != a.side and math.hypot(o.x - a.x, o.y - a.y) <= 8 for o in seen):
         return False, "the enemy's too close"
@@ -156,9 +161,10 @@ def act(game, a) -> int:
         a.ai.pop("wake")
         wake(game, a, "shake")
         return 100
-    # the cold
-    if getattr(b, "temp", 37.0) < 35.2 and game.turn % 30 == 0:
-        wake(game, a, "cold")
+    # the cold or fever
+    temp = getattr(b, "temp", 37.0)
+    if (temp < 35.2 or temp > 40.5) and game.turn % 30 == 0:
+        wake(game, a, "cold" if temp < 35.2 else "heat")
         return 100
     # depth
     if st["stage"] < DEEP and t - st["entered"] >= STAGE_SECS[st["stage"]]:

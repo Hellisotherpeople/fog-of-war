@@ -1974,12 +1974,14 @@ class SpriteBank:
     def build(self, size: int):
         with self.lock:
             self.size = size
-            ts = self.tilesets.get(size)
+            ts = self.tilesets.pop(size, None)
             if ts is None:
+                while len(self.tilesets) >= 3:
+                    self.tilesets.pop(next(iter(self.tilesets)))
                 ts = tcod.tileset.Tileset(size, size)
                 for cp, arr in self.master.items():
                     ts[cp] = self._scale(arr, size)
-                self.tilesets[size] = ts
+            self.tilesets[size] = ts
             self.tileset = ts
             return ts
 
@@ -2035,6 +2037,7 @@ class SpriteBank:
                 for size, ts in self.tilesets.items():
                     ts[cp] = self._scale(arr, size)
                 self.recycled += 1
+                self.__dict__.setdefault("recycled_cps", set()).add(cp)
             else:
                 cp = self._get(("fig",) + key, lambda: paint_figure(key))
             lru[key] = cp

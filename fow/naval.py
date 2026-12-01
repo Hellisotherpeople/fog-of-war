@@ -231,7 +231,7 @@ def port_tick(game, ship):
         for d in ab["decks"].values():
             for v in d.vehicles:
                 if v.ai.get("mount"):
-                    v.he = 120 if "20" in v.vt.name else 48
+                    v.he = 120 if v.vt.main in ("20mm_flak", "20mm_jp", "20mm_breda") else 48
         game.msg("The last ammunition lighter pulls away: magazines, torpedoes and ready lockers full"
                  + (", and replacement aircraft flown aboard." if st.get("air") else "."), "info")
     if t < r["repair"]:
@@ -449,13 +449,14 @@ def return_aboard(ps):
     ss.t += max(0, g.turn - ctx["left"])
     weather = next((n for n in ab["order"] if AB.deck(g, n).weather), ab["order"][0])
     d = AB.deck(g, weather)
+    from . import tiles as T
+    from .spawn import place
     fr = ab["frame"]
-    spot = min(d.cells, key=lambda c: (abs(c[0] - (fr.x0 + fr.L * 0.45)) + abs(c[1] - (fr.cy + fr.B / 2.0))))
+    walkable = [c for c in d.cells if d.map.walk[c] and d.map.t[c] != T.ID["railing"]] or list(d.cells)
+    spot = min(walkable, key=lambda c: (abs(c[0] - (fr.x0 + fr.L * 0.45)) + abs(c[1] - (fr.cy + fr.B / 2.0 - 1))))
     AB._load(g, weather)
     ab["deck"] = weather
-    p.x, p.y = spot
-    g.actors.append(p)
-    g.soldier_at[(p.x, p.y)] = p
+    place(g, p, spot[0], spot[1], 3)
     from .ai import Squad, Order
     sq = Squad(p.side, p.nation, "rifle", "you")
     sq.player_led = True
@@ -519,7 +520,7 @@ def _refit_only(game, ship):
     st = ship.st
     if t >= r["fuel"]:
         ship.fuel = 100.0
-    if t >= r["ammo"]:
+    if t >= r["ammo"] and not r.get("ammo_done"):
         r["ammo_done"] = True
         if st.get("torps"):
             ship.torps = st["torps"][0]
@@ -527,11 +528,20 @@ def _refit_only(game, ship):
             ship.dc = st["dc"]
         if st.get("air") and ship.air is not None:
             ship.air = list(st["air"])
-    if t >= r["repair"]:
+        for d in ab["decks"].values():
+            for v in d.vehicles:
+                if v.ai.get("mount"):
+                    v.he = 120 if v.vt.main in ("20mm_flak", "20mm_jp", "20mm_breda") else 48
+    if t >= r["repair"] and not r.get("repair_done"):
         r["repair_done"] = True
         ship.hp = st["hp"]
         ship.flood = 0.0
-    if r.get("ammo_done") and r.get("repair_done") and "sail_at" not in r:
+        ship.fires = 0
+        if hasattr(ship, "turret_out"):
+            ship.turret_out = 0
+        ab["flood_done"] = {}
+        ab["shored"] = {}
+    if r.get("ammo_done") and r.get("repair_done") and getattr(ship, "fuel", 100) >= 100 and "sail_at" not in r:
         r["sail_at"] = _sail_time(game, r)
         if ab.get("port") is not None:
             ab["port"]["sail_at"] = r["sail_at"]

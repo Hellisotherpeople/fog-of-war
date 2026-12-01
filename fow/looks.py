@@ -421,7 +421,7 @@ def headgear(a) -> str:
         return "bare"
     if head is None:
         rec = of(a)
-        return "turban" if _sikh(rec, a.nation, rec["name"] if "name" in rec else a.name) else "bare"
+        return "turban" if not getattr(a, "female", False) and _sikh(rec, a.nation, rec["name"] if "name" in rec else a.name) else "bare"
     return HELMET.get(head.tid, "cap" if "cap" in head.tid or "beret" in head.tid else "m1")
 
 

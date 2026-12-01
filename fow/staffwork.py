@@ -356,7 +356,8 @@ def tick(game, p, fight) -> None:
     tr = C.tier(game, p)
     _rank_change(game, st, p, tr)
     sq = p.squad
-    if sq is None or tr == 0 or sq.leader is not p or game.__dict__.get("domain", "land") != "land":
+    if sq is None or tr == 0 or (sq.leader is not p and not (tr >= 2 and game.command.billet is not None)) or \
+            game.__dict__.get("domain", "land") != "land":
         return
     hq = appoint(game, p, tr)
     second = _man(game, hq, "second")
@@ -422,6 +423,10 @@ def _in_fight(game, st, p, tr, hq, second, sq) -> None:
             from .command import KIND_WORD, direction_word
             d = max(abs(c.x - p.x), abs(c.y - p.y))
             what = KIND_WORD.get(c.kind, "enemy")
+            for art in ("an ", "a "):
+                if what.startswith(art):
+                    what = what[len(art):]
+                    break
             C.ask(game, radio, "fire", "c_signals",
                   f"The guns are free. Fire on the {what}, {int(d * 2.2 / 50 + 0.5) * 50} yards "
                   f"{direction_word(c.x - p.x, c.y - p.y)}?", f"guns on the {what}?", 30, 1, 240,
@@ -632,7 +637,8 @@ def _in_quiet(game, st, p, tr, hq, second, sq) -> None:
         brain = game.brains[p.side]
         cs = [c for c in brain.contacts.values() if t - getattr(c, "turn", t) < 600]
         if cs:
-            guns = sum(1 for c in cs if c.kind in ("mg", "hmg", "gun", "at", "mortar", "tank", "vehicle"))
+            guns = sum(1 for c in cs if c.kind in ("mg", "hmg", "gun", "at", "atgun", "bunker", "mortar",
+                                                   "tank", "vehicle"))
             post(game, None, f"Intelligence has {len(cs)} enemy positions marked in the last ten minutes, "
                              f"{guns} of them guns or armour.", 3, "intel", 900, "staff")
 

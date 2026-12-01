@@ -381,20 +381,22 @@ class SideBrain:
                 vs = viewshed(m, c.x, c.y, r, eh, 1.2, window_only=True)   # behind the crest, out of his sight
                 if vs is not None:
                     vis &= vs[4]
-            xs = np.arange(x0, x1)[:, None]
-            ys = np.arange(y0, y1)[None, :]
-            dx = c.x - xs
-            dy = c.y - ys
+            vx, vy = np.nonzero(vis)
+            if not len(vx):
+                continue
+            gx = vx + x0
+            gy = vy + y0
+            dx = c.x - gx
+            dy = c.y - gy
             dist = np.sqrt(dx * dx + dy * dy)
-            oct_idx = (np.round(np.arctan2(-dy, dx) / (math.pi / 4)).astype(np.int32)) % 8
-            cov = np.take_along_axis(m.cover_dir[:, x0:x1, y0:y1], oct_idx[None], axis=0)[0]
-            pos = m.pos_cover[x0:x1, y0:y1]
-            prot = np.maximum(cov, pos) / 100.0
-            conceal = m.conceal[x0:x1, y0:y1] / 100.0
+            oct_idx = (np.round(np.arctan2(-dy, dx) / (math.pi / 4)).astype(np.int32)) & 7
+            cov = m.cover_dir[oct_idx, gx, gy]
+            pos = m.pos_cover[gx, gy]
+            prot = np.maximum(cov, pos) * 0.01
+            conceal = m.conceal[gx, gy] * 0.01
             fall = np.clip(1.0 - dist / (r + 1), 0.0, 1.0) ** 0.7
             age = max(0.3, 1 - (g.turn - c.turn) / 60)
-            e = vis * (1.0 - prot * 0.92) * (1.0 - conceal * 0.3) * fall * c.threat * age
-            exp[x0:x1, y0:y1] += e
+            exp[gx, gy] += (1.0 - prot * 0.92) * (1.0 - conceal * 0.3) * fall * c.threat * age
         self.exposure = exp
 
     def objective_map(self, idx: int, covered=True) -> np.ndarray:

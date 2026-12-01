@@ -15,7 +15,12 @@ def locate(game, battery, mission):
     for a in game.actors:
         if a.side != side or not a.active or a.downed or not radio_link(game, a):
             continue
-        seen = [e for e in a.visible if e in targets] if a.vis_turn >= game.turn - 10 else []
+        if a.is_player:
+            from .senses import player_can_see_actor
+            seen = [e for e in targets if (game.can_see(e.x, e.y) if getattr(e, "vt", None) is not None
+                                           else player_can_see_actor(game, e))]
+        else:
+            seen = [e for e in a.visible if e in targets] if a.vis_turn >= game.turn - 10 else []
         if seen:
             e = seen[0]
             return dict(side=side, x=e.x, y=e.y, observed=game.turn, due=game.turn + 90,

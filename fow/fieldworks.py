@@ -172,17 +172,18 @@ def act(game, a, visible):
         if distance(a.pos, goal) <= 3:
             amount = min(2., materials - p["materials"] - p["carried"])
             if amount <= 0:
-                return 100
-            truck = next((v for v in game.vehicles if v.active and v.side == a.side
-                          and (v.x, v.y) == goal and v.ai.get("material_cargo", 0) >= amount), None)
-            if truck:
-                truck.ai["material_cargo"] -= amount
-            elif not take(game.sector_for(a), a.side, "materials", amount):
-                return _wait(game, sq, p, "waiting for material stores")
-            p.pop("stalled", None)
-            a.ai["works_cargo"] = dict(project=p["id"], amount=amount)
-            p["carried"] += amount
-            return 500
+                goal = p["point"]
+            else:
+                truck = next((v for v in game.vehicles if v.active and v.side == a.side
+                              and (v.x, v.y) == goal and v.ai.get("material_cargo", 0) >= amount), None)
+                if truck:
+                    truck.ai["material_cargo"] -= amount
+                elif not take(game.sector_for(a), a.side, "materials", amount):
+                    return _wait(game, sq, p, "waiting for material stores")
+                p.pop("stalled", None)
+                a.ai["works_cargo"] = dict(project=p["id"], amount=amount)
+                p["carried"] += amount
+                return 500
     if distance(a.pos, goal) > (2 if cargo else 1):
         return path_step(game, a, *goal) or 100
     if cargo:
@@ -222,8 +223,9 @@ def act(game, a, visible):
             return 100
         for x, y, t in cells:
             game.map.set(x, y, t)
-        game.map.refresh()
-        game.terrain_dirty = True
+        if cells:
+            game.map.refresh_rect(min(c[0] for c in cells), min(c[1] for c in cells),
+                                  max(c[0] for c in cells) + 1, max(c[1] for c in cells) + 1)
         p["status"] = "complete"
         sq.rep.pop("construction", None)
         sq.order = p["previous"]

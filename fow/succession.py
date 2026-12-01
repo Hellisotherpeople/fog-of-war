@@ -129,10 +129,12 @@ def candidates(game, dead, rule, side_rule="own", killer=None, limit=12) -> list
     def d(a):
         return math.hypot(a.x - dead.x, a.y - dead.y)
     unit = getattr(dead.squad, "formation", None) if dead.squad is not None else None
-    if rule == "killer" and killer is not None and getattr(killer, "alive", False) and hasattr(killer, "body"):
+    if rule == "killer" and killer is not None and getattr(killer, "alive", False) and hasattr(killer, "body") and \
+            killer.state == "ok" and not killer.body.dead and killer.body.conscious:
         first = [killer]
     elif rule == "killer" and killer is not None and getattr(killer, "vt", None) is not None:
-        first = [a for a in killer.crew_actors if a.alive] or [a for a in alive if a.vehicle is killer]
+        first = [a for a in killer.crew_actors if a.alive and a.state == "ok" and not a.body.dead and a.body.conscious] or \
+                [a for a in alive if a.vehicle is killer]
     elif rule == "squad":
         first = sorted([a for a in pool if a.squad is dead.squad], key=d)
     elif rule == "unit":
@@ -163,6 +165,10 @@ def take_over(game, new, why=""):
         osq.player_led = False                    # the section you led goes back to the chain of command
         if osq.order.kind == "follow" or getattr(osq.order, "src", "ai") == "player":
             osq.order = Order("hold", target=(old.x, old.y), radius=6, issued=game.turn)
+    ov = getattr(old, "vehicle", None)
+    if ov is not None and ov is not new.vehicle:
+        ov.player_crewed = False
+        ov.player_station = None
     old.is_player = False
     new.is_player = True
     game.player = new
@@ -170,6 +176,19 @@ def take_over(game, new, why=""):
     game.player_side = new.side
     game.game_over = False
     game.death_text = None
+    game.pow = None
+    if new.vehicle is not None and new in new.vehicle.crew_actors:
+        from .crew import default_seat
+        new.vehicle.player_crewed = True
+        new.vehicle.player_station = default_seat(new.vehicle, new.role)
+        for k in ("to_repair", "repair_back", "repair_since"):
+            new.vehicle.ai.pop(k, None)
+    for k in ("to_aid", "at_aid", "aid_since", "aid_try", "chore", "patient", "helping", "escort", "mate",
+              "need_on", "ammo_on", "need_next"):
+        new.ai.pop(k, None)
+    game.__dict__.pop("politics", None)
+    from . import politics as POL
+    POL.start(game)
     # a new man: nobody knows him yet, and his record starts here
     game.duty = Duty()
     cmd = game.command
@@ -239,7 +258,8 @@ def pending(game):
     ids = game.__dict__.get("succession_pending")
     if not ids:
         return []
-    return [a for a in game.actors if a.id in ids and a.alive]
+    by_id = {a.id: a for a in game.actors if a.alive}
+    return [by_id[i] for i in ids if i in by_id]
 
 
 def choose(game, actor):

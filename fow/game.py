@@ -15,7 +15,9 @@ from collections import Counter, deque
 import numpy as np
 
 from . import ai as AI
+from . import native as _native
 from . import tiles as T
+from .skills import level as _skill_level
 from .ai import Order, Squad
 from .brain import SideBrain
 from .combat import explode, hit_actor, ignite, settle_recoil
@@ -156,6 +158,7 @@ class Game:
         self.smoke_sources: list[list] = []
         self.waves: list[dict] = []
         self.terrain_dirty = False
+        self._dirty_rects: list[tuple[int, int, int, int]] = []
         self.ai_last_whizz = -1
         self.lit = None
         self.view_range_cache = 60
@@ -1109,6 +1112,11 @@ class Game:
         d.pop("_native_enemy", None)
         d.pop("_light_cache", None)
         d.pop("_stacked_state", None)
+        for k in ("_arr", "_arr_index", "_near_buckets", "_near_cells", "_side_indices",
+                  "_enemy_idx", "_enemy_buckets", "_enemy_cells"):
+            d.pop(k, None)
+        d["_enemy_arr"] = {}
+        d["lit"] = None
         d["_arr_turn"] = -1                 # derived indexes rebuild on Python-only installs too
         # the id counters, so nothing made after loading can share an id with something already in the world
         import itertools
@@ -1194,6 +1202,8 @@ class Game:
         recs = [r for r in (getattr(m, "gen_positions", None) or []) if r.get("side") and r.get("spots") is not None]
         s.saved = dict(t=pk(m.t), hp=pk(m.hp), blood=pk(m.blood), scorch=pk(m.scorch),
                        items=m.items, mines=m.mines, objectives=m.objectives, explored=pk(m.explored),
+                       mem=pk(m.mem) if m.__dict__.get("mem") is not None else None,
+                       cam_bonus=dict(m.__dict__.get("cam_bonus") or {}),
                        name=m.name, biome=m.biome, climate=m.climate, buildings=m.buildings, var=m.var,
                        weather_ground=m.__dict__.get("weather_ground"), positions=recs, parked=list(m.__dict__.get("parked") or []),
                        storeys=dict(m.__dict__.get("storeys") or {}),
@@ -1214,6 +1224,10 @@ class Game:
         m.mines = sv["mines"]
         m.objectives = sv["objectives"]
         m.explored = up(sv["explored"])
+        if sv.get("mem") is not None:
+            m.mem = up(sv["mem"])
+        if sv.get("cam_bonus"):
+            m.cam_bonus = dict(sv["cam_bonus"])
         m.name, m.biome, m.climate = sv["name"], sv["biome"], sv["climate"]
         m.buildings = sv["buildings"]
         m.var = sv["var"]
@@ -2612,7 +2626,7 @@ class Game:
                 return 300
             m.t[cx, cy] = T.INTO[tid]
             m.hp[cx, cy] = T.HP[m.t[cx, cy]]
-            self.terrain_dirty = True
+            self.mark_terrain_dirty(cx, cy)
             self.emit_sound(cx, cy, 60, "crash", f"a {vt.name} smashing through {d.name}", v.side, v)
             cost += 150
         self.lift_vehicle(v)
@@ -2839,9 +2853,28 @@ class Game:
                     m.t[xx, yy] = T.ID["crater"]
                     cut = True
         if cut:
-            self.terrain_dirty = True
+            self.mark_terrain_dirty(x - 1, y - 1, x + 2, y + 2)
             from .agents import rail_blast
             rail_blast(self, x, y)
+
+    def mark_terrain_dirty(self, x0: int, y0: int, x1: int | None = None, y1: int | None = None):
+        """Queue a local terrain rectangle for O(1) derived-array refresh at end of turn."""
+        if x1 is None:
+            x1 = x0 + 1
+        if y1 is None:
+            y1 = y0 + 1
+        x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
+        rects = self.__dict__.get("_dirty_rects")
+        if rects is None:
+            rects = self._dirty_rects = []
+        # Coalesce with any nearby/overlapping rect so one blast refreshes one tight window
+        for i, (rx0, ry0, rx1, ry1) in enumerate(rects):
+            if x0 <= rx1 + 4 and x1 + 4 >= rx0 and y0 <= ry1 + 4 and y1 + 4 >= ry0:
+                nx0, ny0, nx1, ny1 = min(rx0, x0), min(ry0, y0), max(rx1, x1), max(ry1, y1)
+                if (nx1 - nx0) * (ny1 - ny0) <= 4096:
+                    rects[i] = (nx0, ny0, nx1, ny1)
+                    return
+        rects.append((x0, y0, x1, y1))
 
     def schedule_shell(self, x, y, flight, power, radius, frags, frag_dmg, attacker, source,
                        whistle=True, sound=None, side=None, fire=0, pen=0, smoke=False):
@@ -3180,55 +3213,72 @@ class Game:
         f = m.fire
         sm = m.smoke
         rain = self.weather in ("rain", "storm", "snow", "blizzard")
-        from . import native
-        if native.core is not None and hasattr(native.core, "env_scan"):
-            has_fire, has_smoke = native.core.env_scan(f, sm)
+        if _native.core is not None and hasattr(_native.core, "env_scan"):
+            has_fire, has_smoke = _native.core.env_scan(f, sm)
         else:
             has_fire, has_smoke = bool((f > 0).any()), bool(sm.max() > 0.01)
         if has_fire:
-            burning = f > 0
-            if self.turn % 5 == 0:
-                from .equipment import fire_tick
-                fire_tick(self)
-            f[burning] -= 1
-            ended = burning & (f == 0)
-            if ended.any():
-                m.t[ended] = T.BURNT[m.t[ended]]
-                m.hp[ended] = T.HP[m.t[ended]]
-                self.terrain_dirty = True
-            # spread
-            if self.turn % 2 == 0:
-                src = (f > 0).astype(np.float32)
-                nb = np.zeros_like(src)
-                nb[1:, :] += src[:-1, :]
-                nb[:-1, :] += src[1:, :]
-                nb[:, 1:] += src[:, :-1]
-                nb[:, :-1] += src[:, 1:]
-                wx, wy = self.wind
-                if wx or wy:
-                    shifted = np.roll(np.roll(src, wx, axis=0), wy, axis=1)
-                    nb += shifted * 1.5
-                p = nb * (T.FLAM[m.t] / 100.0) * (0.04 if not rain else 0.01)
-                nrng = self.__dict__.get("np_rng")
-                if nrng is None:                   # (seeded: the same battle burns the same way every time)
-                    nrng = self.np_rng = np.random.default_rng((getattr(self, "seed", 0) or 0) * 7919 + 11)
-                ign = nrng.random(p.shape) < p
-                ign &= (f == 0) & (T.FLAM[m.t] > 0)
-                f[ign] = nrng.integers(15, 45, size=int(ign.sum())).astype(np.int16)
-            m.smoke[f > 0] += 0.35
-            # burning soldiers (only the cells alight, not the whole roster)
-            pos, acts = self.actor_array()
-            if len(acts):
-                on_fire = np.nonzero(f[pos[:, 0].astype(np.intp), pos[:, 1].astype(np.intp)] > 0)[0]
-                for i in on_fire:
-                    a = acts[i]
-                    if a.alive:
-                        hit_actor(self, a, rng.uniform(4, 10), "burn", None, "fire", silent=not a.is_player)
-                        a.suppression = min(100, a.suppression + 20)
-            # burning vehicles
-            for v in self.vehicles:
-                if not v.dead and f[v.x, v.y] > 0 and rng.random() < 0.02:
-                    v.burning = max(v.burning, 10)
+            fx, fy = np.nonzero(f > 0)
+            if len(fx):
+                x0, x1 = int(fx.min()), int(fx.max()) + 1
+                y0, y1 = int(fy.min()), int(fy.max()) + 1
+                if self.turn % 5 == 0:
+                    from .equipment import fire_tick
+                    fire_tick(self)
+                f[fx, fy] -= 1
+                ended_idx = f[fx, fy] == 0
+                if ended_idx.any():
+                    ex, ey = fx[ended_idx], fy[ended_idx]
+                    m.t[ex, ey] = T.BURNT[m.t[ex, ey]]
+                    m.hp[ex, ey] = T.HP[m.t[ex, ey]]
+                    self.mark_terrain_dirty(int(ex.min()), int(ey.min()), int(ex.max()) + 1, int(ey.max()) + 1)
+                # spread (bounded to active fire neighbourhood instead of full map)
+                sx0, sx1, sy0, sy1 = x0, x1, y0, y1
+                if self.turn % 2 == 0:
+                    wx, wy = self.wind
+                    pad = max(1, abs(wx), abs(wy))
+                    sx0, sx1 = max(0, x0 - pad), min(m.w, x1 + pad)
+                    sy0, sy1 = max(0, y0 - pad), min(m.h, y1 + pad)
+                    fsub = f[sx0:sx1, sy0:sy1]
+                    tsub = m.t[sx0:sx1, sy0:sy1]
+                    src = (fsub > 0).astype(np.float32)
+                    nb = np.zeros_like(src)
+                    nb[1:, :] += src[:-1, :]
+                    nb[:-1, :] += src[1:, :]
+                    nb[:, 1:] += src[:, :-1]
+                    nb[:, :-1] += src[:, 1:]
+                    if wx or wy:
+                        sw, sh = src.shape
+                        dx0, dx1 = max(0, wx), min(sw, sw + wx)
+                        ox0, ox1 = max(0, -wx), min(sw, sw - wx)
+                        dy0, dy1 = max(0, wy), min(sh, sh + wy)
+                        oy0, oy1 = max(0, -wy), min(sh, sh - wy)
+                        if dx1 > dx0 and dy1 > dy0:
+                            nb[dx0:dx1, dy0:dy1] += src[ox0:ox1, oy0:oy1] * 1.5
+                    p = nb * (T.FLAM[tsub] / 100.0) * (0.04 if not rain else 0.01)
+                    nrng = self.__dict__.get("np_rng")
+                    if nrng is None:                   # (seeded: the same battle burns the same way every time)
+                        nrng = self.np_rng = np.random.default_rng((getattr(self, "seed", 0) or 0) * 7919 + 11)
+                    ign = nrng.random(p.shape) < p
+                    ign &= (fsub == 0) & (T.FLAM[tsub] > 0)
+                    cnt = int(ign.sum())
+                    if cnt:
+                        fsub[ign] = nrng.integers(15, 45, size=cnt).astype(np.int16)
+                fwin = f[sx0:sx1, sy0:sy1]
+                m.smoke[sx0:sx1, sy0:sy1][fwin > 0] += 0.35
+                # burning soldiers (only the cells alight, not the whole roster)
+                pos, acts = self.actor_array()
+                if len(acts):
+                    on_fire = np.nonzero(f[pos[:, 0].astype(np.intp), pos[:, 1].astype(np.intp)] > 0)[0]
+                    for i in on_fire:
+                        a = acts[i]
+                        if a.alive and getattr(a, "z", 0) == 0:
+                            hit_actor(self, a, rng.uniform(4, 10), "burn", None, "fire", silent=not a.is_player)
+                            a.suppression = min(100, a.suppression + 20)
+                # burning vehicles
+                for v in self.vehicles:
+                    if not v.dead and f[v.x, v.y] > 0 and rng.random() < 0.02:
+                        v.burning = max(v.burning, 10)
         for a in self.actors:
             if a.alive and a.body.burning and a.vehicle is None:
                 a.body.burning -= 1
@@ -3250,8 +3300,8 @@ class Game:
             if has_smoke or sm.max() > 0.01:
                 wx, wy = self.wind
                 drift = self.turn % 3 == 0 and bool(wx or wy)
-                if native.core is not None:
-                    m.smoke = native.core.diffuse(sm, wx, wy, drift, rain)
+                if _native.core is not None:
+                    m.smoke = _native.core.diffuse(sm, wx, wy, drift, rain)
                 else:
                     nb = np.zeros_like(sm)
                     nb[1:, :] += sm[:-1, :]
@@ -3260,7 +3310,14 @@ class Game:
                     nb[:, :-1] += sm[:, 1:]
                     sm = sm * 0.55 + nb * 0.1
                     if drift:
-                        sm = np.roll(np.roll(sm, wx, axis=0), wy, axis=1) * 0.97
+                        dr = np.zeros_like(sm)
+                        sx_src = slice(0, sm.shape[0] - wx) if wx > 0 else slice(-wx, sm.shape[0])
+                        sx_dst = slice(wx, sm.shape[0]) if wx > 0 else slice(0, sm.shape[0] + wx)
+                        sy_src = slice(0, sm.shape[1] - wy) if wy > 0 else slice(-wy, sm.shape[1])
+                        sy_dst = slice(wy, sm.shape[1]) if wy > 0 else slice(0, sm.shape[1] + wy)
+                        if abs(wx) < sm.shape[0] and abs(wy) < sm.shape[1]:
+                            dr[sx_dst, sy_dst] = sm[sx_src, sy_src] * 0.97
+                        sm = dr
                     sm *= 0.96 if not rain else 0.9
                     sm[sm < 0.02] = 0
                     m.smoke = sm.astype(np.float32)
@@ -3329,10 +3386,10 @@ class Game:
         st.player_orders = {self.player_side: cmd.strategic_orders}
         if not hasattr(st, "order_news"):
             st.order_news = []
-        if self.__dict__.get("domain") == "aboard":
+        if self.__dict__.get("domain") in ("aboard", "air", "sea"):
             if self.__dict__.get('landscape') is not None:
                 self.landscape.suspend(self)
-            events = st.tick(None, None)        # at sea: the land war goes on without you in it
+            events = st.tick(None, None)        # at sea or in the air: the land war goes on without you in it
             events = [e for e in events if e[0] not in ("reinforce", "sally")]
         else:
             landscape = self.__dict__.get('landscape')
@@ -3796,6 +3853,8 @@ class Game:
             a.body.now = self.turn
             ev = () if a.body.at_rest() else a.body.update(rng, self.turn)
             if a.body.dead:
+                if a.is_player and "died_of_sepsis" in ev:
+                    self.msg("The infection finally stops your heart.", "hurt")
                 self.kill(a, a.body.killer)
                 continue
             if a.is_player:
@@ -3808,8 +3867,6 @@ class Game:
                         self.msg("You slip into shock...", "hurt")
                     elif e == "septic":
                         self.msg("The wound has gone septic. You're burning up.", "hurt")
-                    elif e == "died_of_sepsis" and not a.body.dead:
-                        self.msg("The infection finally stops your heart.", "hurt")
             if a.suppression > 0:
                 decay = 3.0 + m.pos_cover[a.x, a.y] / 25 if a.vehicle is None else 5
                 a.suppression = max(0.0, a.suppression - decay * _steady(a))    # (old hands get their heads up sooner)
@@ -3973,6 +4030,15 @@ class Game:
         if self.terrain_dirty:
             m.refresh()
             self.terrain_dirty = False
+            self._dirty_rects = []
+        elif self.__dict__.get("_dirty_rects"):
+            rects = self._dirty_rects
+            self._dirty_rects = []
+            if len(rects) > 64:
+                m.refresh()
+            else:
+                for rx0, ry0, rx1, ry1 in rects:
+                    m.refresh_rect(rx0, ry0, rx1, ry1)
         if not aboard:
             self._tick_waves()
             if self.__dict__.get("landing") is not None:
@@ -4236,8 +4302,7 @@ class Game:
         if sq is not None:
             ld = sq.leader
             if ld is not None and ld is not a and ld.active and max(abs(ld.x - a.x), abs(ld.y - a.y)) <= 6:
-                from .skills import level
-                bonus += (0.03 + 0.01 * ld.rank) * (0.4 + level(ld, "leadership") * 0.12)   # a leader worth the name
+                bonus += (0.03 + 0.01 * ld.rank) * (0.4 + _skill_level(ld, "leadership") * 0.12)   # a leader worth the name
         for o in officers:
             if o is not a and o.side == a.side and max(abs(o.x - a.x), abs(o.y - a.y)) <= 10:
                 bonus += 0.05
@@ -4290,12 +4355,12 @@ class Game:
                 os.replace(path, path + ".bak")              # (a broken new save can never be the only copy)
             except OSError:
                 pass
-        elif self.ironman and os.path.exists(path):
+        os.replace(tmp, path)
+        if self.ironman and os.path.exists(path + ".bak"):
             try:
-                os.remove(path)                              # (ironman: one rolling copy, and that is all)
+                os.remove(path + ".bak")                     # (ironman: one rolling copy, atomically replaced)
             except OSError:
                 pass
-        os.replace(tmp, path)
         if self.run_id:
             try:
                 runs.note(self.run_id, self)
@@ -4313,8 +4378,10 @@ class Game:
             path = self.save()
             runs.note(self.run_id, self, name=(name or "a copy")[:30], copied_from=old)
             return path
-        finally:
-            pass
+        except Exception:
+            self.run_id = old
+            self.setup["run_id"] = old
+            raise
 
     def _migrate_save(self):
         """Bring an older save of this world forward: missing systems get their empty state."""
@@ -4322,9 +4389,10 @@ class Game:
         self.__dict__.pop("_prefs", None)
         ver = self.__dict__.get("save_version", 1)
         for name, default in (("renown", None), ("manual", []), ("opponents", {}), ("consolidate", {}),
-                              ("diary", []), ("trade", {})):
+                              ("diary", []), ("trade", {}), ("ironman", False), ("run_id", None),
+                              ("run_code", None), ("difficulty", {}), ("soldier_at_z", {}), ("_dirty_rects", [])):
             if name not in self.__dict__:
-                self.__dict__[name] = default() if callable(default) else default
+                self.__dict__[name] = default() if callable(default) else (dict(default) if isinstance(default, dict) else list(default) if isinstance(default, list) else default)
         if not hasattr(self, "save_version"):
             self.save_version = ver
         if "hot_guns" not in self.__dict__:
@@ -4375,6 +4443,19 @@ class Game:
         g._arr_turn, g._arr, g._enemy_arr = -1, None, {}
         g.__dict__.pop('_vis_mat',None)
         g._reset_counters()
+        # rebuild stacked-actor overflow so stacked soldiers are never ghosted when the top man moves
+        stk = g._stacked_map()
+        for a in g.actors:
+            if not a.alive or a.vehicle is not None or a.ai.get("carried_by") is not None:
+                continue
+            az = getattr(a, "z", 0)
+            top = g.actor_at(a.x, a.y, az)
+            if top is None:
+                g.set_actor_at(a)
+            elif top is not a:
+                lst = stk.setdefault((a.x, a.y, az), [])
+                if a not in lst:
+                    lst.append(a)
         if not hasattr(g, "noise"):
             g.noise = 0.0
         if not hasattr(g, "pow"):
@@ -4442,6 +4523,21 @@ class Game:
                 top = max(top, getattr(it, "iid", 0))
         for v in self.vehicles:
             top = max(top, v.id)
+        if self.map is not None:
+            for pile in getattr(self.map, "items", {}).values():
+                for it in pile:
+                    top = max(top, getattr(it, "iid", 0))
+        land = self.__dict__.get("landscape")
+        sq_top = max([sq.id for sq in self.squads] + [0])
+        if land is not None:
+            for a in getattr(land, "actors", {}).values():
+                top = max(top, a.id)
+                for it in getattr(a, "inv", ()):
+                    top = max(top, getattr(it, "iid", 0))
+            for v in getattr(land, "vehicles", {}).values():
+                top = max(top, v.id)
+            for sq in getattr(land, "squads", {}).values():
+                sq_top = max(sq_top, sq.id)
         # the other decks of a ship (and the ship you're ashore from) have men and kit of their own
         abd = self.__dict__.get("aboard") or (self.__dict__.get("ship_ashore") or {}).get("aboard") or {}
         for d in (abd.get("decks") or {}).values():
@@ -4451,7 +4547,7 @@ class Game:
                 top = max(top, v.id)
         saved = self.__dict__.get("_counters") or {}
         entities._ids = itertools.count(max(top + 1, saved.get("ids", 0)))
-        Squad._next = max([sq.id for sq in self.squads] + [0, saved.get("squad", 0) - 1]) + 1
+        Squad._next = max(sq_top, saved.get("squad", 0) - 1) + 1
 
     @staticmethod
     def delete_save(path=None):

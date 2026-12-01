@@ -238,7 +238,8 @@ class Body:
         """Nothing for update() to do: no wound, drug, drink, daze or blackout, and blood enough to stay up.
         (The thousands of men outside the simulated circle are mostly like this, every second.)"""
         return not (self.wounds or self.pain or self.morphine or self.alcohol or self.stunned or self.deaf or
-                    self.unconscious or self.__dict__.get("shock", 0.0)) and self.blood >= 2900
+                    self.unconscious or self.burning or self.sepsis or self.__dict__.get("shock", 0.0) or
+                    self.__dict__.get("warm", 0)) and self.blood >= 3900
 
     def update(self, rng: random.Random, turn: int = 0) -> list[str]:
         """One turn of physiology.  Returns event keys."""
@@ -273,9 +274,12 @@ class Body:
                 target = 37.0 + min(3.6, fev * 0.7)
                 if self.temp < target:
                     self.temp += min(0.015, (target - self.temp) * 0.02)
-            elif self.temp > 37.2 and self.infection() < 20:
+                self._fever_temp = True
+            elif self.__dict__.get("_fever_temp") and self.temp > 37.2 and self.infection() < 20:
                 # Fever subsides gently once infection clears; ambient cold/heat is governed by thermal.py
                 self.temp = max(37.0, self.temp - 0.005)
+                if self.temp <= 37.2:
+                    self._fever_temp = False
         if inf > 90 and not self.sepsis and rng.random() < 0.0007:
             self.sepsis = True
             ev.append("septic")
@@ -368,12 +372,13 @@ class Body:
         limb = [w for w in self.wounds if w.part not in ("head", "torso") and not w.tourniquet]
         if not limb:
             return None
-        part = max(limb, key=lambda w: w.bleed).part
+        worst = max(limb, key=lambda w: w.bleed + (6.0 if w.arterial else 0.0))
+        part = worst.part
         for w in self.wounds:
             if w.part == part:
                 w.tourniquet = True
                 w.tourniquet_turn = turn
-        return limb[0]
+        return worst
 
     def splint(self, part: str, turn: int, quality: float = 1.0) -> bool:
         """Brace a broken limb. Returns False if there's nothing broken there."""

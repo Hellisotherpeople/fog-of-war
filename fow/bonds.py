@@ -54,10 +54,8 @@ def new_man(game, a, sq, why="replacement", green=True) -> None:
         a.skill = max(0.3, a.skill * 0.62)
     a.morale = max(20.0, a.morale - (12 if green else 4))
     sq.morale = max(0.0, sq.morale - 1.5)
-    # the old hands look him over
+    # the old hands look him over (kept distinct from their opinion of the player in m.ai["op"])
     old = [m for m in sq.members if m is not a and m.alive and m.ai.get("new_to_section") is None]
-    for m in old[:4]:
-        m.ai["op"] = max(-100.0, m.ai.get("op", 0.0) - 6)
     from . import looks
     looks.of(a)
     p = game.player
@@ -103,7 +101,8 @@ def replacements(game, sq, most=5) -> int:
         spot = free_tile_near(game, anc[0], anc[1], 8)
         if spot is None:
             spot = anc
-        place(game, a, spot[0], spot[1], 3)
+        if not place(game, a, spot[0], spot[1], 3):
+            continue
         if a not in sq.members:
             sq.members.append(a)
         new_man(game, a, sq, why="draft")
@@ -123,9 +122,14 @@ def tick(game) -> None:
             continue
         sq = a.squad
         since = tag.get("since", game.turn)
-        fought = game.turn - since > 600 or a.stats.get("kills", 0) > 0
         away = sq is None or sq.gone or a.ai.get("at_aid") is not None
-        if fought or away or game.turn - since > 2400:
+        if away:
+            a.ai.pop("new_to_section", None)
+            if sq is not None:
+                memory(sq)["new"].pop(a.id, None)
+            continue
+        fought = a.stats.get("kills", 0) > 0 or (sq.last_contact > since and game.turn - since > 600)
+        if fought or game.turn - since > 2400:
             settle(game, a)
     if p is not None and p.squad is not None and game.turn % 60 == 0:
         mem = p.squad.rep.get("memory")

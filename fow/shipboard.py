@@ -405,11 +405,13 @@ def _transition(game, ship, condition):
         d.actors[:] = keep
         for sq in d.squads:
             sq.members = [a for a in sq.members if a in keep]
-        saved = (game.map, game.actors, game.vehicles, game.squads, game.soldier_at, game.vehicle_at)
+        saved = (game.map, game.actors, game.vehicles, game.squads, game.soldier_at, game.soldier_at_z, game.vehicle_at)
         game.map, game.actors, game.vehicles, game.squads = d.map, d.actors, d.vehicles, d.squads
-        game.soldier_at, game.vehicle_at = d.soldier_at, d.vehicle_at
+        game.soldier_at = d.soldier_at
+        game.soldier_at_z = d.__dict__.setdefault("soldier_at_z", {})
+        game.vehicle_at = d.vehicle_at
         populate(game, ship, d, condition)
-        (game.map, game.actors, game.vehicles, game.squads, game.soldier_at, game.vehicle_at) = saved
+        (game.map, game.actors, game.vehicles, game.squads, game.soldier_at, game.soldier_at_z, game.vehicle_at) = saved
     # this deck: some leave by the ladders, others arrive by them
     d = deck(game)
     want = _wanted(d, condition)
@@ -477,7 +479,7 @@ def _loaders(game):
     for v in game.vehicles:
         if not v.ai.get("mount") or v.dead:
             continue
-        full = 120 if v.vt.main in ("20mm_flak", "20mm_jp") else 48
+        full = 120 if v.vt.main in ("20mm_flak", "20mm_jp", "20mm_breda") else 48
         if task and task.get("kind") == "ammo" and task.get("mount") == v.id:
             continue
         crew = [a for a in game.actors if a.alive and not a.downed and a.ai.get("post_kind") == "gun" and
@@ -626,7 +628,8 @@ def _tasks(game, ship):
     for v in game.vehicles:
         if v.ai.get("mount") and not v.dead and v.he < 20 and max(abs(v.x - p.x), abs(v.y - p.y)) < 25 and \
                 ab["condition"] == "GQ":
-            return _give(game, "ammo", mount=v.id, n=int(v.squad.name.split()[1]) if v.squad else 0)
+            return _give(game, "ammo", mount=v.id, deck=ab["deck"],
+                         n=int(v.squad.name.split()[1]) if v.squad else 0)
     # fire on this deck
     if (m.fire > 0).any():
         import numpy as np
@@ -634,7 +637,7 @@ def _tasks(game, ship):
         d = abs(f[:, 0] - p.x) + abs(f[:, 1] - p.y)
         i = int(d.argmin())
         if d[i] < 40:
-            return _give(game, "fire", at=(int(f[i][0]), int(f[i][1])))
+            return _give(game, "fire", at=(int(f[i][0]), int(f[i][1])), deck=ab["deck"])
     # water coming in on this deck
     leaks = [(x, y) for x in range(max(0, p.x - 30), min(m.w, p.x + 30)) for y in range(max(0, p.y - 12),
                                                                                          min(m.h, p.y + 12))
@@ -643,34 +646,38 @@ def _tasks(game, ship):
     if leaks and not game.aboard["decks"][ab["deck"]].weather:
         c = min(leaks, key=lambda c: abs(c[0] - p.x) + abs(c[1] - p.y))
         if not ab.setdefault("shored", {}).get(ab["deck"]):
-            return _give(game, "shore", at=c)
+            return _give(game, "shore", at=c, deck=ab["deck"])
     # a wounded man with nobody seeing to him
     for a in game.actors:
         if a is p or not a.alive or not a.downed or a.side != p.side or a.ai.get("carried_by"):
             continue
         if max(abs(a.x - p.x), abs(a.y - p.y)) <= 10 and not a.ai.get("at_aid"):
-            return _give(game, "casevac", who=a.id)
+            return _give(game, "casevac", who=a.id, deck=ab["deck"])
 
 
 def _check(game, ship, t):
     ab = game.aboard
     k = t["kind"]
+    tdeck_name = t.get("deck", ab["deck"])
+    tdeck = ab["decks"].get(tdeck_name)
     done = False
     if k == "station":
         done = at(game, ab["battle_station"], 2) or ab["condition"] != "GQ"
     elif k == "watch":
         done = at(game, ab["watch_station"], 3) or not on_watch(game)
     elif k == "ammo":
-        v = next((v for v in game.vehicles if v.id == t.get("mount")), None)
+        vehs = game.vehicles if tdeck_name == ab["deck"] or tdeck is None else tdeck.vehicles
+        v = next((v for v in vehs if v.id == t.get("mount")), None)
         done = v is None or v.dead or v.he >= 40
     elif k == "fire":
-        m = game.map
+        m = game.map if tdeck_name == ab["deck"] or tdeck is None else tdeck.map
         x, y = t["at"]
         done = not (m.fire[max(0, x - 3):x + 4, max(0, y - 3):y + 4] > 0).any()
     elif k == "shore":
-        done = ab.get("shored", {}).get(ab["deck"], False)
+        done = ab.get("shored", {}).get(tdeck_name, False)
     elif k == "casevac":
-        a = next((a for a in game.actors if a.id == t.get("who")), None)
+        acts = game.actors if tdeck_name == ab["deck"] or tdeck is None else tdeck.actors
+        a = next((a for a in acts if a.id == t.get("who")), None)
         done = a is None or not a.alive or a.ai.get("at_aid") is not None or not a.downed
     elif k == "overboard":
         ov = ab.get("overboard") or {}
@@ -737,7 +744,7 @@ def use(ps):
     if load is not None:
         for v in g.vehicles:
             if v.ai.get("mount") and not v.dead and any(max(abs(cx - p.x), abs(cy - p.y)) <= 1 for cx, cy in v.cells()):
-                full = 120 if v.vt.main in ("20mm_flak", "20mm_jp") else 48
+                full = 120 if v.vt.main in ("20mm_flak", "20mm_jp", "20mm_breda") else 48
                 _drop_from(p, load)
                 v.he = min(full, v.he + (60 if full == 120 else 16))
                 g.msg(f"You heave the load into the mount's ready rack. The loader slaps a magazine on.", "good")
@@ -994,10 +1001,14 @@ def plan(ps):
     if k == "report":
         return ("report what you saw to the bridge", lambda: ps.act(report(g) or 50))
     if k == "ammo":
-        v = next((v for v in g.vehicles if v.id == t.get("mount")), None)
+        td = t.get("deck", here)
+        vehs = g.vehicles if td == here else ab["decks"][td].vehicles
+        v = next((v for v in vehs if v.id == t.get("mount")), None)
         if v is None:
             return None
         if holding("ammo_load"):
+            if td != here:
+                return ("carry the load back up to the mount", lambda: route(ps, (td, v.x, v.y)))
             return ("carry the load to the mount and feed it",
                     lambda: ps.start_travel(*_beside(g, v.x, v.y), then=use_now))
         lk = _nearest_any(g, "ready_locker")
@@ -1008,8 +1019,12 @@ def plan(ps):
         return ("get a load from the ready-service locker", lambda: ps.start_travel(*_beside(g, lk[1], lk[2]), then=use_now))
     if k in ("fire", "shore"):
         tool = "hose" if k == "fire" else "shoring"
+        td = t.get("deck", here)
         if holding(tool):
             x, y = t["at"]
+            if td != here:
+                return ("go back to the fire with the hose" if k == "fire" else "go back to shore up the leak",
+                        lambda: route(ps, (td, x, y)))
             return ("go at the fire with the hose" if k == "fire" else "shore up the leak",
                     lambda: ps.start_travel(*_beside(g, x, y), then=use_now))
         lk = _nearest_any(g, "repair_locker")
@@ -1032,12 +1047,15 @@ def plan(ps):
         return ("get " + ("a hose" if k == "fire" else "shoring timber") + " from the repair locker",
                 lambda: ps.start_travel(*_beside(g, lk[1], lk[2]), then=draw))
     if k == "casevac":
-        a = next((a for a in g.actors if a.id == t.get("who")), None)
+        td = t.get("deck", here)
+        acts = g.actors if td == here else ab["decks"][td].actors
+        a = next((a for a in acts if a.id == t.get("who")), None)
         if a is None:
             return None
+        if td != here and p.carrying is not a:
+            return ("go back to the wounded man", lambda: route(ps, (td, a.x, a.y)))
         if p.carrying is a:
-            posts = [r for r in (getattr(g.map, "gen_positions", None) or []) if r.get("kind") == "aid"]
-            beds = _nearest(g, "bed")
+            beds = _nearest(g, "bed") or _nearest(g, "hatch") or _nearest(g, "ladder")
             if beds is None:
                 return None
 
@@ -1046,7 +1064,7 @@ def plan(ps):
                 A.put_down(g, p, _beside(g, *beds))
                 a.ai["at_aid"] = g.turn
                 a.ai["to_aid"] = g.turn
-                g.msg(f"You lay him down by the corpsmen.", "good")
+                g.msg("You lay him down by the corpsmen.", "good")
             return ("carry him to the dressing station", lambda: ps.start_travel(*_beside(g, *beds), then=lay))
 
         def lift():

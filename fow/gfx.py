@@ -253,9 +253,17 @@ class Graphics:
         if ts is None:
             return
         gen = getattr(self.sprite_bank, "recycled", 0)
-        if len(self._loose) > 1500 or gen != self.__dict__.get("_loose_gen"):
-            self._loose.clear()                  # (a recycled codepoint has a new picture: the old textures are stale)
+        if gen != self.__dict__.get("_loose_gen"):
+            stale = getattr(self.sprite_bank, "recycled_cps", None)
+            if stale:
+                for cp_ in list(stale):
+                    self._loose.pop(cp_, None)
+                stale.clear()
+            else:
+                self._loose.clear()
             self._loose_gen = gen
+        if len(self._loose) > 1500:
+            self._loose.clear()
         for cp, x, y, rgba, ang, sc, piv in items:
             tex = self._loose.get(cp)
             if tex is None:

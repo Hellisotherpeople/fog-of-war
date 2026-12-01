@@ -81,7 +81,8 @@ def triage(b) -> int:
 def should_evacuate(b) -> bool:
     """Bad enough to leave the line for: a ruined limb, a chest or head wound, or half a limb gone."""
     parts = _parts(b)
-    if b.sepsis or any(getattr(w, "necrosis", False) for w in b.wounds):
+    amp = getattr(b, "amputated", ())
+    if b.sepsis or any(getattr(w, "necrosis", False) and w.part not in amp for w in b.wounds):
         return True
     if any(b.hp[p] <= 0 for p in parts):
         return True
@@ -93,7 +94,8 @@ def should_evacuate(b) -> bool:
 
 def needs_surgery(b) -> bool:
     """Wounds a dressing won't fix: chest and head wounds, ruined limbs, lost flesh, gangrene."""
-    if b.sepsis or any(getattr(w, "necrosis", False) for w in b.wounds):
+    amp = getattr(b, "amputated", ())
+    if b.sepsis or any(getattr(w, "necrosis", False) and w.part not in amp for w in b.wounds):
         return True
     if any(b.hp[p] <= 0 for p in _parts(b)):
         return True
@@ -182,8 +184,8 @@ def _first_aid(game, medic, patient, item=None):
         A._consume(medic, it)
         game.msg_for(medic, patient, f"give{'s' if not medic.is_player else ''} {who} a measured shot of morphine", "good")
         return 100
-    # 4. knocked out: bring him round
-    if b.unconscious > 0 and b.blood > 3200:
+    # 4. knocked out: bring him round (never wake a man on the operating table)
+    if b.unconscious > 0 and b.blood > 3200 and patient.ai.get("surgery") is None:
         b.unconscious = max(0, b.unconscious - 60)
         game.msg_for(medic, patient, f"slap{'s' if not medic.is_player else ''} {who} awake and talk{'s' if not medic.is_player else ''} {patient.him if not patient.is_player else 'you'} round",
                      "info")
@@ -257,7 +259,8 @@ def can_help(game, medic, patient) -> bool:
             return True
         if w.burn and medic.medical("burn"):
             return True
-        if w.arterial and (medic.medical("pressure") or medic.medical("tourniquet")):
+        if w.arterial and (medic.medical("pressure") or
+                           (w.part not in ("head", "torso") and medic.medical("tourniquet"))):
             return True
         candidates = [w] if s >= MEDIC else b.wounds
         if medic.medical("tourniquet") and any(w.part not in ("head", "torso") and
@@ -268,7 +271,7 @@ def can_help(game, medic, patient) -> bool:
             return True
         if b.effective_pain() > 70 and b.morphine < 90 and medic.medical("morphine"):
             return True
-        if b.unconscious > 0 and b.blood > 3200:
+        if b.unconscious > 0 and b.blood > 3200 and patient.ai.get("surgery") is None:
             return True
         if any(w.fracture and not b.splinted_at(w.part) for w in b.wounds) and \
                 medic.find(lambda i: i.t.tool == "splint"):
@@ -277,7 +280,7 @@ def can_help(game, medic, patient) -> bool:
             return True
         if b.__dict__.get("shock", 0) > 60 and b.blood > 2500 and not b.warm:
             return True
-        if any(0 < b.hp[p] < b.max[p] * 0.7 for p in PARTS) and (medic.medical("kit") or medic.medical("bandage")):
+        if any(0 < b.hp[p] < int(b.max[p] * 0.7) for p in PARTS) and (medic.medical("kit") or medic.medical("bandage")):
             return True
     else:
         if b.effective_pain() > 70 and medic.medical("morphine"):
@@ -422,7 +425,10 @@ def finish_surgery(game, surgeon, patient):
     b.wounds = [w for w in b.wounds if w.part in lost]
     for w in b.wounds:
         w.bleed = 0.0
-    patient.ai["amputated"] = sorted(b.amputated | set(lost))
+        w.necrosis = False
+        w.infection = 0.0
+        w.bandaged = True
+    patient.ai["amputated"] = sorted(set(getattr(b, "amputated", ())) | set(lost))
     b.amputated = set(patient.ai["amputated"])                   # (a stump is healed, not a wound to operate on)
     if b.blood < 4200:
         b.heal_blood(4200 - b.blood)                            # transfusion

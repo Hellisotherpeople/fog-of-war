@@ -17,6 +17,7 @@ and intelligence men move quietly and know how to use the ground.
 from __future__ import annotations
 
 from . import tiles as T
+from .skills import observe_mult as _observe_mult, stealth_mult as _stealth_mult
 
 VEG_KEYS = {"grass", "tall_grass", "wheat", "corn", "sunflower", "bush", "bush_snow", "hedge", "garden_hedge",
             "tree", "tree2", "pine", "olive", "palm", "jungle", "bamboo", "scrub", "kunai", "marsh", "dead_tree",
@@ -55,8 +56,7 @@ def camo_mult(game, a) -> float:
 def fieldcraft(a) -> float:
     """How much a man's movement and shape give him away: his stealth skill (skills.py) - about 1 for most
     soldiers, much less for the ones trained or born to go unseen."""
-    from .skills import stealth_mult
-    return stealth_mult(a)
+    return _stealth_mult(a)
 
 
 def alertness(game, viewer) -> float:
@@ -103,8 +103,7 @@ def notice(game, viewer, target, dist, fr) -> bool:
         rate *= 1.6
     rate *= 0.4 + 0.6 * fieldcraft(target)
     if hasattr(viewer, "body"):
-        from .skills import observe_mult
-        rate *= observe_mult(viewer)             # a sharp eye picks him out sooner
+        rate *= _observe_mult(viewer)            # a sharp eye picks him out sooner
     target.ai["near_enemy_turn"] = t
     lvl = min(1.0, lvl + rate)
     aw[target.id] = (lvl, t)

@@ -64,6 +64,7 @@ fn _fow_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(smoke::diffuse, m)?)?;
     m.add_function(wrap_pyfunction!(smoke::env_scan, m)?)?;
     m.add_function(wrap_pyfunction!(movement::step_scores, m)?)?;
+    m.add_function(wrap_pyfunction!(movement::step_scores_indexed, m)?)?;
     m.add_function(wrap_pyfunction!(lighting::light_mask, m)?)?;
     #[cfg(feature = "gpu")]
     m.add_class::<gpu::GpuRoutes>()?;

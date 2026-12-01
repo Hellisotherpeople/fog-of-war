@@ -76,6 +76,21 @@ class PlayMenusMixin:
         if who is not None and who is not p and (who.side == p.side or who.state == "surrendered") and \
                 player_can_see_actor(g, who):
             opts.append((f"{who.His} chain of command", "chain", None, True))
+            if who.side == p.side and who.active and not who.downed and who.vehicle is None and who.z == 0:
+                ok_man = (who.squad is p.squad and p.squad is not None and (p.squad.player_led or p.squad.leader is p)) or \
+                         (who.squad is not None and g.command.authority(g, who.squad)[0]) or (p.rank > who.rank)
+                if ok_man:
+                    from .maintenance import riders_capacity
+                    vnear = [v for v in g.vehicles if not v.dead and v.side == p.side and v.near(who.x, who.y) <= 12
+                             and (v.crew < v.vt.crew or len(v.passengers) < riders_capacity(v))]
+                    if vnear:
+                        vtgt = min(vnear, key=lambda v: v.near(who.x, who.y))
+                        if vtgt.crew < vtgt.vt.crew:
+                            opts.append((f"Order {who.last_name} to crew the {vtgt.vt.name}", ("mount_actor_crew", who.id, vtgt.id),
+                                         (220, 210, 150), True))
+                        if len(vtgt.passengers) < riders_capacity(vtgt):
+                            opts.append((f"Order {who.last_name} onto the {vtgt.vt.name}", ("mount_actor_ride", who.id, vtgt.id),
+                                         (220, 210, 150), True))
             if who.side == p.side and who.active and who.squad is not None and who.squad is not p.squad:
                 ok_cmd, _ = g.command.authority(g, who.squad)
                 if ok_cmd:
@@ -91,7 +106,9 @@ class PlayMenusMixin:
         if m.in_bounds(mx, my) and (mx, my) != (p.x, p.y) and (not m.explored[mx, my] or (
                 (m.walk[mx, my] or T.DOOR[m.t[mx, my]]) and m.water[mx, my] < 2 and (mx, my) not in g.vehicle_at)):
             opts.append(("Go there" + ("" if m.explored[mx, my] else " (find a way)"), "go", None, True))
-        if p.weapon is not None and p.weapon.t.kind == "gun" or p.vehicle is not None:
+        if (p.weapon is not None and p.weapon.t.kind == "gun" and p.vehicle is None) or \
+                (p.vehicle is not None and p.vehicle.player_crewed):
+            opts.append(("Aim at it", "aim_at", None, True))
             opts.append(("Fire at it", "fire", None, True))
         if any(i.t.kind == "grenade" for i in p.inv):
             opts.append(("Throw a grenade there", "throw", None, True))
@@ -104,6 +121,8 @@ class PlayMenusMixin:
         if p.squad is not None and p.squad.player_led:
             opts.append(("Order the squad there", "order_move", None, True))
             opts.append(("Order an assault on it", "order_attack", None, True))
+            opts.append(("Order suppressing fire on it", "order_suppress", None, True))
+            opts.append(("Order a flank on it", "order_flank", None, True))
         # a vehicle: getting in (or onto it), out of it, and keeping it going
         veh = g.vehicle_at.get((mx, my))
         if veh is not None and not veh.dead:
@@ -113,9 +132,17 @@ class PlayMenusMixin:
                                 "veh_exit", (200, 220, 150), True))
             elif p.vehicle is None and p.z == 0 and veh.near(p.x, p.y) <= 1 and (veh.side == p.side or veh.abandoned or veh.crew == 0):
                 why = self._why_not_enter(veh)
-                inside = veh.vt.seats or p.role == "tank_crew" or veh.crew < veh.vt.crew or veh.abandoned
-                label = f"Get in the {veh.vt.name}" if inside else f"Climb onto the {veh.vt.name}'s hull and ride"
-                opts.insert(0, (label + (f" ({why})" if why else ""), "veh_enter", (200, 220, 150), why is None))
+                cmd_ok = self._can_command_vehicle(veh)
+                if veh.side == p.side and veh.crew >= veh.vt.crew and cmd_ok:
+                    opts.insert(0, (f"Take a crew seat (order a man out of the {veh.vt.name})",
+                                    "veh_force_crew", (200, 230, 150), True))
+                    if len(veh.passengers) < MT.riders_capacity(veh):
+                        opts.insert(1, (f"Climb onto the {veh.vt.name}'s hull and ride" if not veh.vt.seats else
+                                        f"Ride as a passenger in the {veh.vt.name}", "veh_ride", (200, 220, 150), True))
+                else:
+                    inside = veh.vt.seats or p.role == "tank_crew" or veh.crew < veh.vt.crew or veh.abandoned
+                    label = f"Get in the {veh.vt.name}" if inside else f"Climb onto the {veh.vt.name}'s hull and ride"
+                    opts.insert(0, (label + (f" ({why})" if why else ""), "veh_enter", (200, 220, 150), why is None))
                 if veh.side == p.side:
                     jobs = MT.repairs(veh)
                     if jobs:
@@ -127,11 +154,21 @@ class PlayMenusMixin:
                     if MT.is_supply_truck(veh):
                         opts.insert(1, (f"Take a crate of shells ({veh.ai.get('cargo', 0)} rounds on the truck)",
                                         "veh_crate", (220, 200, 140), p.invent.hands is None))
+            if veh.side == p.side and self._can_command_vehicle(veh) and \
+                    veh.near(p.x, p.y) <= max(12, int(g.command.voice_range(g))):
+                if len(veh.passengers) < MT.riders_capacity(veh):
+                    opts.append((f"Order nearby men onto the {veh.vt.name}", "veh_mount_riders", (220, 210, 150), True))
+                if veh.crew < veh.vt.crew:
+                    opts.append((f"Order a nearby soldier to crew the {veh.vt.name}", "veh_mount_crew", (220, 210, 150), True))
+                if any(a is not p for a in veh.passengers):
+                    opts.append((f"Order riders off the {veh.vt.name}", "veh_dismount_riders", (220, 195, 140), True))
+                if veh.crew > (1 if (p.vehicle is veh and veh.player_crewed) else 0):
+                    opts.append((f"Order crew out of the {veh.vt.name}", "veh_dismount_crew", (240, 195, 130), True))
         # our own men and machines: nothing on the list to shoot them with (you still can - aim with f)
         mine = (veh is not None and not veh.dead and veh.side == p.side) or \
             (who is not None and who is not p and who.side == p.side and who.state == "ok")
         if mine or veh is not None:
-            opts = [o for o in opts if not (o[1] == "peek" or mine and o[1] in ("fire", "throw", "arty", "flare"))]
+            opts = [o for o in opts if not (o[1] == "peek" or mine and o[1] in ("aim_at", "fire", "throw", "arty", "flare"))]
         self.open_popup(Popup("", opts, (sx, sy)), lambda v: self._context(v, mx, my))
 
     def _context(self, v, x, y):
@@ -143,15 +180,29 @@ class PlayMenusMixin:
             return
         if v == "fleet":
             return self._to_the_fleet()
-        if v in ("veh_enter", "veh_exit", "veh_help", "veh_shells", "veh_crate"):
+        if isinstance(v, tuple) and v[0] in ("mount_actor_crew", "mount_actor_ride"):
+            who = next((a for a in g.actors if a.id == v[1] and a.alive), None)
+            veh = next((vh for vh in g.vehicles if vh.id == v[2] and not vh.dead), None)
+            if who is not None and veh is not None:
+                return self._vehicle_command_action(veh, "mount_crew" if v[0] == "mount_actor_crew" else "mount_riders",
+                                                    actor=who)
+            return
+        if v in ("veh_enter", "veh_force_crew", "veh_ride", "veh_exit", "veh_help", "veh_shells", "veh_crate",
+                 "veh_mount_riders", "veh_mount_crew", "veh_dismount_riders", "veh_dismount_crew"):
             from . import maintenance as MT
             veh = g.vehicle_at.get((x, y)) or g.player.vehicle
             if veh is None:
                 return
             if v == "veh_enter":
                 return self._enter_vehicle(veh)
+            if v == "veh_force_crew":
+                return self._enter_vehicle(veh, force_crew=True)
+            if v == "veh_ride":
+                return self._enter_vehicle(veh, ride_only=True)
             if v == "veh_exit":
                 return self._vehicle_choice(veh, ("exit", None))
+            if v in ("veh_mount_riders", "veh_mount_crew", "veh_dismount_riders", "veh_dismount_crew"):
+                return self._vehicle_command_action(veh, v[4:])
             if v == "veh_help":
                 return MT.help_with(self, veh)
             if v == "veh_shells":
@@ -212,6 +263,10 @@ class PlayMenusMixin:
             self.enter_mode("look", (x, y))
         elif v == "go":
             self.start_travel(x, y)
+        elif v == "aim_at":
+            self.begin_target()
+            if self.mode == "target":
+                self.cursor = (x, y)
         elif v == "fire":
             self.begin_target()
             if self.mode == "target":
@@ -219,8 +274,14 @@ class PlayMenusMixin:
                 self.mode_confirm()
         elif v == "throw":
             gr = [i for i in g.player.inv if i.t.kind == "grenade"]
-            if gr:
-                self.act(A.throw(g, g.player, gr[0], x, y, 0))
+            if len(gr) == 1:
+                self.cook = 0
+                self.enter_mode("throw", (x, y), {"item": gr[0]})
+            elif len(gr) > 1:
+                opts = [(i.name, i, self._item_color(i), True) for i in gr]
+                self.open_popup(Popup("Throw which?", opts, self._screen_anchor()),
+                                lambda it: (setattr(self, "cook", 0),
+                                            self.enter_mode("throw", (x, y), {"item": it})) if it is not None else None)
         elif v == "arty":
             self._fire_mission((x, y))
         elif v == "flare":
@@ -232,3 +293,17 @@ class PlayMenusMixin:
             self._order_move((x, y))
         elif v == "order_attack":
             self._order_attack((x, y))
+        elif v == "order_suppress":
+            if g.player.squad is not None:
+                sent, fails = g.command.issue(g, [g.player.squad], "suppress", (x, y))
+                if not sent and fails:
+                    g.msg(fails[0][1], "warn")
+                else:
+                    self.act(50)
+        elif v == "order_flank":
+            if g.player.squad is not None:
+                sent, fails = g.command.issue(g, [g.player.squad], "flank", (x, y))
+                if not sent and fails:
+                    g.msg(fails[0][1], "warn")
+                else:
+                    self.act(50)

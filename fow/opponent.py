@@ -38,7 +38,7 @@ SCHOOLS = {
     "china": (0.4, 0.35, 0.7, 0.3, 0.5),
 }
 SCHOOL_WORD = {
-    "germany": ("a methodical staff officer who rehearses everything and hates the dark", "method"),
+    "germany": ("a methodical staff officer who rehearses everything and moves by night when he must", "method"),
     "ussr": ("a driver who will spend men like shells and is not moved by the bill", "mass"),
     "japan": ("a night fighter who wants the bayonet and will not call off an attack", "banzai"),
     "usa": ("a careful, well-supported commander who prepares the ground before he moves on it", "fire"),
@@ -272,12 +272,16 @@ def probe(game, side, squads):
     ob = _enemy_objective(game, side)
     if sq is None or ob is None or sq.anchor() is None:
         return
+    if sq.rep.get("intent", {}).get("mission") == "reserve":
+        return
     if game.turn - sq.last_contact < 120 or sq.order.kind in ("attack", "assault"):
         return
     st["probe_turn"] = game.turn
     st["probes"] += 1
     sq.rep["probe"] = game.turn + 300
-    sq.order = Order("move", target=(ob.x, ob.y), radius=max(4, ob.radius // 2), issued=game.turn)
+    o = Order("move", target=(ob.x, ob.y), radius=max(4, ob.radius // 2), issued=game.turn)
+    o.mod = {"probe": True}
+    sq.order = o
     sq.arrived = False
     net(game, side, f"patrol out toward {ob.name.casefold()}; report by radio.")
 
@@ -318,7 +322,7 @@ def relieve(game, side, squads):
     # (a company of the line: an aid post down to its surgeon isn't "a company that has come apart")
     broken = [q for q in squads if q.members and q.anchor() is not None and not q.player_led and
               q.kind not in ("hq", "staff", "rear", "aid", "supply") and not q.__dict__.get("no_count") and
-              q.order.kind not in ("retreat", "resupply") and
+              q.order.kind not in ("retreat", "resupply") and q.last_contact >= 0 and
               q.strength() < max(2, q.__dict__.get("initial", 9) * 0.35)]
     if not broken:
         return
@@ -334,7 +338,7 @@ def relieve(game, side, squads):
         rear_pt = edge_band_point(game, e, game.rng, depth=(6, 16))
         sq.order = Order("move", target=rear_pt, radius=8, issued=game.turn)
         sq.arrived = False
-    sq.rep["relieved"] = game.turn
+    sq.rep["relieved"] = game.turn + 360
     sq.morale = min(100.0, sq.morale + 12)
     net(game, side, f"{sq.name.casefold()} relieved and made up to strength; {n} replacements up.",
         important=True)

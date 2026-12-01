@@ -577,6 +577,16 @@ def _collect_airman(game, a):
     if a.squad is not None and a in a.squad.members:
         a.squad.members.remove(a)
         a.squad.gone = not a.squad.members
+    if p.squad is None:
+        from .entities import Squad
+        from .ai import Order
+        sq = Squad(p.side, p.nation, "Circuit", "infantry")
+        sq.members.append(p)
+        sq.leader = p
+        sq.player_led = True
+        sq.order = Order("follow", src="player")
+        p.squad = sq
+        game.squads.append(sq)
     a.squad = p.squad
     p.squad.members.append(a)
     p.squad.player_led = True
@@ -911,13 +921,17 @@ def _special_duties(game, side, nation):
 
 
 def lights_up(game, d) -> bool:
-    """Are the lights out on the field when the aircraft comes over: the player with torches at the DZ, or the
-    reception committee with theirs.  (The S-Phone, from anywhere near, talks the pilot in.)"""
+    """Are the lights out on the field when the aircraft comes over: laid-out torches, the player with torches at
+    the DZ, the reception committee with theirs, or the S-Phone talking the pilot in from nearby."""
+    if d.get("lights"):
+        return True
     p = game.player
     x, y = d["dz"]
-    near = p.alive and not p.downed and max(abs(p.x - x), abs(p.y - y)) <= 8
+    dist = max(abs(p.x - x), abs(p.y - y)) if p.alive and not p.downed else 999
+    if dist <= 40 and p.find(lambda i: i.t.tool == "sphone" and i.functional) is not None:
+        return True
     torches = sum(i.count for i in p.inv if i.t.tool == "torch")
-    if near and (torches >= 1 or p.find(lambda i: i.t.tool == "sphone") is not None):
+    if dist <= 8 and torches >= 1:
         return True
     rc = _committee(game)
     if rc is not None:
@@ -1012,9 +1026,10 @@ def _container_load(game, nation):
                 "pe_808": "tol_block", "mills": "rgd33", "gammon": "rgd33", "liberator": "tt33",
                 "ammo_45acp": "ammo_762t", "m1911": "tt33", "francs": "roubles", "chocolate": "ration"}
     elif nation == "germany":
-        swap = {"sten": "mp40", "mag_9mm_32_smg": "mag_9mm_32_smg", "bren": "mg42", "lee_no4": "kar98k",
-                "ammo_303": "ammo_792", "pe_808": "tol_block", "mills": "stielhandgranate", "gammon": "stielhandgranate",
-                "liberator": "p38", "m1911": "p38", "ammo_45acp": "ammo_9mm", "francs": "francs"}
+        swap = {"sten": "mp40", "mag_9mm_32_smg": "mag_9mm_32_smg", "bren": "mg42", "mag_303_30_lmg": "belt_792_50",
+                "lee_no4": "kar98k", "ammo_303": "ammo_792", "pe_808": "tol_block", "mills": "stielhandgranate",
+                "gammon": "stielhandgranate", "liberator": "p38", "m1911": "p38", "ammo_45acp": "ammo_9mm",
+                "francs": "francs"}
     elif nation == "poland":
         swap = {"francs": "zloty"}
     out = []

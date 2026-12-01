@@ -218,22 +218,48 @@ class Inventory:
 
     def _sig(self):
         """Per-inventory change token (avoids global cache invalidation across every soldier)."""
-        gv = 0
-        for g in self.pockets:
-            gv += getattr(g, "_ver", 0)
-        rig = self.slots["rig"]
-        if rig is not None:
-            for g in container_grids(rig):
-                gv += getattr(g, "_ver", 0)
-        body = self.slots["body"]
-        if body is not None and body.t.get("grids"):
-            for g in container_grids(body):
-                gv += getattr(g, "_ver", 0)
-        pack = self.slots["pack"]
-        if pack is not None and pack.t.get("grids"):
-            for g in container_grids(pack):
-                gv += getattr(g, "_ver", 0)
-        return (_VER[0], gv, self.hands, tuple(self.slots.values()))
+        pk = self.pockets
+        try:
+            gv = pk[0]._ver + pk[1]._ver + pk[2]._ver + pk[3]._ver
+        except (AttributeError, IndexError):
+            gv = 0
+            for g in pk:
+                v = getattr(g, "_ver", None)
+                if v is None:
+                    g._ver = 0
+                    v = 0
+                gv += v
+        sl = self.slots
+        rig = sl["rig"]
+        if rig is not None and rig.data:
+            gs = rig.data.get("grids")
+            if gs:
+                for g in gs:
+                    try:
+                        gv += g._ver
+                    except AttributeError:
+                        g._ver = 0
+        body = sl["body"]
+        if body is not None and body.data:
+            gs = body.data.get("grids")
+            if gs:
+                for g in gs:
+                    try:
+                        gv += g._ver
+                    except AttributeError:
+                        g._ver = 0
+        pack = sl["pack"]
+        if pack is not None and pack.data:
+            gs = pack.data.get("grids")
+            if gs:
+                for g in gs:
+                    try:
+                        gv += g._ver
+                    except AttributeError:
+                        g._ver = 0
+        return (gv, id(self.hands),
+                id(sl["primary"]), id(sl["secondary"]), id(sl["holster"]), id(sl["melee"]),
+                id(sl["head"]), id(body), id(rig), id(pack))
 
     def items(self):
         """Everything carried, in reach order (cached until a slot or a grid changes)."""

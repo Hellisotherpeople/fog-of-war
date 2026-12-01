@@ -257,7 +257,18 @@ def bearer_act(game, a) -> int | None:
             return do_step(game, a, best_step(game, a, [(brain.home, 1.0)], crowd=False)) or 100
         return 100
     if st["stage"] == "coming":
-        if max(abs(a.x - p.x), abs(a.y - p.y)) <= 1:
+        if a.z != p.z:
+            # Multi-storey rescue: navigate to the building's stairs and match the patient's floor
+            b = game.map.building_at(p.x, p.y, p.z)
+            if b is not None:
+                from .floors import _stairs_in
+                st_pt = _stairs_in(game.map, b[0])
+                if st_pt is not None:
+                    if (a.x, a.y) == st_pt:
+                        dz = 1 if p.z > a.z else -1
+                        return A.climb(game, a, dz) or 100
+                    return path_step(game, a, st_pt[0], st_pt[1], margin=30) or 100
+        if a.z == p.z and max(abs(a.x - p.x), abs(a.y - p.y)) <= 1:
             if p.vehicle is not None:
                 A.exit_vehicle(game, p)
             from . import medical as MED
@@ -402,14 +413,21 @@ def _heal(p):
     from .body import BLOOD_MAX
     b.blood = BLOOD_MAX
     for attr, v in (("pain", 0.0), ("shock", 0.0), ("unconscious", 0), ("temp", 37.0), ("wet", 0.0),
-                    ("morphine", 0.0), ("alcohol", 0.0)):
+                    ("morphine", 0.0), ("alcohol", 0.0), ("sepsis", False)):
         if hasattr(b, attr):
             setattr(b, attr, v)
+    b.__dict__["splint_turn"] = {}
     p.fatigue = 0.0
     p.stamina = 100.0
     p.morale = max(p.morale, 75.0)
     p.suppression = 0.0
     p.state = "ok"
+    p.ai["sleep_debt"] = 0.0
+    nd = p.ai.get("needs")
+    if isinstance(nd, dict):
+        nd["hunger"] = 0.0
+        nd["thirst"] = 0.0
+        nd["infection"] = 0.0
     for k in [k for k in p.ai if k.startswith("_heal_") or k in ("recovering", "at_aid", "to_aid", "surgery",
                                                                   "carried_by", "hit_turn")]:
         p.ai.pop(k, None)

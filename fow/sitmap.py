@@ -284,9 +284,10 @@ def _items(game, wd, sh, views, has_map, orders):
                 ux, uy = theirs_at.get((cx, cy), (hx + 30, hy))
                 out.append(("unit", ux, uy, False, kind, min(4, int(power(foe) / 5 + 0.99)), stale,
                             view.fort and view.control != side, (cx, cy)))
-        inst = [k for k, s, okk in view.installations if okk and s == side]
-        for n, k in enumerate(inst[:3]):
-            out.append(("inst", hx - 20 + n * 26, hy + 34, k))
+        inst = [(k, s == side) for k, s, okk in view.installations
+                if okk and (s == side or (rep and rep.get("enemy_known")))]
+        for n, (k, mine_i) in enumerate(inst[:3]):
+            out.append(("inst", hx - 20 + n * 26, hy + 34, k, mine_i, stale))
     for o in orders:
         src = wd.cell(*o["src"]).hub
         if o["kind"] in ("attack", "move") and o.get("dst"):
@@ -401,7 +402,8 @@ def paint(c, arg):
             _counter(d, px(it[1], it[2]), cu * (1.25 if len(it) > 9 else 1.0), it[3], it[4], it[5], it[6], it[7],
                      it[9] if len(it) > 9 else 2)
         elif it[0] == "inst":
-            _installation(d, px(it[1], it[2]), cu, it[3])
+            _installation(d, px(it[1], it[2]), cu, it[3], it[4] if len(it) > 4 else True,
+                          it[5] if len(it) > 5 else False)
         elif it[0] == "order":
             x, y = px(it[1], it[2])
             col = (OURS if it[3] in ("hold", "air") else (176, 132, 30)) + (255,)
@@ -450,9 +452,10 @@ def _counter(d, at, u, own, kind, strength, stale, fort, echelon=2):
         d.arc([x - w - u * 4, y - h - u * 2, x + w + u * 4, y + h + u * 9], 200, 340, fill=col, width=int(u * 1.3))
 
 
-def _installation(d, at, u, kind):
+def _installation(d, at, u, kind, own=True, stale=False):
     x, y = at
-    col = (40, 96, 60, 255)
+    base_col = (40, 96, 60) if own else THEIRS
+    col = base_col + (145 if stale else 255,)
     r = u * 4
     if kind == "artillery":
         d.ellipse([x - r * 0.6, y - r * 0.6, x + r * 0.6, y + r * 0.6], fill=col)

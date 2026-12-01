@@ -18,6 +18,70 @@ fn cell(x: f64, y: f64) -> (i64, i64) {
 }
 
 impl SpatialIndex {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fill_context(
+        &self,
+        x: f64,
+        y: f64,
+        side: i8,
+        skip: usize,
+        crowd: bool,
+        occ: &mut [i8; 9],
+        mates: &mut Vec<(i64, i64)>,
+    ) {
+        *occ = [0i8; 9];
+        let has_veh = !self.vehicles.is_empty();
+        let ix = x as i64;
+        let iy = y as i64;
+        for dx in -1..=1i64 {
+            for dy in -1..=1i64 {
+                let px = ix + dx;
+                let py = iy + dy;
+                let i = ((dx + 1) * 3 + dy + 1) as usize;
+                if has_veh && self.vehicles.contains(&(px, py)) {
+                    occ[i] = -1;
+                    continue;
+                }
+                if let Some(ids) = self.buckets.get(&cell(px as f64, py as f64)) {
+                    for &k in ids {
+                        let p = self.positions[k];
+                        if p.0 == px as f64 && p.1 == py as f64 {
+                            let f = self.flags[k];
+                            occ[i] = if self.sides[k] != side || f & 1 != 0 || f & 2 != 0 {
+                                -1
+                            } else {
+                                1
+                            };
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        mates.clear();
+        if crowd {
+            let (cx, cy) = cell(x, y);
+            for bx in cx - 1..=cx + 1 {
+                for by in cy - 1..=cy + 1 {
+                    if let Some(ids) = self.buckets.get(&(bx, by)) {
+                        for &k in ids {
+                            if k == skip {
+                                continue;
+                            }
+                            let p = self.positions[k];
+                            if self.sides[k] == side
+                                && (p.0 - x).abs() <= 2.0
+                                && (p.1 - y).abs() <= 2.0
+                            {
+                                mates.push((p.0 as i64, p.1 as i64));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn query(&self, x: f64, y: f64, radius: f64) -> Vec<usize> {
         if radius < 0.0 || !radius.is_finite() || !x.is_finite() || !y.is_finite() {
             return Vec::new();

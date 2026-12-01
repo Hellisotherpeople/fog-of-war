@@ -11,12 +11,15 @@ import tcod
 from . import tiles as T
 from .constants import COMPASS
 from . import fastpath as FP
+from .difficulty import get as _diff
 from .entities import riding
 from .floors import inside
 from .floors import open_top as _open_top
 from .relief import body_height, crest_clear, elevation, eye_height, flat, over_the_top
 from .stealth import camo_mult, fieldcraft
 from .stealth import notice as _notice
+from .vdamage import hatch_user as _hatch_user, optics_mult as _optics_mult
+from .crew import manned as _crew_manned
 
 DAY_RANGE = 62
 NIGHT_RANGE = 7
@@ -113,7 +116,6 @@ def base_view_range(game) -> float:
 def viewer_range(game, viewer) -> float:
     r = game.view_range_cache
     if getattr(viewer, "is_player", False) is False and getattr(viewer, "side", None) != game.player_side:
-        from .difficulty import get as _diff
         r *= _diff(game, "enemy_spot")          # the enemy looks as hard as the preset says
     if getattr(viewer, "vt", None) is not None:
         return r * vehicle_eye(viewer)
@@ -139,14 +141,12 @@ def vehicle_eye(v) -> float:
     (and binoculars round his neck, standing eight feet up) sees furthest; buttoned up, it's periscopes
     and vision blocks, and worse if they're cracked; with no commander, only the gunner's sight and the
     driver's visor.  Open-topped vehicles, guns and lorries see like the men in them."""
-    from .vdamage import hatch_user, optics_mult
-    seat = hatch_user(v)
+    seat = _hatch_user(v)
     if seat is None:
         return 1.0
-    from .crew import manned
-    if seat in manned(v) or (v.player_crewed and v.player_station == seat):
-        return 1.15 if not v.buttoned else 0.65 * optics_mult(v)
-    return 0.5 * optics_mult(v)
+    if seat in _crew_manned(v) or (v.player_crewed and v.player_station == seat):
+        return 1.15 if not v.buttoned else 0.65 * _optics_mult(v)
+    return 0.5 * _optics_mult(v)
 
 
 def player_eye(game):
@@ -363,8 +363,8 @@ def los_clear(game, x0, y0, x1, y1, high=False, h0=1.6, h1=1.6) -> bool:
 
 
 def _high(e) -> bool:
-    """Up in (or on) a vehicle: a man there sees over the corn, and is seen over it."""
-    return getattr(e, "vt", None) is not None or getattr(e, "vehicle", None) is not None
+    """Up in (or on) a vehicle, or on an upper storey: sees over hedges and crops, and is seen over them."""
+    return getattr(e, "vt", None) is not None or getattr(e, "vehicle", None) is not None or (getattr(e, "z", 0) or 0) > 0
 
 
 def can_detect(game, viewer, target, dist=None, r=None, conceal=None) -> bool:

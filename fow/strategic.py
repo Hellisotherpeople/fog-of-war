@@ -936,6 +936,8 @@ class Strategic:
             if not s.playable:
                 continue
             for n in self.neighbors(s):
+                if not n.playable:
+                    continue
                 if n.control is not None and s.control is not None and n.control != s.control:
                     pairs.append((s, n))
         rng.shuffle(pairs)
@@ -1245,12 +1247,10 @@ class Strategic:
                 if rng.random() < 0.3 + 0.7 * self.supply_of(side, tgt):   # (the lorries that bring them up)
                     self._arrive(tgt, side, Counter({"inf": 1}))
                 repl -= 1
-            owned = [s for s in self.active() if s.control == side]
+            owned = [s for s in self.active() if s.control == side and s.playable]
             if not owned:
                 continue
-            supply = self.support_mult(side, "supply", owned[0]) if owned else 1.0
-            if side == self.attacker:
-                supply *= 1.25       # the side with the initiative brought more
+            att_mult = 1.25 if side == self.attacker else 1.0       # the side with the initiative brought more
             fronts = [s for s in owned if self.is_front(s, side)]
             rear = sorted(fronts, key=lambda s: power(s.units[side]))[:3] or \
                 sorted(owned, key=lambda s: -self._front_distance(s, side))[:2]
@@ -1259,6 +1259,7 @@ class Strategic:
                 if sea and rng.random() < 0.5:
                     rear = sea[:1]
             for s in rear:
+                supply = self.support_mult(side, "supply", s) * att_mult
                 if rng.random() < 0.45 * th.get("intensity", 1.0) * supply * (0.4 + 0.6 * self.supply_of(side, s)):
                     add = Counter({"inf": self.sc(rng.randint(1, 2))})
                     if rng.random() < th["armor"].get(side, 0.3) * 0.5:

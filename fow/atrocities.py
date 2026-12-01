@@ -49,7 +49,7 @@ def note(game, kind, where=None, detail="", by="you"):
     elif kind in ("civilian_killed", "town_shelled"):
         game.msg(f"{line} Nobody in the section looks surprised.", "info")
     elif kind == "camp_selection":
-        game.msg(f"{line}.", "info")
+        game.msg(line, "info")
     else:
         game.msg(line, "info")
 

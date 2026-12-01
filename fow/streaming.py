@@ -18,8 +18,9 @@ LAYERS = ('t', 'hp', 'var', 'fire', 'smoke', 'blood', 'scorch', 'explored', 'ele
 POINTS = frozenset(('target', 'last_pos', 'last_seen_pos', 'origin', 'point', 'pos', 'destination',
                    'path_goal', 'post', 'rally', 'flank_target', 'staff_rendezvous', 'home',
                    'fired_on', 'throw_smoke', 'df_pos', 'anchor', 'src', 'aim_point', 'aim_target'))
-POINTS = POINTS | {'last_shot', 'dig_at', 'run_pos', 'source', 'dz', 'task_pile', 'drop_stash', 'camp_post'}
-POINT_LISTS = frozenset(('path', 'targets', 'tiles', 'route', 'pts', 'rail_tiles'))
+POINTS = POINTS | {'last_shot', 'dig_at', 'run_pos', 'source', 'dz', 'task_pile', 'drop_stash', 'camp_post', 'billet',
+                   'sabotage_target', 'spot'}
+POINT_LISTS = frozenset(('path', 'targets', 'tiles', 'route', 'pts', 'rail_tiles', 'own', 'foe'))
 
 
 def point(value, dx, dy):
@@ -104,7 +105,7 @@ def remember_objective(sq, m):
 
 class Landscape:
     WORLD_STATE = ('shells','explosives','pending_explosions','smoke_sources','medevac',
-                   'field_order','base_order','mission','intel_pending','_counter_battery','agent')
+                   'field_order','base_order','mission','intel_pending','_counter_battery','agent','consolidate')
     def __getstate__(self):
         state = dict(self.__dict__)
         state.pop('_terrain_window', None)  # transient padded storage is never duplicated in saves
@@ -688,6 +689,10 @@ class Landscape:
         self.active_vehicles = {v.id for v in vehicles}
         self.active_squads = active_squads
         dx, dy = old_origin[0] - ox, old_origin[1] - oy
+        old_cam = game.map.__dict__.get('cam_bonus') if game.map is not None else None
+        if old_cam:
+            m.cam_bonus = {(cx + dx, cy + dy): bv for (cx, cy), bv in old_cam.items()
+                           if m.in_bounds(cx + dx, cy + dy)}
         self._shift_game(game, dx, dy)
         game.map = self.frame = m
         self.locate_player(game,game.strategic.at(wx // self.w, wy // self.h, create=True))
@@ -807,6 +812,13 @@ class Landscape:
         records(g.command.known, dx, dy)
         for task in g.duty._tasks():
             records(task, dx, dy)
+        sec = getattr(g, 'sector', None)
+        if sec is not None and isinstance(sec.__dict__.get('security'), dict):
+            for sdata in sec.security.values():
+                if isinstance(sdata, dict):
+                    for rep in sdata.get('reports', ()):
+                        if isinstance(rep, dict) and 'pos' in rep:
+                            rep['pos'] = point(rep['pos'], dx, dy)
         g.__dict__.pop('_support_claims', None)
         g.__dict__.pop('_order_hint', None)
 

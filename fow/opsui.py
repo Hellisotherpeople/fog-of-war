@@ -195,7 +195,9 @@ class OperationsState:
                     out.append(n)
                     seen.add((n.x, n.y))
         if kind == "commit":
-            out = [st.at(*k) for k in d["sectors"] if st.at(*k)] + out
+            own = [st.at(*k) for k in d["sectors"] if st.at(*k)]
+            own_xy = {(c.x, c.y) for c in own}
+            out = own + [c for c in out if (c.x, c.y) not in own_xy]
         return out
 
     def on_key(self, key):

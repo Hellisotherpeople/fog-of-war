@@ -126,10 +126,27 @@ def _do(ps, a, method):
         chance *= 0.6
     use(g, p, "languages", 0.1)
     g.msg(about(a, _DID.get(method) or f"You {METHODS[method][0].lower()}."), "info")
+    # Rough handling unsettles nearby comrades and risks coerced, exaggerated answers
+    coerced_bad = False
+    if method == "pressure":
+        for o in g.near(p.x, p.y, 6, p.side):
+            if o is not p and o.alive and not o.downed:
+                o.ai["op"] = max(-100.0, o.ai.get("op", 0.0) - 4.0)
+        coerced_bad = g.rng.random() < 0.25
     if g.rng.random() > min(0.92, chance):
         _tell(g, a, g.rng.choice(["He shakes his head.", "He says his name, rank and number, and stops.",
                             "He looks past you and says nothing.", "He shrugs. He has told it all before."]),
               "info")
+        ps.act(METHODS[method][1])
+        return
+    if coerced_bad:
+        # Frightened prisoner invents a plausible-sounding position just to make it stop
+        fx = max(1, min(g.map.w - 2, a.x + g.rng.randint(-18, 18)))
+        fy = max(1, min(g.map.h - 2, a.y + g.rng.randint(-18, 18)))
+        cid = -abs(hash((a.id, g.turn, fx, fy))) or -1
+        g.brains[p.side].contacts[cid] = Contact(cid, fx, fy, g.turn, "inf")
+        _note(g, p, fx, fy, "inf")
+        _tell(g, a, "He blurts out a grid reference too quickly — he sounds eager to say whatever you want.", "warn")
         ps.act(METHODS[method][1])
         return
     gave = intr["gave"]

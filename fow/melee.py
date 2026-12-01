@@ -453,7 +453,8 @@ def _defended(game, a, target, move):
 def _free_blade(game, a):
     tid = a.ai.pop("stuck_in", None)
     t = next((o for o in game.actors if o.id == tid), None)
-    if t is not None and t.alive and game.rng.random() < 0.5:
+    if t is not None and t.alive and getattr(t, "z", 0) == getattr(a, "z", 0) and \
+            max(abs(t.x - a.x), abs(t.y - a.y)) <= 1 and game.rng.random() < 0.5:
         from .combat import hit_actor
         hit_actor(game, t, 6, "cut", a, "bayonet", part="torso", silent=True)
     if a.is_player:
