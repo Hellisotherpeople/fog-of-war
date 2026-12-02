@@ -132,7 +132,15 @@ CIVILIAN_JOBS = {"nurse": 0.9, "railway worker": 0.15, "shopkeeper": 0.5, "farm 
 # A second name is what it became when it was made Guards.  (Each was one regiment among its kind: of some
 # seventy night bomber regiments on the Po-2, sixty on the Pe-2, and a hundred and fifty and more on Yaks.
 # Flown from by choice, it is the special unit night_witches.)
-REGIMENTS = {
+from typing import TypedDict
+
+
+class _RegimentSpec(TypedDict):
+    share: float
+    names: tuple[tuple[float, str], ...]
+
+
+REGIMENTS: dict[str, _RegimentSpec] = {
     "po2": dict(names=((1942.4, "588th Night Bomber Aviation Regiment"),
                        (1943.09, "46th Guards Night Bomber Aviation Regiment")), share=0.015),
     "pe2": dict(names=((1943.0, "587th Bomber Aviation Regiment"),

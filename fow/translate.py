@@ -233,7 +233,7 @@ def _of_her(actor, text, en):
     game = speechdir.CURRENT
     d = game.__dict__.get("_speechdir") if game is not None else None
     said = d.__dict__.get("her") if d is not None else None
-    if said is None or said[1] != game.turn:
+    if game is None or said is None or said[1] != game.turn:
         return en
     from . import women
     lg = lang(actor.nation)

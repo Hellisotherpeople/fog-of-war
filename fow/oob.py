@@ -162,7 +162,9 @@ class OOB:
             lst = hier.gen[key] = [dict(name=random_name(rng, self.nation, male=True), grade=g, since=game.turn,
                                         fate=None)]
         cur = lst[-1]
-        return cur["grade"], R.rank_title(self.nation, cur["grade"]), cur["name"], False
+        grade = cur["grade"]
+        assert isinstance(grade, int)
+        return grade, R.rank_title(self.nation, grade), cur["name"], False
 
     def strength(self, game, fid):
         from .operations import live_strength, strength
@@ -213,7 +215,7 @@ class OOB:
     def update(self, game, sectors):
         """Keep the tree in step with the ground we hold: `sectors` are ours, within your reach."""
         st = game.strategic
-        keys = {(c.x, c.y) for c in sectors}
+        {(c.x, c.y) for c in sectors}
         reports = []
         if self.root is None:
             self._build(game, sectors)
@@ -252,6 +254,7 @@ class OOB:
                 bd, best = d, n
         if best is not None and bd <= 3:
             return best
+        assert self.root is not None
         if echelon == self.top:
             return self.nodes[self.root]
         up = LEVELS[LEVELS.index(echelon) + 1]

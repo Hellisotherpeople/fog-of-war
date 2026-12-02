@@ -15,11 +15,34 @@ The drills also carry the side's language.  What is said is in the phrases table
 """
 from __future__ import annotations
 
+from typing import NotRequired, TypedDict
+
 from .data.ranks import COALITION
+
+
+class DrillSpec(TypedDict):
+    label: str
+    verb: str
+    nation: tuple[str, ...] | None
+    grade: int
+    lead: float
+    kind: str
+    blurb: str
+    mods: dict[str, float | bool | str]
+    phrase: str
+    target: bool
+    contrast: NotRequired[bool]
+    ground: NotRequired[tuple[str, ...]]
+    needs: NotRequired[str]
+    radius: NotRequired[int]
+    squads: NotRequired[int]
+    unit: NotRequired[tuple[str, ...]]
+    _squads: NotRequired[list[object]]
+
 
 # grade, leadership skill, and the ground the drill needs.  These are teaching standards, not the
 # rank table: a good corporal with a section that knows him has more to offer than a fresh one.
-DRILLS = {
+DRILLS: dict[str, DrillSpec] = {
     # ------------------------------------------------------------------ every army
     "follow_me": dict(
         label="Follow me", verb="Follow me", nation=None, grade=0, lead=0.0, kind="follow",
@@ -154,7 +177,7 @@ def teachable(game, sq, key):
         return False, f"Not taught in the {sq.nation} army."
     if d.get("nounit"):
         return False, "Not for this unit."
-    if d.get("unit") and (p_unit := game.player.__dict__.get("unit_type")) not in d["unit"] and \
+    if d.get("unit") and game.player.__dict__.get("unit_type") not in d["unit"] and \
             (sq.__dict__.get("special") not in d["unit"]) and (sq.__dict__.get("unit_type") not in d["unit"]):
         return False, "Needs a trained assault unit or specialist."
     if grade(game, sq) < d["grade"]:

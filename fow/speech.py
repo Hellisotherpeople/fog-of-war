@@ -6,7 +6,6 @@ import math
 import textwrap
 import time
 
-from .constants import VIEW_H, VIEW_W
 from .senses import player_can_see_actor
 
 
@@ -92,7 +91,7 @@ def remember(game, x, y, loud, info, actor=None):
     else:
         label, anchor = "Nearby voice", None
     color = (190, 215, 245) if radio else (250, 250, 200) if known else (220, 220, 210)
-    if known and actor.side != p.side:
+    if known and actor is not None and actor.side != p.side:
         color = (255, 180, 170)
     key = (info.get("sid"), game.turn, text)
     captions = game.__dict__.setdefault("_speech_captions", [])

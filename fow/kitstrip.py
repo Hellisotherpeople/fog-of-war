@@ -14,7 +14,7 @@ import textwrap
 import time
 
 from . import icons
-from .constants import UI_BG, UI_DIM, UI_HI, VIEW_H, VIEW_W
+from .constants import UI_BG, UI_DIM, UI_HI
 from .textfit import fit
 
 CW, CH = 4, 2          # text cells per grid cell (the kit screen's)
@@ -210,7 +210,11 @@ def stacks(items) -> list:
             seen[k] = [it, 1, it.count]
             out.append(seen[k])
     res = []
-    for it, n, total in out:
+    for row in out:
+        it = row[0]
+        n = row[1]
+        total = row[2]
+        assert not isinstance(it, int)
         if n == 1:
             res.append((it, tag_for(it), total))
         elif it.t.kind == "mag":

@@ -27,7 +27,19 @@ EYE_NAME = ("dark brown", "brown", "hazel", "green", "grey", "blue")
 # where a man's people came from, as far as it shows: the range his skin falls in (fair, dark), how common
 # each colour of hair and eyes is there, how often the upper lid has no fold, how high the bridge of the nose
 # sits and how heavy a beard grows.  The shape of a face is drawn the same way everywhere.
-ORIGINS = {
+from typing import TypedDict
+
+
+class OriginSpec(TypedDict):
+    skin: tuple[tuple[int, int, int], tuple[int, int, int]]
+    hair: tuple[int, ...]
+    eyes: tuple[int, ...]
+    fold: float
+    bridge: float
+    growth: float
+
+
+ORIGINS: dict[str, OriginSpec] = {
     "north": dict(skin=((240, 208, 184), (212, 170, 138)), hair=(3, 26, 30, 18, 12, 8, 3),
                   eyes=(8, 22, 14, 8, 16, 32), fold=0.03, bridge=5.0, growth=1.5),
     "nordic": dict(skin=((244, 214, 192), (220, 180, 150)), hair=(1, 10, 20, 22, 25, 20, 2),

@@ -17,6 +17,8 @@ objective on his own: that is the section's business, and it goes by bounds.
 """
 from __future__ import annotations
 
+from typing import Any
+
 import math
 
 CARD = "player_job"
@@ -880,9 +882,10 @@ def _vehicle_auto(game, a, v, where) -> None:
             riding_supply = bool(bo and bo.get("kind") == "supply_run" and bo.get("truck") == v.id)
             if not riding_supply:
                 d = _dist(a, nav[0], nav[1])
-                rn = a.ai.get("_ride_nav")
+                rn: dict[str, Any] | None = a.ai.get("_ride_nav")
                 if not isinstance(rn, dict) or rn.get("pt") != nav[:2] or rn.get("vid") != v.id:
-                    rn = a.ai["_ride_nav"] = dict(vid=v.id, pt=nav[:2], best=d, pos=(v.x, v.y), moved_at=game.turn)
+                    rn = dict(vid=v.id, pt=nav[:2], best=d, pos=(v.x, v.y), moved_at=game.turn)
+                    a.ai["_ride_nav"] = rn
                 else:
                     if d < rn["best"]:
                         rn["best"] = d

@@ -69,17 +69,18 @@ class GameMap:
     see_base: NDArray[np.bool_]
     see_high: NDArray[np.bool_]
     see_high_base: NDArray[np.bool_]
-    cover: NDArray[np.int32]
+    cover: NDArray[np.int16]
     tall: NDArray[np.bool_]
-    pos_cover: NDArray[np.int32]
-    conceal: NDArray[np.int32]
-    water: NDArray[np.bool_]
-    flam: NDArray[np.bool_]
+    pos_cover: NDArray[np.int16]
+    conceal: NDArray[np.int16]
+    water: NDArray[np.int8]
+    flam: NDArray[np.int16]
     cost_foot: NDArray[np.int32]
     vcost: NDArray[np.int32]
-    crush: NDArray[np.int32]
+    crush: NDArray[np.int8]
     cover_dir: NDArray[np.float32]
     items: dict[tuple[int, int], list[Item]]
+    buildings: list[tuple[int, int, int, int, str]]
 
     def __init__(self, w: int, h: int, seed: int = 0, *, layers=None, defer_refresh=False):
         self.w = w
@@ -108,7 +109,7 @@ class GameMap:
         self.climate = "summer"
         self.name = "Unnamed sector"
         self.edges = {}                      # side -> edge letter
-        self.buildings: list[tuple[int, int, int, int]] = []
+        self.buildings = []
         if not defer_refresh:
             self.refresh()
 
@@ -369,6 +370,8 @@ class GameMap:
                 for lv in levels.values():
                     part = lv[cx0 - x0:cx1 - x0, cy0 - y0:cy1 - y0] != 0
                     own = part if own is None else own | part
+                if own is None:
+                    continue
                 view = arr[cx0:cx1, cy0:cy1]
                 held = own & (view >= 0) & (view != k)
                 if held.any():

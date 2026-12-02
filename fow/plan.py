@@ -358,7 +358,7 @@ def _attack_tasks(game, plan, groups, objectives, tactic, reserve=True, beyond=(
     # the reserve is whoever's furthest back, the fixing force whoever's nearest the other objective
     res = manoeuvre[n - n_res:]
     rest = manoeuvre[:n - n_res]
-    fixers = sorted(rest, key=lambda g: _dist(_gpos(g), fix.pos))[:n_fix] if n_fix else []
+    fixers = sorted(rest, key=lambda g: _dist(_gpos(g), fix.pos))[:n_fix] if (n_fix and fix is not None) else []
     for g in rest:
         _set(plan, g, "fix" if g in fixers else "main")
     for g in res:
@@ -452,7 +452,7 @@ def _order(game, sq, kind, i=None, target=None, mission=None, risk="normal", fre
     (While he's on it, the section's own leader decides how: flanking, fetching rounds, halting.)"""
     from .intent import profile
     objs = game.map.objectives
-    tgt = objs[i].pos if i is not None else tuple(target)
+    tgt = objs[i].pos if i is not None else (tuple(target) if target is not None else (0, 0))
     mission = mission or ("seize" if kind == "attack" else "defend")
     it = sq.rep.get("intent")
     if it and it.get("source") == "ai" and it.get("mission") == mission and _dist(it["target"], tgt) < 4:

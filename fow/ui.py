@@ -7,9 +7,15 @@ import random
 import textwrap
 import time
 import traceback
+from typing import Protocol, TypedDict
 
 import tcod
 import tcod.event as E
+
+
+class UIState(Protocol):
+    def render(self, con: tcod.console.Console) -> object: ...
+    def on_key(self, key: object) -> object: ...
 
 from .constants import (ALLIES, AXIS, COMPASS, SCREEN_H, SCREEN_W, SIDE_COLOR, SUBTITLE, TITLE, UI_BG,
                         UI_DIM, UI_FRAME, UI_HI, UI_SEL_BG, UI_TEXT, VIEW_W, other_side)
@@ -557,6 +563,34 @@ class ToggleMenu(MenuState):
         self._rebuild()
 
 
+class CreatorChoice(TypedDict, total=False):
+    side: str
+    theatre: str
+    nation: str
+    service: str
+    scenario: str
+    ship: str | None
+    ship_name: str | None
+    aircraft: str | None
+    role: str
+    unit: str | None
+    vehicle: str | None
+    station: str | None
+    captured_vehicle: bool
+    rank: int | None
+    sex: str | None
+    name: str
+    traits: list[str] | None
+    weapon: str | None
+    kit: dict[str, int]
+    fair: bool
+    difficulty: str
+    ironman: bool
+    seed: str
+    code: str
+    face: int | dict[str, int] | None
+
+
 class CreatorState:
     """Every choice in one place: who you are, where, when, what kind of fight, and with what."""
 
@@ -576,12 +610,12 @@ class CreatorState:
     def __init__(self, app):
         self.app = app
         self._memo = {}
-        self.v = dict(side="random", theatre="random", nation="random", service="army", scenario="random",
-                      ship=None, ship_name=None, aircraft=None,
-                      role="default", unit=None, vehicle=None, station=None, captured_vehicle=False,
-                      rank=None, sex=None, name="", traits=None, weapon=None, kit={}, fair=False,
-                      difficulty=app.settings.get("difficulty", "veteran"),
-                      ironman=bool(app.settings.get("ironman")), seed="", code="")
+        self.v: CreatorChoice = dict(side="random", theatre="random", nation="random", service="army", scenario="random",
+                                     ship=None, ship_name=None, aircraft=None,
+                                     role="default", unit=None, vehicle=None, station=None, captured_vehicle=False,
+                                     rank=None, sex=None, name="", traits=None, weapon=None, kit={}, fair=False,
+                                     difficulty=app.settings.get("difficulty", "veteran"),
+                                     ironman=bool(app.settings.get("ironman")), seed="", code="")
         self.sel = 0
         self.rows = {}
         self.notice = ""
@@ -673,10 +707,11 @@ class CreatorState:
         if key == "scenario":
             return BU.mission_rows(v["service"], self._where(), v["role"], v.get("ship"), v.get("aircraft")), []
         if key == "ship_name":
-            if not v.get("ship"):
+            ship_id = v.get("ship")
+            if not ship_id:
                 return [BU.row("Choose a ship first", None, paras=["A name belongs to a ship of a particular class."])], []
             from .data.ships import SHIPS
-            st = SHIPS[v["ship"]]
+            st = SHIPS[ship_id]
             return [BU.row("As the navy names her", None, paras=["One of the names her class carries, by lot."])] + [
                 BU.row(nm, nm, st["name"], paras=[f"You join {nm}, a {st['name']}."])
                 for nm in berths.ship_names(self._nation(), st["cls"])], []
@@ -801,7 +836,7 @@ class CreatorState:
             th = THEATRES.get(self._theatre()) if self._theatre() else None
             for sid, sc in SCENARIOS.items():
                 ok = th is None or self._side() is None or eligible(sid, th, self._side())
-                out.append((sc["name"] + ("" if ok else "  (not possible here)"), sid, sc["desc"]))
+                out.append((str(sc["name"]) + ("" if ok else "  (not possible here)"), sid, sc["desc"]))
             return out
         if key == "role":
             out = [("As the army (or the battle type) assigns", "default", ""),
@@ -973,7 +1008,8 @@ class CreatorState:
             if nat:
                 icons.pic(dx + 12, SCREEN_H - 19, 5, 3, f"emblem|{nat}")
                 con.print(dx + 12, SCREEN_H - 15, NATIONS[nat]["army"][: dw - 13], fg=UI_DIM)
-            con.print(dx + 12, SCREEN_H - 14, (ROLES.get(role, {}).get("name", "") if role else "")[: dw - 13],
+            rinfo = ROLES.get(role) if role else None
+            con.print(dx + 12, SCREEN_H - 14, (str(rinfo.get("name", "")) if isinstance(rinfo, dict) else "")[: dw - 13],
                       fg=UI_TEXT)
         if self.notice:
             con.print(x0, SCREEN_H - 3, self.notice[:SCREEN_W - 8], fg=UI_HI)
@@ -988,8 +1024,10 @@ class CreatorState:
         if not opts:
             return
         vals = [o[1] for o in opts]
-        i = vals.index(self.v[key]) if self.v[key] in vals else 0
-        self.v[key] = vals[(i + d) % len(vals)]
+        vmap: dict[str, object] = dict(self.v)
+        cur_v = vmap.get(key)
+        i = vals.index(cur_v) if cur_v in vals else 0
+        self.v.__setitem__(key, vals[(i + d) % len(vals)])
         self._fixup(key)
 
     def _fixup(self, key):
@@ -1011,10 +1049,11 @@ class CreatorState:
             sd = NATIONS[self._nation()]["side"]
             if self._side() != sd:
                 self.v["side"] = sd
-        if key == "unit" and isinstance(self.v.get("unit"), str) and self.v["unit"].startswith("notable:"):
+        uval = self.v.get("unit")
+        if key == "unit" and isinstance(uval, str) and uval.startswith("notable:"):
             # a division means its army, and one of the battles it fought
             from .data.notable import NOTABLE
-            d = NOTABLE.get(self.v["unit"].split(":", 1)[1])
+            d = NOTABLE.get(uval.split(":", 1)[1])
             if d is not None:
                 self.v["nation"] = d["nation"]
                 self.v["side"] = NATIONS[d["nation"]]["side"]
@@ -1062,7 +1101,9 @@ class CreatorState:
         mine = "ship" if navy else "aircraft"
         if key == "station" and v["station"] and v["role"] == "default":
             from .data.vehicles import AIRCRAFT
-            role = berths.role_for_post(v["station"]) if navy else berths.seat_trade(AIRCRAFT[v["aircraft"]], v["station"])
+            ac_id = v.get("aircraft")
+            role = berths.role_for_post(v["station"]) if navy else (
+                berths.seat_trade(AIRCRAFT[ac_id], v["station"]) if ac_id else None)
             if role:
                 v["role"] = role
                 self._memo.clear()
@@ -1124,8 +1165,11 @@ class CreatorState:
         s = d.get("setup") or {}
         if s.get("service") in self.SERVICE_ROWS:
             # a sailor's or an airman's code carries his ship or aircraft and his station
-            for k in ("service", "ship", "ship_name", "aircraft", "station"):
-                self.v[k] = s.get(k)
+            self.v["service"] = str(s["service"])
+            self.v["ship"] = s.get("ship")
+            self.v["ship_name"] = s.get("ship_name")
+            self.v["aircraft"] = s.get("aircraft")
+            self.v["station"] = s.get("station")
             self._set_rows()
         self._memo.clear()
         for k in ("scenario", "difficulty", "fair", "face"):
@@ -1148,8 +1192,9 @@ class CreatorState:
         if self._nation() not in d["nations"]:
             self.v["nation"] = d["nations"][0]
             self.v["side"] = NATIONS[d["nations"][0]]["side"]
-        if d.get("theatres") and self._theatre() not in d["theatres"]:
-            self.v["theatre"] = next((t for t in d["theatres"] if t in THEATRES), self.v["theatre"])
+        th_list = d.get("theatres")
+        if th_list and self._theatre() not in th_list:
+            self.v["theatre"] = next((t for t in th_list if t in THEATRES), self.v["theatre"])
 
     def _open(self, key):
         app = self.app
@@ -1212,10 +1257,13 @@ class CreatorState:
             self._open(k)
         elif key.sym == E.KeySym.ESCAPE:
             self.app.pop()
-        elif key.sym == E.KeySym.BACKSPACE and k in ("name", "seed", "code"):
-            self.v[k] = self.v[k][:-1]
-            if k == "code":
-                self._apply_code()
+        elif key.sym == E.KeySym.BACKSPACE and k == "name":
+            self.v["name"] = self.v["name"][:-1]
+        elif key.sym == E.KeySym.BACKSPACE and k == "seed":
+            self.v["seed"] = self.v["seed"][:-1]
+        elif key.sym == E.KeySym.BACKSPACE and k == "code":
+            self.v["code"] = self.v["code"][:-1]
+            self._apply_code()
         elif key.sym == E.KeySym.SPACE and k == "name":
             if self.v["name"] and len(self.v["name"]) < 30:
                 self.v["name"] += " "
@@ -1661,7 +1709,7 @@ class GameOverState:
         con.draw_frame(4, 2, SCREEN_W - 8, SCREEN_H - 7, fg=UI_FRAME, bg=UI_BG, clear=True)
         con.print(6, 3, "GROUND COVERED — ROUTE & MARKS", fg=(215, 200, 160), bg=UI_BG)
         from . import diary
-        trail = list(g.__dict__.get("run_trail") or ())
+        trail: list[tuple[int, int, int, str]] = list(g.__dict__.get("run_trail") or ())
         pos = diary._world_xy(g)
         if pos is not None and (not trail or (trail[-1][0], trail[-1][1]) != pos):
             trail.append((pos[0], pos[1], int(g.turn), g.sector.name if g.sector else "the field"))
@@ -2842,7 +2890,6 @@ class KeybindState:
             self.app.settings.save()
         elif key.sym in (E.KeySym.RETURN, E.KeySym.KP_ENTER):
             if self._act() == "follow_me" or self._act() == "trace":
-                self.app.settings and None
                 self.waiting = None
             else:
                 self.waiting = self._act()
@@ -2898,7 +2945,7 @@ class ContentState(MenuState):
     def _rebuild(self):
         from . import packs
         off = packs.disabled()
-        opts = []
+        opts: list[tuple[str, str | None, str, tuple[int, int, int] | None]] = []
         for root in (packs.SHIPPED, packs.USER):
             try:
                 files = sorted(root.glob("*.json"))
@@ -3056,7 +3103,7 @@ class OptionsState:
     def _spec(self):
         app = self.app
         sizes = ("standard", "large", "huge", "massive")
-        adv = [("CONTENT", None, "head", "", None),
+        adv: list[tuple[str, str | None, str, str, object]] = [("CONTENT", None, "head", "", None),
                ("Content packs...", "content", "action",
                 "The packs installed here: theatres, items, vehicles, roles, missions, quotes and speech. Turning "
                 "one off takes effect next start. The folder and the schema are in docs/PACKS.md.", None),
@@ -3632,8 +3679,9 @@ class POWState:
         self.app = app
         self.game = game
         self.play = play
-        self.log = [("You arrive at the " + game.pow["camp"] + (f" near {game.pow['sector_name']}"
-                                                              if game.pow.get("sector_name") else "") + ".", UI_HI)]
+        self.log: list[tuple[str, tuple[int, int, int] | None]] = [
+            ("You arrive at the " + game.pow["camp"] + (f" near {game.pow['sector_name']}"
+                                                        if game.pow.get("sector_name") else "") + ".", UI_HI)]
         self.done = None
 
     def render(self, con):
@@ -4112,6 +4160,8 @@ class OvermapState:
     def _aspect(self) -> float:
         """How much taller than wide a text cell is (the sheet is sampled square on the ground)."""
         ts = getattr(self.app, "tileset", None)
+        if ts is None:
+            return 1.6
         try:
             return ts.tile_height / float(ts.tile_width)
         except Exception:
@@ -4293,12 +4343,14 @@ class GeneratingState:
             tb = traceback.format_exc()
             self.app.replace(TextState(self.app, "Something broke", tb.splitlines()))
             return
-        if (self.setup or {}).get("face") is not None and g.player is not None:
+        setup = self.setup
+        if setup is not None and setup.get("face") is not None and g.player is not None:
             from . import looks
-            looks.wear(g.player, self.setup["face"], self.setup.get("name") or "")
+            looks.wear(g.player, setup["face"], setup.get("name") or "")
         from . import runcode, runs
-        g.run_code = runcode.make(g.seed, self.args[0], self.args[1], self.args[2], self.setup)
-        runs.note(g.run_id, g, code=g.run_code, started=True)
+        g.run_code = runcode.make(g.seed, self.args[0], self.args[1], self.args[2], setup)
+        if g.run_id:
+            runs.note(g.run_id, g, code=g.run_code, started=True)
         self.app.replace(BriefingState(self.app, g))
 
     def on_key(self, key):
@@ -4317,9 +4369,9 @@ class App:
         if font:
             self.settings["font"] = "bitmap"
         self.console = tcod.console.Console(SCREEN_W, SCREEN_H, order="F")
-        self.console._ui_console = True
+        self.console.__dict__["_ui_console"] = True
         self._battle_console = None
-        self.states = [MainMenuState(self)]
+        self.states: list[UIState] = [MainMenuState(self)]
         self.running = True
         self.focused = True
         self.context = None
@@ -4356,8 +4408,10 @@ class App:
             self.states.pop()
         if not self.states:
             self.running = False
-        elif hasattr(self.states[-1], "reset_realtime_clock"):
-            self.states[-1].reset_realtime_clock()
+        elif self.states:
+            rst = getattr(self.states[-1], "reset_realtime_clock", None)
+            if callable(rst):
+                rst()
 
     def replace(self, st):
         if self.states:
@@ -4435,8 +4489,9 @@ class App:
         w, h = 1440, 900
         try:
             import tcod.sdl.video as V
-            disp = V.get_displays()[0] if hasattr(V, "get_displays") else None
-            bounds = getattr(disp, "usable_bounds", None) or getattr(disp, "bounds", None) if disp else None
+            get_displays = getattr(V, "get_displays", None)
+            disp = get_displays()[0] if callable(get_displays) else None
+            bounds = (getattr(disp, "usable_bounds", None) or getattr(disp, "bounds", None)) if disp is not None else None
             if bounds:
                 bw, bh = bounds[2], bounds[3]
                 w = min(1600, int(bw * 0.92))
@@ -4454,7 +4509,7 @@ class App:
                 bc = self._battle_console
                 if bc is None or bc.width != cols or bc.height != rows:
                     bc = tcod.console.Console(cols, rows, order="F")
-                    bc._ui_console = True
+                    bc.__dict__["_ui_console"] = True
                     self._battle_console = bc
                 return bc
         return self.console
@@ -4467,7 +4522,8 @@ class App:
                               vsync=True, sdl_window_flags=flags | hidpi) as ctx:
             self.context = ctx
             try:
-                ctx.sdl_window.start_text_input()
+                if ctx.sdl_window is not None:
+                    ctx.sdl_window.start_text_input()
             except Exception:
                 pass
             from .gfx import Graphics
@@ -4524,29 +4580,38 @@ class App:
                         self.audio.music_update(*self._music_context())
                     except Exception:
                         self._log_error(traceback.format_exc())
-                ticking = hasattr(st, "wants_tick") and st.wants_tick()
+                wt = getattr(st, "wants_tick", None)
+                ticking = bool(callable(wt) and wt())
                 pending_audio = self.audio is not None and self.audio.busy()
                 timeout = 0.015 if ticking else (0.03 if pending_audio else 0.25)
-                if timeout > 0.1 and self.focused and hasattr(st, "frame_interval"):
-                    timeout = min(timeout, st.frame_interval())      # the battlefield stirs while you think (anim.py)
+                fi = getattr(st, "frame_interval", None)
+                if timeout > 0.1 and self.focused and callable(fi):
+                    fv = fi()
+                    if isinstance(fv, (int, float)):
+                        timeout = min(timeout, float(fv))      # the battlefield stirs while you think (anim.py)
                 for event in E.wait(timeout):
                     self.dispatch(event)
                     if not self.running:
                         break
-                if self.states and hasattr(self.states[-1], "tick") and self.states[-1].wants_tick():
-                    try:
-                        self.states[-1].tick()
-                    except Exception:
-                        tb = traceback.format_exc()
-                        self._log_error(tb)
-                        g = self.current_game()
-                        if g is not None:
-                            g.msg("An error occurred (see ~/.fogofwar/error.log). The war goes on.", "system")
-                        top = self.states[-1]
-                        if hasattr(top, "stop_auto"):
-                            top.stop_auto()
-                        if os.environ.get("FOW_DEBUG"):
-                            raise
+                if self.states:
+                    top_st = self.states[-1]
+                    t_fn = getattr(top_st, "tick", None)
+                    tw_fn = getattr(top_st, "wants_tick", None)
+                    if callable(t_fn) and callable(tw_fn) and tw_fn():
+                        try:
+                            t_fn()
+                        except Exception:
+                            tb = traceback.format_exc()
+                            self._log_error(tb)
+                            g = self.current_game()
+                            if g is not None:
+                                g.msg("An error occurred (see ~/.fogofwar/error.log). The war goes on.", "system")
+                            top = self.states[-1]
+                            sa = getattr(top, "stop_auto", None)
+                            if callable(sa):
+                                sa()
+                            if os.environ.get("FOW_DEBUG"):
+                                raise
             if self.audio is not None:
                 self.audio.close()
         g = self.current_game()
@@ -4570,7 +4635,7 @@ class App:
                 return "play", nation
             if name == "BriefingState":
                 return "briefing", nation
-            if name == "GeneratingState":
+            if isinstance(st, GeneratingState):
                 return "briefing", st.args[1]
         return "title", None
 
@@ -4606,8 +4671,9 @@ class App:
         if isinstance(event, E.WindowEvent) and event.type in ("WindowFocusLost", "WindowFocusGained", "WindowMinimized", "WindowRestored"):
             self.focused = event.type in ("WindowFocusGained", "WindowRestored")
             for state in self.states:
-                if hasattr(state, "reset_realtime_clock"):
-                    state.reset_realtime_clock()
+                rst = getattr(state, "reset_realtime_clock", None)
+                if callable(rst):
+                    rst()
             return
         if isinstance(event, E.Quit):
             g = self.current_game()
@@ -4660,29 +4726,33 @@ class App:
                         ch = keybinds.remap(self.settings, ch)
                     st.on_key(Key(char=ch))
             elif isinstance(event, E.MouseMotion):
-                if hasattr(st, "on_mouse_motion"):
+                mm = getattr(st, "on_mouse_motion", None)
+                if callable(mm):
                     x, y = self._cell(event)
                     if not isinstance(st, PlayState):
                         x, y = math.floor(x), math.floor(y)
-                    st.on_mouse_motion(x, y)
+                    mm(x, y)
             elif isinstance(event, E.MouseButtonDown):
-                if hasattr(st, "on_click"):
+                oc = getattr(st, "on_click", None)
+                if callable(oc):
                     x, y = self._cell(event)
                     if x >= 0 and y >= 0:
                         if not isinstance(st, PlayState):
                             x, y = math.floor(x), math.floor(y)
-                        st.on_click(x, y, int(event.button))
+                        oc(x, y, int(event.button))
             elif isinstance(event, E.MouseButtonUp):
-                if hasattr(st, "on_release"):
+                orel = getattr(st, "on_release", None)
+                if callable(orel):
                     x, y = self._cell(event)
-                    st.on_release(x, y, int(event.button))
+                    orel(x, y, int(event.button))
             elif isinstance(event, E.MouseWheel):
-                if hasattr(st, "on_wheel"):
+                ow = getattr(st, "on_wheel", None)
+                if callable(ow):
                     if isinstance(st, PlayState):
                         mods = E.get_modifier_state() if hasattr(E, "get_modifier_state") else 0
-                        st.on_wheel(int(event.y), dx=int(event.x), shift=bool(mods & E.Modifier.SHIFT))
+                        ow(int(event.y), dx=int(event.x), shift=bool(mods & E.Modifier.SHIFT))
                     else:
-                        st.on_wheel(int(event.y))
+                        ow(int(event.y))
         except Exception:
             tb = traceback.format_exc()
             g = self.current_game()

@@ -2,8 +2,29 @@
 from __future__ import annotations
 
 import random
+from typing import Any, Mapping, TypedDict, cast
 
 from ..constants import ALLIES, AXIS
+
+
+class NationSpec(TypedDict):
+    key: str
+    name: str
+    adj: str
+    army: str
+    side: str
+    color: tuple[int, int, int]
+    equip: list[tuple[str, float, float]]
+    doctrine: dict[str, float]
+    first: list[str]
+    last: list[str]
+    shouts: dict[str, list[str]]
+    enemy_slang: dict[str, list[str]]
+    ration: str
+    flask: str
+    cigs: str
+    currency: str
+
 
 # Doctrine keys:
 #   morale     base morale 0-100
@@ -15,12 +36,12 @@ from ..constants import ALLIES, AXIS
 #   arty       likelihood officers call artillery (0-1)
 #   smg_ratio  share of riflemen swapped for sub-machine gunners (late war)
 
-NATIONS: dict[str, dict] = {}
+NATIONS: dict[str, NationSpec] = {}
 
 
-def _nation(key, **kw):
+def _nation(key: str, **kw: Any):
     kw["key"] = key
-    NATIONS[key] = kw
+    NATIONS[key] = cast(NationSpec, kw)
 
 
 _nation(
@@ -426,7 +447,7 @@ def ordinal(n: int) -> str:
     return f"{n}{_ORD.get(n % 10, 'th')}"
 
 
-def notable_designation(rng: random.Random, nation: str, d: dict, theatre=None) -> str:
+def notable_designation(rng: random.Random, nation: str, d: Mapping[str, Any], theatre=None) -> str:
     """Company, battalion, one of the regiments that really served in this division, and the division - in the
     way its own army wrote it (data/notable.py)."""
     from .notable import division, regiments

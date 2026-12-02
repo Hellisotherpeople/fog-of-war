@@ -471,7 +471,7 @@ def _fern(c, x, y, a, L, col):
 
 def paint_object(c: Canvas, key: str, tid: int):
     bg = ground_color(tid)
-    fg = fg_color(tid)
+    fg_color(tid)
     r = c.rng
     snowy = key.endswith("_snow") or key == "tree_snow"
     # ground
@@ -1128,7 +1128,7 @@ OBJECT_KEYS = None
 
 
 def is_object(key: str) -> bool:
-    d = T.DEFS[T.ID[key]]
+    T.DEFS[T.ID[key]]
     if key in ("spider_hole", "gun_pit", "doorway", "crater_water"):
         return False
     if key in ("window", "window_broken", "embrasure", "door", "door_open", "fence", "fence_h", "low_wall",

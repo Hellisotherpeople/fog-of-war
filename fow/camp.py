@@ -158,7 +158,6 @@ def event(game):
     if c is None or ps is None:
         return
     k = c["kind"]
-    p = game.player
     if k == "camp":
         opts = [("Drive the work party hard", "hard", (240, 180, 110), True),
                 ("Let the weak fall out", "soft", (200, 220, 170), True),

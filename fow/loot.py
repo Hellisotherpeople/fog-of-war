@@ -51,8 +51,9 @@ def dump_owner(game, x: int, y: int) -> tuple[str, str]:
             d = abs(rec["x"] - x) + abs(rec["y"] - y)
             if d <= 24 and (best is None or d < best[0]):
                 best = (d, rec["side"])
-    side = best[1] if best is not None else (
-        getattr(game.sector, "control", None) if getattr(game.sector, "control", None) in SIDES
+    ctrl = getattr(game.sector, "control", None)
+    side: str = best[1] if best is not None else (
+        ctrl if isinstance(ctrl, str) and ctrl in SIDES
         else (game.player.side if game.player is not None else "allies"))
     return side, game.side_nation(side)
 
@@ -79,7 +80,6 @@ def stock_ammo_dump(game, x: int, y: int) -> int:
     if ammo_store < 0.05:
         return 0
     import random
-    from .ammo import give_ammo
     from .data.items import ammo_id
     from .data.roles import pick_grenade
     rng = random.Random((getattr(game, "seed", 0) or 0) * 131 + x * 997 + y * 31)
@@ -192,7 +192,7 @@ def military_item(game, nation, what, rng):
         return Item(rng.choice(pool).id) if pool else None
     if what == "container":
         from .data.items import PACKS, RIGS
-        rigs = RIGS.get(nation) or RIGS.get("uk")
+        rigs = RIGS.get(nation) or RIGS["uk"]
         cid = PACKS.get(nation) if rng.random() < 0.5 else rng.choice([rigs["rifle"], rigs["smg"]])
         return Item(cid) if cid in ITEMS else None
     if what == "melee":

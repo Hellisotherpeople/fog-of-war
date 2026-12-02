@@ -22,6 +22,8 @@ From a ship or a cockpit, or from another part of the war, the same table runs o
 """
 from __future__ import annotations
 
+from typing import Any
+
 import math
 from collections import Counter
 
@@ -373,6 +375,7 @@ def _loads(s) -> list[dict]:
     craft = s["craft"]
     inf = [k for k, n in sorted(s["units"].items()) if k not in VEHICLE_UNITS for _ in range(n)]
     veh = [k for k, n in sorted(s["units"].items()) if k in VEHICLE_UNITS for _ in range(n)]
+    out: list[dict[str, Any]] = []
     if craft == "dd":
         return [dict(kind="dd", squads=[], cargo=[k]) for k in veh]
     boat = craft if craft in ("lcvp", "lvt", "lcm") else "lcm"

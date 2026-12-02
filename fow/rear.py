@@ -179,7 +179,8 @@ def _launch(game, side, e_in, e_out):
     if kind in RESOURCE:
         from .sustain import stores, take
         resource = RESOURCE[kind]
-        info["payload"] = min(stores(game.sector, side)[resource], max(1, info["n"]) * 12)
+        info_n = info["n"]
+        info["payload"] = min(stores(game.sector, side)[resource], max(1, info_n if isinstance(info_n, int) else 1) * 12)
         take(game.sector, side, resource, info["payload"])
     sq.order = Order("move", target=(tx, ty), radius=3, issued=game.turn)
     sq.no_count = True
@@ -364,7 +365,7 @@ def convoy_hit(game, v, attacker=None):
     word = {"ammunition": "An ammunition convoy", "fuel": "A fuel convoy", "rations": "A supply column",
             "troops": "A lorry-load of replacements", "armour": "Tanks going up", "wounded": "An ambulance",
             "dispatch": "A dispatch rider", "staff": "A staff car"}.get(info["kind"], "A convoy")
-    fronts = game.strategic.interdict(side, s, amount, f"{word} was destroyed on the road through {s.name}.")
+    game.strategic.interdict(side, s, amount, f"{word} was destroyed on the road through {s.name}.")
     p = game.player
     if p is None:
         return

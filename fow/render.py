@@ -117,13 +117,13 @@ class Camera:
         self.x0, self.y0 = math.floor(fx0), math.floor(fy0)
 
     def frac(self):
-        if self.fx0 is None:
+        if self.fx0 is None or self.fy0 is None:
             return 0.0, 0.0
         return self.fx0 - self.x0, self.fy0 - self.y0
 
     def world_at(self, ftx, fty):
         """Text-cell position -> world tile."""
-        if self.fx0 is None:
+        if self.fx0 is None or self.fy0 is None:
             return math.floor(ftx / self.tx) + self.x0, math.floor(fty / self.ty) + self.y0
         return math.floor(self.fx0 + ftx / self.tx), math.floor(self.fy0 + fty / self.ty)
 
@@ -140,7 +140,7 @@ class Camera:
 
     def focus(self, game, fx=None, fy=None):
         p = game.player
-        if fx is None:
+        if fx is None or fy is None:
             if p.vehicle is not None:
                 fx, fy = p.vehicle.x, p.vehicle.y
             else:
@@ -914,7 +914,7 @@ def draw_effects(con, game, cam, frame):
             head = int(min(n - 1, (frame + 1) * max(3, n // 3)))
             tail = max(1, head - ((9 if bright else 4) if not e["mg"] else (14 if bright else 6)))
             dx, dy = e["x1"] - e["x0"], e["y1"] - e["y0"]
-            ang = math.atan2(dy, dx)
+            math.atan2(dy, dx)
             ch = "-" if abs(dx) > 2 * abs(dy) else "|" if abs(dy) > 2 * abs(dx) else ("\\" if dx * dy > 0 else "/")
             if e.get("rocket"):
                 ch = "*"
@@ -1912,7 +1912,7 @@ def draw_look_tooltip(con, anchor, lines, title=None, art=(), pic=None, pics=(),
 
 
 def draw_line(con, game, cam, x0, y0, x1, y1, color_fn=None, max_rng=None):
-    pts = tcod.los.bresenham((x0, y0), (x1, y1))
+    pts = tcod.los.bresenham((x0, y0), (x1, y1)).tolist()
     blocked = False
     m = game.map
     p = game.player

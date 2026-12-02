@@ -186,8 +186,8 @@ def launch_air(game, kind, at_id=None, station="pilot", base=None):
     ss.player_plane = me
     ss.station = station if any(c["station"] == station for c in me.crew) else "pilot"
     ss.build_flak(side, radius=8)
-    mission = dict(kind=kind, base=(base.x, base.y), base_pt=(bx, by), target_sector=(tgt_c.x, tgt_c.y),
-                   target_pt=(tx, ty), stage="outbound", start=ss.t, kills0=me.kills, text=AIR_MISSIONS[kind])
+    mission: dict[str, object] = dict(kind=kind, base=(base.x, base.y), base_pt=(bx, by), target_sector=(tgt_c.x, tgt_c.y),
+                                      target_pt=(tx, ty), stage="outbound", start=ss.t, kills0=me.kills, text=AIR_MISSIONS[kind])
     enat = game.side_nation(enemy)
     efighters = _planes_of(enat, yr, ("fighter",)) or _planes_of(enat, yr, ("fighterbomber",))
 
@@ -227,7 +227,7 @@ def launch_air(game, kind, at_id=None, station="pilot", base=None):
             for e in ss.planes:
                 if e.ai.get("role") == "escort" and ldr is not None:
                     e.ai["leader"] = ldr.id
-        mission["text"] += f" They're coming from the {_dirword(bx, by, tx, ty)}."
+        mission["text"] = str(mission["text"]) + f" They're coming from the {_dirword(bx, by, tx, ty)}."
     if kind in ("escort", "strategic"):
         bombers = _planes_of(nat, yr, ("heavybomber", "bomber"))
         heavies = [b for b in bombers if b.role == "heavybomber"] or bombers
@@ -315,7 +315,7 @@ def _enemy_fleet(ss, game, side, x, y, kind):
         if ldr is None and st["cls"] != "ss":
             ldr = s
             s.ai["wp"] = (x + rng.uniform(-60, 60), y + rng.uniform(-60, 60))
-        elif st["cls"] != "ss":
+        elif st["cls"] != "ss" and ldr is not None:
             s.ai["leader"] = ldr.id
             s.ai["offset"] = ((i % 3) * 2 - 2, (i // 3) * 2 + 2)
         ss.ships.append(s)
@@ -400,8 +400,8 @@ def put_to_sea(game, kind, sid=None, station="bridge"):
         # landing brings on itself: landing.py - no cruiser squadron waits over the horizon for the transports)
         if not (kind == "bombard" and _LD.shore_target(ss, game, side) is not None):
             _enemy_fleet(ss, game, enemy, ex, ey, ekind)
-    mission = dict(kind=kind, stage="search", start=ss.t, text=SEA_MISSIONS[kind], home=(x, y),
-                   enemies=[s.id for s in ss.ships if s.side == enemy])
+    mission: dict[str, object] = dict(kind=kind, stage="search", start=ss.t, text=SEA_MISSIONS[kind], home=(x, y),
+                                      enemies=[s.id for s in ss.ships if s.side == enemy])
     _LD.join_sea(ss, game)                       # the landing's own ships are on this water: the same ones
     if kind == "bombard":
         land = _LD.shore_target(ss, game, side) or _coast_target(ss, game, side)
@@ -409,7 +409,7 @@ def put_to_sea(game, kind, sid=None, station="bridge"):
             _LD.enlist_ship(game, me)            # her guns are on the beach's fire plan now
         if land is not None:
             mission["shore"] = land
-            mission["text"] += f" Target: {land[2]}."
+            mission["text"] = str(mission["text"]) + f" Target: {land[2]}."
     if kind == "convoy":
         mission["convoy"] = [s.id for s in ss.ships if s.side == side and s.cls == "ap"]
         mission["until"] = ss.t + 1800
@@ -487,7 +487,7 @@ def new_orders(ss, game, kind, sorties=0, home=None) -> bool:
         if land is None:
             return False
         m["shore"] = land
-        m["text"] += f" Target: {land[2]}."
+        m["text"] = str(m["text"]) + f" Target: {land[2]}."
     if kind == "convoy":
         _convoy_route(ss, m)
         if m.get("stage") == "failed":

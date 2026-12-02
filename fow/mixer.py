@@ -118,8 +118,11 @@ class Mixer:
     def _run(self):
         frame = 8                       # bytes per stereo float32 sample
         while self._running:
+            stream = self.stream
+            if stream is None:
+                break
             try:
-                queued = self.stream.queued_bytes // frame
+                queued = stream.queued_bytes // frame
             except Exception:
                 break
             if self._sent and queued == 0:
@@ -135,7 +138,7 @@ class Mixer:
                     self._sent = False
                     break
                 try:
-                    self.stream.queue_audio(blk)
+                    stream.queue_audio(blk)
                 except Exception:
                     self._running = False
                     break

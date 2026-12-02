@@ -981,7 +981,6 @@ def destroy_vehicle(game, v, attacker, source, catastrophic=False):
         from .rear import convoy_hit
         convoy_hit(game, v, attacker)             # a cut in the road on the war map
     m = game.map
-    rng = game.rng
     cells = v.cells()
     game.lift_vehicle(v)
     # the hulk stays where it died, as big as the vehicle was
@@ -1377,7 +1376,7 @@ def fire_launcher(game, shooter, weapon, tx, ty, target=None) -> int:
         tid = m.t[x, y]
         if (not T.WALK[tid] and T.COVER[tid] > 40) or (T.COVER[tid] > 60 and game.rng.random() < 0.5):
             impact = (x, y)
-            if aimed_house is not None and inside(aimed_house[0], x, y):
+            if aimed_house is not None and target is not None and inside(aimed_house[0], x, y):
                 iz = target.z                         # (aimed at the upper window: it is that storey's wall it hits)
             damage_tile(game, x, y, t.pen * 3)
             break

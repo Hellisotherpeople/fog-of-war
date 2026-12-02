@@ -155,6 +155,7 @@ class RustDistanceField:
     """Native frontier with portable saves; queries do not copy battlefield arrays."""
     def __init__(self, goals, cost):
         self.shape = cost.shape
+        assert native.core is not None
         self._field = native.core.DistanceField(goals, cost.astype(np.uint16, copy=False))
         self.item = self._field.item
         self.prepare = self._field.prepare

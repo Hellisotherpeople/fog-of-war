@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import time
 
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, TypedDict
 
 import tcod.event as E
 
@@ -16,10 +16,25 @@ from .render import Popup
 from .senses import player_can_see_actor
 
 if TYPE_CHECKING:
+    from .ai import Squad
     from .entities import Actor, Item, Vehicle
     from .game import Game
     from .render import Camera
     from .ui import App
+
+
+class PendingMode(TypedDict, total=False):
+    item: Item
+    cb: Callable[[tuple[int, int]], object]
+    mg: bool
+    kind: str
+    side: int
+    props: list[tuple[int, int]]
+    prop_i: int
+    squads: list[Squad]
+    label: str
+    targets: list[Actor | Vehicle]
+    idx: int
 
 
 TARGET_SORT_MODES = ("threat", "closest", "easiest", "wounded", "officers", "vehicles")
@@ -41,9 +56,11 @@ class PlayTargetMixin:
         cam: Camera
         mode: str
         cursor: tuple[int, int] | None
-        pending: dict[str, object] | None
+        pending: PendingMode | None
         look_t: float
         popups: list[Popup]
+        cook: int
+        view_z: int | None
         def act(self, cost: int | None) -> bool: ...
         def view_z_now(self) -> int: ...
         def shift_view_z(self, dz: int, announce: bool = True) -> None: ...
@@ -64,7 +81,7 @@ class PlayTargetMixin:
         def _view_tiles(self, gfx: object) -> tuple[int, int]: ...
         def _fire_mission_round(self) -> object: ...
         def _crew_fire(self, v: Vehicle, x: int, y: int, mg: bool) -> object: ...
-        def order_plan(self, pend: object = None, cursor: tuple[int, int] | None = None) -> object: ...
+        def order_plan(self, pend: object = None, cursor: tuple[int, int] | None = None) -> dict[str, object] | None: ...
         def _order_plan_key(self, key: object) -> bool: ...
         def _order_plan_step(self, cursor: tuple[int, int]) -> None: ...
         def _order_plan_commit(self, cursor: tuple[int, int]) -> None: ...
@@ -138,6 +155,8 @@ class PlayTargetMixin:
             self.pending = None
             return
         if self.mode == "look" and key.char in ("0",) + tuple(MK.KEY):
+            if self.cursor is None:
+                return
             x, y = self.cursor
             if key.char == "0":
                 n = MK.clear_at(g, x, y)
@@ -150,6 +169,8 @@ class PlayTargetMixin:
             self.cursor = (p.x + mv[0], p.y + mv[1])
             return self.mode_confirm()
         if mv:
+            if self.cursor is None:
+                return
             step = 5 if key.is_run() else 1
             cx, cy = self.cursor
             self.cursor = (max(0, min(g.map.w - 1, cx + mv[0] * step)), max(0, min(g.map.h - 1, cy + mv[1] * step)))
@@ -161,18 +182,21 @@ class PlayTargetMixin:
         if key.char == "s" and self.mode == "target":
             self._cycle_target_sort()
             return
-        if key.char == "s" and self.mode == "order_target" and (self.pending or {}).get("kind") and \
-                self.order_plan() is not None and self.order_plan().get("kind") == "flank":
+        pend_now = self.pending
+        if key.char == "s" and self.mode == "order_target" and pend_now is not None and pend_now.get("kind"):
             pl = self.order_plan()
-            if pl is not None and pl.get("other"):
-                self.pending["side"] = -pl["side"]       # the other way round
+            if pl is not None and pl.get("kind") == "flank" and pl.get("other"):
+                side_v = pl.get("side")
+                if isinstance(side_v, int):
+                    pend_now["side"] = -side_v       # the other way round
             return
-        if key.sym == E.KeySym.TAB and self.mode == "order_target" and (self.pending or {}).get("props"):
+        if key.sym == E.KeySym.TAB and self.mode == "order_target" and pend_now is not None and pend_now.get("props"):
             # step the cursor through the proposed places (the objectives, the enemy positions you know of)
-            props = self.pending["props"]
-            i = self.pending.get("prop_i", -1) + (-1 if key.shift else 1)
-            self.pending["prop_i"] = i % len(props)
-            self.cursor = tuple(props[i % len(props)])
+            props = pend_now["props"]
+            i = pend_now.get("prop_i", -1) + (-1 if key.shift else 1)
+            pend_now["prop_i"] = i % len(props)
+            pt = props[i % len(props)]
+            self.cursor = (int(pt[0]), int(pt[1]))
             return
         if key.sym in (E.KeySym.RETURN, E.KeySym.KP_ENTER) or key.char in ("f", "t") and self.mode in ("target", "throw") \
                 or key.char in ("*", "w") and self.mode == "overwatch_target" \
@@ -307,10 +331,10 @@ class PlayTargetMixin:
         ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
         pz = 0 if p.vehicle is not None else p.z
         high = p.vehicle is not None
-        ts = [a for a in g.actors if a.side != p.side and not a.ai.get("civilian") and a.alive and a.state == "ok" and a.vehicle is None
-              and player_can_see_actor(g, a)]
-        ts += [v for v in g.vehicles if v.side != p.side and not v.dead
-               and any(m.in_bounds(cx, cy) and m.visible[cx, cy] for cx, cy in v.cells())]
+        ts: list[Actor | Vehicle] = [a for a in g.actors if a.side != p.side and not a.ai.get("civilian") and a.alive and a.state == "ok" and a.vehicle is None
+                                     and player_can_see_actor(g, a)]
+        ts.extend(v for v in g.vehicles if v.side != p.side and not v.dead
+                  and any(m.in_bounds(cx, cy) and m.visible[cx, cy] for cx, cy in v.cells()))
         pw = p.weapon if p.vehicle is None else None
         can_at = p.vehicle is not None or (pw is not None and pw.t.cat in ("at_launcher", "at_disposable", "at_rifle"))
         fired_on = p.ai.get("fired_on")
@@ -625,7 +649,7 @@ class PlayTargetMixin:
                 return
             return self._crew_fire(v, x, y, bool(pend.get("mg")))
         w = p.weapon
-        if (x, y) == (p.x, p.y):
+        if w is None or (x, y) == (p.x, p.y):
             return
         tgt = self._target_at((x, y))
         if tgt is not None and getattr(tgt, "side", None) == p.side and not getattr(tgt, "dead", False):

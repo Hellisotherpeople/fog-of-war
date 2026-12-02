@@ -269,7 +269,6 @@ def hole(game, x, y, z, big=False):
 
 def breach(game, x, y, power=40, z=None):
     """A blast at a man's storey opens the floor under him (and maybe the one above)."""
-    m = game.map
     p = game.player
     z = z if z is not None else (p.z if p is not None and math.hypot(p.x - x, p.y - y) < 2 else 0)
     if z > 0:
@@ -444,8 +443,8 @@ def step_path(game, a, tx, ty):
         else:
             return None
     cur = goal
-    while seen.get(cur) not in (None, (a.x, a.y)) and seen.get(cur) != (a.x, a.y):
-        cur = seen[cur]
+    while (nxt := seen.get(cur)) is not None and nxt != (a.x, a.y):
+        cur = nxt
     if cur == (a.x, a.y):
         return None
     from . import actions as A

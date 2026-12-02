@@ -13,9 +13,38 @@ Overmap features:
 """
 from __future__ import annotations
 
+from typing import Any, Mapping, NotRequired, TypedDict, cast
+
 from ..constants import ALLIES, AXIS
 
-THEATRES: dict[str, dict] = {}
+
+class TheatreSpec(TypedDict):
+    id: str
+    name: str
+    battle: str
+    desc: str
+    date: tuple[int, int, int, int, int]
+    climate: str
+    attacker: str
+    attacker_from: str
+    sides: dict[str, list[tuple[str, int]]]
+    biomes: list[tuple[str, int]]
+    places: list[str]
+    om_size: tuple[int, int]
+    features: list[tuple[Any, ...]]
+    special: set[str]
+    fort: int
+    front: float
+    weather: dict[str, int]
+    armor: dict[str, float]
+    air: dict[str, float]
+    arty: dict[str, float]
+    intensity: float
+    divisions: dict[str, list[str]]
+    sun: NotRequired[tuple[float, float, float]]
+
+
+THEATRES: dict[str, TheatreSpec] = {}
 
 
 def theatre(id, **kw):
@@ -31,7 +60,7 @@ def theatre(id, **kw):
     kw.setdefault("arty", {ALLIES: 0.6, AXIS: 0.6})
     kw.setdefault("intensity", 1.0)
     kw.setdefault("divisions", {})
-    THEATRES[id] = kw
+    THEATRES[id] = cast(TheatreSpec, kw)
 
 
 theatre(
@@ -682,7 +711,7 @@ GENERIC_LANDING = dict(
 )
 
 
-def theatre_year(t: dict) -> float:
+def theatre_year(t: TheatreSpec | Mapping[str, Any]) -> float:
     y, m, d = t["date"][:3]
     return y + (m - 1) / 12 + (d - 1) / 365
 

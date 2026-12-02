@@ -35,6 +35,7 @@ LOC_NAME = {"hands": "in your hands", "primary": "slung", "secondary": "on your 
 class Item:
     __slots__ = ("tid", "count", "loaded", "jammed", "heat", "uses", "mode", "data", "where",
                  "iid", "known_rounds", "grid", "gpos", "rot", "mag_item", "t")
+    data: dict[str, Any] | None
 
     def __init__(self, tid: str, count: int = 1, full: bool = True):
         self.iid = next(_ids)
@@ -291,6 +292,7 @@ class Actor:
     physique: Physique
     unit_type: str | None
     _killed: bool
+    spoken: tuple[Any, ...] | None
 
     def __getstate__(self):
         st = self.__dict__.copy()

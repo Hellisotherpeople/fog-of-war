@@ -112,7 +112,6 @@ def _angle_diff(a: float, b: float) -> float:
 
 def _pick_target(game, p, ow: dict):
     """Find the best visible hostile target inside the watched cone with clear LOS."""
-    m = game.map
     ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
     pz = 0 if p.vehicle is not None else getattr(p, "z", 0)
     ang = ow["ang"]

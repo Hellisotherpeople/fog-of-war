@@ -718,9 +718,11 @@ def ignite(game, v, where, seen=False, stage=1):
     new = f is None
     if new:
         f = d["fire"] = {"stage": 0, "where": where, "since": t, "cook": None}
-    grew = stage > f["stage"]
+    cur_stage = int(f["stage"] or 0)
+    grew = stage > cur_stage
     if grew:
         f["stage"] = stage
+        cur_stage = stage
         if where in ("ammo", "fuel", "crew"):
             f["where"] = where
         if stage >= 2:
@@ -729,7 +731,7 @@ def ignite(game, v, where, seen=False, stage=1):
     mine = _mine(game, v)
     if grew:
         if mine:
-            if f["stage"] >= 2:
+            if cur_stage >= 2:
                 _crew_say(game, v, "commander", "We're burning! Get out! Get out!", "death")
                 game.msg("The fighting compartment is full of flame. Bail out (e) - she'll go up.", "death")
             else:
@@ -739,7 +741,7 @@ def ignite(game, v, where, seen=False, stage=1):
                 game.msg("Fire aboard: fight it with the extinguisher, bail out, or fight on (e).", "warn")
         elif seen:
             name = game.name_of_vehicle(v)
-            game.msg(f"Flames burst out of {name}!" if f["stage"] >= 2 else
+            game.msg(f"Flames burst out of {name}!" if cur_stage >= 2 else
                      f"Smoke pours from {name} - it's on fire!", "combat", v.pos)
 
 

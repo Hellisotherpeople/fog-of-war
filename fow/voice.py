@@ -695,8 +695,9 @@ class VoiceBank:
         for sid in range(40):
             for fem in (False,):
                 s = self.speaker(nation, sid, fem)
-                seen.setdefault((s.voice, s.pbas), s)
-        out = list(seen.values())
+                if s is not None:
+                    seen.setdefault((s.voice, s.pbas), s)
+        out = [v for v in seen.values() if v is not None]
         return out[:3] if out and (out[0].voice or "").startswith("piper:") else out
 
     # ---------------------------------------------------------------- rendering
@@ -772,7 +773,7 @@ class VoiceBank:
                     order = (2, self._seq) if warm else (1 if idle else 0, -self._seq)
                     self.jobs.put((*order, (rk, spk.voice, text, rate, spk.pbas, accent)))
                 return None
-        if lost:
+        if lost or raw is None:
             return None if warm else gibberish()    # (the render failed: he is heard all the same, if not understood)
         x, sr = raw
         seed = int(hashlib.sha1(str(ck).encode()).hexdigest()[:8], 16)

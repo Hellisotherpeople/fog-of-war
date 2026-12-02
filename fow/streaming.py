@@ -398,7 +398,7 @@ class Landscape:
         ctx = Game.__new__(Game)
         ctx.__dict__ = dict(game.__dict__)
         ctx.__dict__.pop('landscape', None)
-        ctx.player = None
+        ctx.__dict__['player'] = None
         ctx.domain, ctx.aboard = 'land', None
         ctx.map, ctx.sector = m, sec
         ctx.attacker, ctx.att_edge = att, edge

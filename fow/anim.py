@@ -952,7 +952,7 @@ class Animator:
                 continue
             a = tr.ent
             b = getattr(a, "body", None)
-            if b is None or a.alive:
+            if a is None or b is None or a.alive:
                 continue
             tr.gone = True
             if not visible(a.x, a.y) or tr.look is None:
@@ -1039,7 +1039,17 @@ def settle(key, goal, dur=0.24, how="back", wrap=None) -> float:
     return v % wrap if wrap else v
 
 
-_UI = {"state": None, "t0": -9.0, "ch": None, "at": None}
+from typing import TypedDict
+
+
+class _UIAnimState(TypedDict):
+    state: type | None
+    t0: float
+    ch: np.ndarray | None
+    at: np.ndarray | None
+
+
+_UI: _UIAnimState = {"state": None, "t0": -9.0, "ch": None, "at": None}
 
 
 def interface(con, state, settings=None, panel_x=None) -> None:
@@ -1077,10 +1087,13 @@ def interface(con, state, settings=None, panel_x=None) -> None:
     digits = (ch >= 48) & (ch <= 57)
     changed = (ch != prev) & digits
     n = int(changed.sum())
+    at_arr = _UI["at"]
+    if at_arr is None:
+        return
     if 0 < n <= 40 and int((ch != prev).sum()) <= 120:       # (more than that is a different page, not a value)
-        _UI["at"][changed] = t
+        at_arr[changed] = t
     _UI["ch"] = ch.copy()
-    age = (t - _UI["at"]) / 0.25
+    age = (t - at_arr) / 0.25
     hot = (age >= 0) & (age < 1.0) & digits
     if hot.any():
         fg = con.rgba["fg"][panel_x:, :, :3]

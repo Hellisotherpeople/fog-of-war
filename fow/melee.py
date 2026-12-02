@@ -120,8 +120,11 @@ def moves_for(game, a, target) -> list[str]:
         out.append("strangle")
     out += {"bayonet": ["thrust", "butt"], "rifle": ["butt"], "blade": ["slash"], "spade": ["chop"],
             "knife": ["stab"], "pistol": ["punch"], "hands": ["punch"]}[wk]
-    out += ["grab", "disarm" if target.weapon is not None else None, "shove"]
-    return [m for m in out if m]
+    out += ["grab"]
+    if target.weapon is not None:
+        out.append("disarm")
+    out.append("shove")
+    return out
 
 
 def grappling(game, a):
@@ -338,10 +341,13 @@ def _land(game, a, target, move, cost, mult=1.0, part=None):
     if move in ("punch", "throw"):
         base, wname = FIST, "fists" if move == "punch" else "the ground"
     parts = mv["parts"]
+    assert isinstance(parts, dict)
     if part is None:
         part = rng.choices(list(parts), list(parts.values()))[0]
     behind = _from_behind(target, a)
-    dmg = base * mv["mult"] * mult * _strength(a) * rng.uniform(0.75, 1.3)
+    mv_mult = mv["mult"]
+    assert isinstance(mv_mult, (int, float))
+    dmg = base * mv_mult * mult * _strength(a) * rng.uniform(0.75, 1.3)
     kind = mv["kind"]
     helmet = part == "head" and target.helmet is not None and kind in ("blunt", "cut") and rng.random() < 0.55
     if helmet:
@@ -514,7 +520,9 @@ def _silent(game, a, target, move, cost):
         return cost
     if move == "silent":
         k = _knife(a) or a.weapon
-        dmg = (k.t.dmg * k.condition if k is not None and k.t.kind == "melee" else FIST) * MOVES["silent"]["mult"] * rng.uniform(0.9, 1.3)
+        sm = MOVES["silent"]["mult"]
+        assert isinstance(sm, (int, float))
+        dmg = (k.t.dmg * k.condition if k is not None and k.t.kind == "melee" else FIST) * sm * rng.uniform(0.9, 1.3)
         part = rng.choice(["torso", "head"])
         where = rng.choice(BEHIND[part])
         res = _hit(game, target, dmg, "cut", a, k.t.name if k is not None else "knife", part)

@@ -27,7 +27,9 @@ class MapState:
         self.live = bool(play) if live is None else live    # (a dead man reviews, he doesn't walk)
         p = game.player
         self.cx, self.cy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
-        self.vx0 = self.vy0 = None
+        self.vx0: int = 0
+        self.vy0: int = 0
+        self._scrolled = False
         self.scale = 1              # z: tiles to a character (1, 2, 4): the near ground, or the whole fight
         self.note = ""
         self.inspect = None
@@ -43,7 +45,8 @@ class MapState:
         self.cx = max(0, min(m.w - 1, self.cx))
         self.cy = max(0, min(m.h - 1, self.cy))
         s = self.scale
-        if self.vx0 is None:
+        if not self._scrolled:
+            self._scrolled = True
             self.vx0, self.vy0 = self.cx - vw * s // 2, self.cy - vh * s // 2
         if self.cx < self.vx0 + 2 * s:
             self.vx0 = self.cx - 2 * s
@@ -131,7 +134,7 @@ class MapState:
             if self.vx0 <= ix_ < self.vx0 + vw * s and self.vy0 <= iy_ < self.vy0 + vh * s:
                 con.print(ox + (ix_ - self.vx0) // s, oy + (iy_ - self.vy0) // s,
                           _INTEL_CH.get(rec.get("kind", ""), "!"), fg=(245, 130, 95))
-        self._draw_plan(con, ox, oy, vw, vh)
+        _draw_plan(self, con, ox, oy, vw, vh)
         legend = self._objectives() if p.has_tool("map") is not None else []
         for letter, o, who, mine in legend:
             if not (self.vx0 <= o.x < self.vx0 + vw * s and self.vy0 <= o.y < self.vy0 + vh * s):
@@ -313,7 +316,7 @@ class MapState:
             return self._speak()
         if c == "z":
             self.scale = {1: 2, 2: 4}.get(self.scale, 1)       # nearer, wider: the plan wants the wide sheet
-            self.vx0 = self.vy0 = None
+            self._scrolled = False
             return
         if key.sym == E.KeySym.TAB:
             props = [q for q in self._proposals()]
@@ -326,13 +329,13 @@ class MapState:
         if c == "x" or c == ";":
             self.inspect = (self.cx, self.cy)
             return
-        if c == "o" and self.live:
+        if c == "o" and self.live and self.play is not None:
             self.app.pop()
             return self.play._order_move((self.cx, self.cy))
-        if c == "r" and self.live:
+        if c == "r" and self.live and self.play is not None:
             self.app.pop()
             return self.play._order_rally((self.cx, self.cy))
-        if c in ("f", "s") and self.live:
+        if c in ("f", "s") and self.live and self.play is not None:
             if not self.play._can_radio():
                 self.note = "You have no radio."
                 return
@@ -341,7 +344,7 @@ class MapState:
             return self.play.enter_mode("radio_target", (self.cx, self.cy), {"cb": cb})
         if key.sym in (E.KeySym.RETURN, E.KeySym.KP_ENTER):
             self.app.pop()
-            if self.live and not self.play.start_travel(self.cx, self.cy):
+            if self.live and self.play is not None and not self.play.start_travel(self.cx, self.cy):
                 self.game.msg("You can't see a way there.", "info")
             return
         if key.sym == E.KeySym.ESCAPE or c in ("M", "m", "q"):
@@ -385,7 +388,7 @@ class MapState:
                 self.inspect = (x, y)
             elif same:
                 self.app.pop()
-                if self.live:
+                if self.live and self.play is not None:
                     self.play.start_travel(x, y)
             return
         if b == 3:
@@ -496,15 +499,15 @@ def _draw_plan(self, con, ox, oy, vw, vh):
             con.print(sx, sy, s, fg=col, bg=bg)
     for kind, a, b, label, col, mine in _plan_marks(g):
         if kind in ("arrow", "fire"):
-            pts = tcod.los.bresenham(a, b)
+            pts = tcod.los.bresenham(a, b).tolist()
             step = 1 if kind == "arrow" and mine else 2 if kind == "arrow" else 3
             for n, (x, y) in enumerate(pts[1:-1]):
                 if n % step == 0:
                     put(int(x), int(y), "▪" if kind == "arrow" and mine else "·", col)
             if len(pts) > 3:
-                hx, hy = (int(v) for v in pts[-2])
+                hx, hy = int(pts[-2][0]), int(pts[-2][1])
                 put(hx, hy, _arrow(b[0] - a[0], b[1] - a[1]), col)
-                mx, my = (int(v) for v in pts[len(pts) // 2])
+                mx, my = int(pts[len(pts) // 2][0]), int(pts[len(pts) // 2][1])
                 put(mx + 1, my - 1, label, (20, 20, 20), col)
         elif kind == "limit":
             tx, ty = b
@@ -515,9 +518,6 @@ def _draw_plan(self, con, ox, oy, vw, vh):
             put(a[0] + 1, a[1], label, (20, 20, 20), col)
         else:
             put(a[0] - len(label) // 2, a[1] - 1, f"[{label}]" if mine else label, (20, 20, 20), col)
-
-
-MapState._draw_plan = _draw_plan
 
 
 def open_map(app, game, play):

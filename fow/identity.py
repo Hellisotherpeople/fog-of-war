@@ -237,6 +237,7 @@ def present(ps):
         f"{guard.He} compares the documents and writes down each answer."
     lines = [(tell, UI_DIM)]
     lines += [(line, UI_TEXT) for e in check["evidence"][-3:] for line in textwrap.wrap(e, 64)]
+    opts: list[tuple[str, tuple[str, str | None], tuple[int, int, int] | None, bool]]
     if check["stage"] == "questions":
         field, values = choices(g, check)
         repeated = field in check["answers"]

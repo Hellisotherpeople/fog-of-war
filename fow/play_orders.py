@@ -10,9 +10,8 @@ from .constants import UI_DIM
 from .render import Popup
 
 if TYPE_CHECKING:
-    from .ai import Squad
-    from .entities import Actor, Vehicle
     from .game import Game
+    from .play_target import PendingMode
     from .render import Camera
     from .ui import App
 
@@ -25,10 +24,10 @@ class PlayOrdersMixin:
         cam: Camera
         mode: str
         cursor: tuple[int, int] | None
-        pending: dict[str, object] | None
+        pending: PendingMode | None
         popups: list[Popup]
         def act(self, cost: int | None) -> bool: ...
-        def enter_mode(self, mode: str, cursor: tuple[int, int], pending: dict[str, object] | None = None) -> None: ...
+        def enter_mode(self, mode: str, cursor: tuple[int, int], pending: PendingMode | None = None) -> None: ...
         def push_popup(self, pop: Popup) -> None: ...
         def open_popup(self, pop: Popup, callback: Callable[..., object], cancel: Callable[..., object] | None = None) -> None: ...
         def _screen_anchor(self) -> tuple[int, int]: ...
@@ -213,6 +212,8 @@ class PlayOrdersMixin:
         sq = p.squad
         if what == "then":
             return self.cmd_orders(queue=True)
+        if sq is None:
+            return
         if self.__dict__.get("_queue_mode") and isinstance(what, tuple) and what[0] == "rally_at":
             from .orders import queue_order
             queue_order(sq, "rally", what[1], 4)

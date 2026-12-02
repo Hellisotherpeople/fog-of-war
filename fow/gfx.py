@@ -71,6 +71,7 @@ class Graphics:
         return True
 
     def _layout(self):
+        assert self.out_size is not None
         W, H = self.out_size
         cw = max(6, W // SCREEN_W)
         ch = max(10, H // SCREEN_H)
@@ -138,7 +139,7 @@ class Graphics:
             key = (self.settings["font"], mw, mh)
             if key != self._map_font_key:
                 self._map_font_key = key
-                ts = self.text_ts if (mw, mh) == (cw, ch) else fonts.make_tileset(self.settings["font"], mw, mh)
+                ts = self.text_ts if ((mw, mh) == (cw, ch) and self.text_ts is not None) else fonts.make_tileset(self.settings["font"], mw, mh)
                 self.map_font_atlas = tcod.render.SDLTilesetAtlas(self.renderer, ts)
                 self._renders = {k: v for k, v in self._renders.items() if k[1] != "mapfont"}
             self.map_cell = (mw, mh)
@@ -213,6 +214,7 @@ class Graphics:
         r = self._renders.get(key)
         if r is None:
             atlas = {"text": self.text_atlas, "sprite": self.sprite_atlas, "mapfont": self.map_font_atlas}[kind]
+            assert atlas is not None
             r = tcod.render.SDLConsoleRender(atlas)
             self._renders[key] = r
         return r.render(console)

@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .entities import Actor, Vehicle
-    from .gamemap import Objective
 
 import math
 
@@ -103,8 +102,9 @@ class Order:
 class Squad:
     _next = 1
     no_count: bool = False
+    mission_cordon: bool = False
     sally: dict[str, Any] | None = None
-    fired_from: tuple[int, int] | None = None
+    fired_from: tuple[int, int, int] | None = None
     members: list[Actor]
     vehicles: list[Vehicle]
     leader: Actor | None
@@ -2849,8 +2849,6 @@ def swim_act(game, a) -> int:
             A.drop(game, a, heavy[0])
             return 100
     m = game.map
-    best = None
-    bd = 999
     for dx in (-1, 0, 1):
         for dy in (-1, 0, 1):
             x, y = a.x + dx, a.y + dy
@@ -2918,7 +2916,8 @@ def _willing(game, receiver) -> bool:
         return True
     if getattr(game, "renegade", False):
         return False
-    rep = getattr(game, "duty", None).rep if getattr(game, "duty", None) is not None else 0.0
+    duty = getattr(game, "duty", None)
+    rep = duty.rep if duty is not None else 0.0
     return rep > -40 or game.rng.random() < max(0.1, 0.75 + rep / 120)
 
 
@@ -3750,7 +3749,7 @@ def vehicle_act(game, v) -> int:
         v.reload = max(0, v.reload - 100 * max(0.4, v.crew / max(1, v.vt.crew))
                        * (0.5 + 0.5 * v.ai.get("fam", 1.0) if v.ai.get("captured") else 1.0))
     vis = update_actor_vision(game, v)
-    brain = game.brains[v.side]
+    game.brains[v.side]
     for e in vis:
         from .intelligence import observe
         observe(game, v, e)
@@ -4453,8 +4452,7 @@ def transport_act(game, v, vis) -> int | None:
     arrived = dest is not None and max(abs(v.x - dest[0]), abs(v.y - dest[1])) < 12
     if vt.vtype == "lc":
         # landing craft: keep going until shallow water blocks us, then drop the ramp
-        ahead_blocked = True
-        mp = game.brains[v.side].vehicle_map(dest[0], dest[1], 0, False) if dest else None
+        game.brains[v.side].vehicle_map(dest[0], dest[1], 0, False) if dest else None
         shallow = m.water[v.x, v.y] <= 1
         stuck = v.stuck > 2
         if shallow or stuck or v.ai.get("ramp"):

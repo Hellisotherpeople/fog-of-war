@@ -173,7 +173,7 @@ def _comrade(ps, who, said):
     if _req is not None and _req.get("by") == who.id:
         opts.insert(0, ("Give him your situation report (he asked!)", "report", (255, 225, 115), True))
     else:
-        opts.append((f"Pass on what you've seen" + (f" ({_fresh} new)" if _fresh else " (sitrep)"),
+        opts.append(("Pass on what you've seen" + (f" ({_fresh} new)" if _fresh else " (sitrep)"),
                      "report", GOOD if _fresh else None, True))
     from . import marks as MK
     near_mark = MK.nearest(g, p.x, p.y, None, 10, p.side)

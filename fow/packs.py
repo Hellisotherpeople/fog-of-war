@@ -80,10 +80,11 @@ def apply(data: dict, where: str) -> None:
         if not isinstance(rec, dict) or "name" not in rec:
             ERRORS.append(f"{where}: role {rid} needs a name")
             continue
-        from .data.roles import ROLES
+        from typing import cast
+        from .data.roles import ROLES, RoleSpec
         if rid in ROLES:
             continue
-        ROLES[rid] = dict(rec)
+        ROLES[rid] = cast(RoleSpec, dict(rec))
     for sid, rec in (data.get("missions") or {}).items():
         if not isinstance(rec, dict) or "name" not in rec:
             ERRORS.append(f"{where}: mission {sid} needs a name")
@@ -99,7 +100,9 @@ def apply(data: dict, where: str) -> None:
             continue
         if tid in THEATRES:
             continue
-        THEATRES[tid] = dict(th, id=tid, pack=data.get("name", "pack"))
+        from typing import cast as _cast
+        from .data.theatres import TheatreSpec
+        THEATRES[tid] = _cast(TheatreSpec, dict(th, id=tid, pack=data.get("name", "pack")))
     for row in data.get("quotes") or []:
         if isinstance(row, (list, tuple)) and len(row) >= 4:
             _q.Q.append((tuple(row[0]), str(row[1]), str(row[2]), str(row[3])))

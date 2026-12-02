@@ -384,7 +384,7 @@ def _foe(d, game, a):
     for o in game.actors[:400]:
         if o.side != a.side:
             count[o.nation] = count.get(o.nation, 0) + 1
-    foe = max(count, key=count.get) if count else None
+    foe = max(count, key=lambda k: count[k]) if count else None
     d.foe[a.side] = (game.turn, foe)
     return foe
 
@@ -620,7 +620,7 @@ def pick_for_army(nation, base, legacy, her=False):
     if her and text:
         text = _of_her(nation, text)
         d = CURRENT.__dict__.get("_speechdir") if CURRENT is not None else None
-        if d is not None:
+        if d is not None and CURRENT is not None:
             d.her = (text, CURRENT.turn)
             if d.fresh is not None:
                 d.fresh = (text, d.fresh[1])
@@ -1334,7 +1334,7 @@ def _squad(d, game, sq, t, rng, p, mode):
         return
     if t < st[2]:
         return
-    quiet_for = t - max(st[1], sq.last_contact)
+    quiet_for = t - max(st[1] or 0, sq.last_contact)
     # nothing loops on a timer: the gaps are drawn, and they lengthen as the hour goes on
     st[2] = t + rng.randint(30, 70) + min(240, quiet_for // 6)
     from .social import quiet
