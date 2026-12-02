@@ -6,6 +6,8 @@ Everything you do costs time; the battle doesn't wait.
 """
 from __future__ import annotations
 
+from typing import Any
+
 import textwrap
 
 import tcod.event as E
@@ -15,14 +17,17 @@ from .constants import UI_BG, UI_DIM, UI_FRAME, UI_HI, UI_SEL_BG, UI_TEXT, VIEW_
 from .inventory import ACCESS, SLOT_NAME, SLOTS, Grid, Inventory, container_grids
 from .kitstrip import CH, CW, KIND_COL, SHORT, block, label_for  # noqa: F401  (the blocks are drawn there, for every screen)
 
-HELP_LINES = ("Enter pick/drop   r rotate", "e use/equip   q quick move   d drop",
-              "l load   u unload   c count   x inspect", "Tab sides   [ ] piles   PgUp/PgDn sections",
-              "s search body   / find item   i/Esc close", "Mouse: drag items; right click for actions")
+HELP_LINES = ("Enter pick/drop   r rotate   p tidy", "e use/equip   q move   d drop   x look",
+              "l load   u unload   t top up   c count", "Tab sides   [ ] piles   PgUp/Dn pages",
+              "s search body   / find   i/Esc close", "Mouse: drag items; right click actions")
 FOOTER = 11
 
 
 class Pane:
     """A view of an inventory-like source (yours, a body's, or the ground)."""
+    tab: Any
+    at: Any
+    body: Any
 
     def __init__(self, title, inv: Inventory | None = None, ground=None, owner=None):
         self.title = title
@@ -477,9 +482,13 @@ class InventoryScreen:
         if c == "i":
             self.play.inv_screen = None
             return
-        if self.held is not None and c in ("e", "l", "u", "c", "d", "q"):
+        if self.held is not None and c in ("e", "l", "u", "c", "d", "q", "t", "p"):
             self.say("Put down what you're holding first (Enter), or Esc to put it back.")
             return
+        if c == "t":
+            return self.top_up_mags()
+        if c == "p":
+            return self.tidy_kit()
         if it is None:
             return
         if c == "e":
@@ -812,12 +821,26 @@ class InventoryScreen:
             self.say(f"You take the {t.name} in hand.")
             return self.spend(c)
         if t.kind in ("armor", "container") or it.tid == "backpack":
+            if cell["kind"] == "slot":
+                cur_slot = cell.get("slot")
+                if cur_slot and p.invent.slots.get(cur_slot) is it:
+                    p.invent.slots[cur_slot] = None
+                    it.where = None
+                    if not p.invent.add(it):
+                        game.map.add_item(p.x, p.y, it)
+                        self.say(f"You take off the {t.name} and set it down.")
+                    else:
+                        self.say(f"You take off the {t.name}.")
+                    return self.spend(200)
             slot = p.invent.best_slot(it)
             if slot is None:
                 self.say("You're already wearing something there.")
                 return
             p.invent.remove(it)
             p.invent.slots[slot] = it
+            it.where = slot
+            if slot == "head" and hasattr(self.play, "_enemy_helmet_warning"):
+                self.play._enemy_helmet_warning(it)
             self.say(f"You put on the {t.name}.")
             return self.spend(300)
         if t.kind == "mag":
@@ -889,6 +912,109 @@ class InventoryScreen:
             self.say(f"You count them: {it.loaded} round{'s' if it.loaded != 1 else ''}.")
             return self.spend(150 if t.kind == "mag" else 100)
         self.say(f"{it.name}.")
+
+    def _merge_stacks(self, only_ammo: bool = False) -> int:
+        """Consolidate identical partial stacks inside the player's own kit. Returns stacks merged."""
+        inv = self.game.player.invent
+        by_key = {}
+        merged = 0
+        for g, _loc in inv.grids():
+            for it in list(g.items):
+                t = it.t
+                if t.stack <= 1 or it.count >= t.stack:
+                    continue
+                if only_ammo and t.kind != "ammo":
+                    continue
+                if it.data and (it.data.get("live") is not None or it.data.get("note") or it.data.get("owner")):
+                    continue
+                key = (it.tid, it.uses, getattr(it, "functional", True))
+                keep = by_key.get(key)
+                if keep is None or keep is it or keep.count >= keep.t.stack:
+                    by_key[key] = it
+                    continue
+                take = min(it.count, keep.t.stack - keep.count)
+                if take > 0:
+                    keep.count += take
+                    it.count -= take
+                    merged += 1
+                    if it.count <= 0:
+                        g.remove(it)
+                    if keep.count >= keep.t.stack:
+                        by_key[key] = it if it.count > 0 else None
+        return merged
+
+    def top_up_mags(self):
+        """Pack loose rounds into partially filled magazines (weapon's calibre first) and merge loose ammo."""
+        game = self.game
+        p = game.player
+        merged = self._merge_stacks(only_ammo=True)
+        wcal = p.weapon.t.cal if (p.weapon is not None and p.weapon.t.kind == "gun") else None
+        mags = [it for it in p.invent.items() if it.t.kind == "mag" and getattr(it, "functional", True)
+                and it.loaded < it.t.mag and it.t.cal]
+        mags.sort(key=lambda m: (0 if m.t.cal == wcal else 1, -m.loaded))
+        filled_mags = 0
+        filled_rounds = 0
+        for mag in mags:
+            if not p.alive or not p.body.conscious:
+                break
+            n = fill_magazine(p, mag)
+            if n > 0:
+                filled_mags += 1
+                filled_rounds += n
+                before_hit = p.hit_turn
+                self.spend(min(1500, 50 * n))
+                if not p.alive or not p.body.conscious or p.hit_turn > before_hit:
+                    break
+        if filled_mags:
+            extra = " and merged loose ammo" if merged else ""
+            self.say(f"Topped up {filled_mags} magazine{'s' if filled_mags != 1 else ''} (+{filled_rounds} rounds){extra}.")
+        elif merged:
+            self.say(f"Merged {merged} partial loose-ammo stack{'s' if merged != 1 else ''}.")
+            self.spend(40)
+        else:
+            self.say("No partially filled magazines with matching loose rounds to pack.")
+
+    def tidy_kit(self):
+        """Consolidate partial stacks and neatly repack container grids to free fragmented space."""
+        p = self.game.player
+        inv = p.invent
+        merged = self._merge_stacks(only_ammo=False)
+        repacked = 0
+        for g, _loc in inv.grids():
+            if len(g.items) < 2:
+                continue
+            snap = [(it, it.gpos[0], it.gpos[1], it.rot) for it in list(g.items) if it.gpos is not None]
+            if len(snap) != len(g.items):
+                continue
+            ordered = sorted(list(g.items), key=lambda it: (-(it.dims(False)[0] * it.dims(False)[1]),
+                                                            -max(it.dims(False)), it.tid))
+            for it, _gx, _gy, _rot in snap:
+                g.remove(it)
+            ok = True
+            for it in ordered:
+                spot = g.find_spot(it)
+                if spot is None:
+                    ok = False
+                    break
+                g.place(it, *spot)
+            if not ok:
+                for it in list(g.items):
+                    g.remove(it)
+                for it, gx, gy, rot in snap:
+                    g.place(it, gx, gy, rot)
+            else:
+                if any((it.gpos[0], it.gpos[1], it.rot) != (gx, gy, rot) for it, gx, gy, rot in snap):
+                    repacked += 1
+        if merged or repacked:
+            bits = []
+            if merged:
+                bits.append(f"merged {merged} stack{'s' if merged != 1 else ''}")
+            if repacked:
+                bits.append(f"repacked {repacked} container{'s' if repacked != 1 else ''}")
+            self.say("Kit tidied: " + ", ".join(bits) + ".")
+            self.spend(40)
+        else:
+            self.say("Your kit is already neatly packed.")
 
     # ================================================================== context menu
     def open_menu(self, it, cell):

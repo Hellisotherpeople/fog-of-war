@@ -297,6 +297,14 @@ class MapState:
             p = self.game.player
             self.cx, self.cy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
             return self._speak()
+        if key.sym == E.KeySym.PAGEUP:
+            self.cy -= 10 * self.scale
+            self.inspect = None
+            return self._speak()
+        if key.sym == E.KeySym.PAGEDOWN:
+            self.cy += 10 * self.scale
+            self.inspect = None
+            return self._speak()
         if mv:
             k = (5 if key.is_run() else 1) * self.scale
             self.cx += mv[0] * k
@@ -307,12 +315,6 @@ class MapState:
             self.scale = {1: 2, 2: 4}.get(self.scale, 1)       # nearer, wider: the plan wants the wide sheet
             self.vx0 = self.vy0 = None
             return
-        if key.sym == E.KeySym.PAGEUP:
-            self.cy -= 10
-            return self._speak()
-        if key.sym == E.KeySym.PAGEDOWN:
-            self.cy += 10
-            return self._speak()
         if key.sym == E.KeySym.TAB:
             props = [q for q in self._proposals()]
             if props:

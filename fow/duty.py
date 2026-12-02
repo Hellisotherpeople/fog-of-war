@@ -412,9 +412,19 @@ class Duty:
         done = False
         if k in TRADE_KINDS:
             from . import trade as TR
-            if k in ("evac", "relay", "rally"):
+            if k == "evac":
                 other = self._actor(game, tgt)
-                if other is not None and not other.alive and k == "evac":
+                if other is None or not other.alive:
+                    self._drop(t)
+                    return
+            elif k == "relay" and isinstance(tgt, int):
+                other = self._actor(game, tgt)
+                if other is None or not other.alive:
+                    self._drop(t)
+                    return
+            elif k == "recover":
+                v = next((v for v in game.vehicles if v.id == t.get("vid")), None)
+                if v is None or v.dead or v.abandoned:
                     self._drop(t)
                     return
             done = TR.check(game, t)
@@ -464,7 +474,9 @@ class Duty:
             done = a is None or max(abs(a.x - p.x), abs(a.y - p.y)) <= 5
         elif k == "dig":
             target = t.get("target") or p.pos
-            done = m.in_bounds(*target) and m.tile(*target).key in ("foxhole", "trench", "trench_snow")
+            tx, ty = int(target[0]), int(target[1])
+            done = any(m.in_bounds(tx + dx, ty + dy) and m.tile(tx + dx, ty + dy).key in ("foxhole", "trench", "trench_snow")
+                       for dx in range(-2, 3) for dy in range(-2, 3) if dx * dx + dy * dy <= 4)
         elif k == "runner":
             a = self._actor(game, tgt)
             if a is None or not a.alive:
@@ -653,9 +665,9 @@ class Duty:
                                   "prisoner": "taking prisoners", "delivered": "bringing prisoners in"}[kind])
         for t in self._tasks():
             if who is not None and t.get("target") == who.id:
-                if t["kind"] == "help":
+                if t["kind"] == "help" and kind in ("patched", "rescue"):
                     t["tried"] = True
-                if t["kind"] == "ammo":
+                if t["kind"] == "ammo" and kind == "ammo":
                     t["given"] = True
         if who is not None and who.alive:
             who.morale = min(100.0, who.morale + 8)
@@ -757,11 +769,11 @@ class Duty:
                 a.ai["desperate"] = game.turn
                 if guns:
                     g = guns[0]
-                    for dx in (-1, 0, 1):
-                        for dy in (-1, 0, 1):
-                            if g in game.map.items_at(a.x + dx, a.y + dy):
-                                game.map.remove_item(a.x + dx, a.y + dy, g)
                     if a.add_item(g) is not None:
+                        for dx in (-1, 0, 1):
+                            for dy in (-1, 0, 1):
+                                if g in game.map.items_at(a.x + dx, a.y + dy):
+                                    game.map.remove_item(a.x + dx, a.y + dy, g)
                         a.wield(g)
                 a.say(game.shout(a, "attack"), game.turn, 3)
             else:
@@ -859,7 +871,8 @@ class Duty:
                 continue
             if w.loaded > w.t.mag // 2 or spare_rounds(a, w) >= w.t.mag:
                 continue
-            if sources(p, w):
+            from .ammo import hand_over_possible
+            if hand_over_possible(p, w):
                 return a
         return None
 
@@ -881,7 +894,7 @@ class Duty:
                 return "track", v
             if MT.shells_short(v) > max(6, sum(MT.full_load(v)[:2]) * 0.25):
                 trucks = [t for t in game.vehicles if t.side == v.side and MT.is_supply_truck(t)
-                          and abs(t.x - p.x) + abs(t.y - p.y) < 40]
+                          and t.ai.get("cargo", 0) > 0 and abs(t.x - p.x) + abs(t.y - p.y) < 40]
                 if trucks and best is None:
                     best = ("shells", v)
         return best
@@ -897,8 +910,8 @@ class Duty:
             if max(abs(x - p.x), abs(y - p.y)) > 10:
                 continue
             for it in items:
-                if it.t.kind == "gun" and it.t.cat in ("lmg", "hmg", "at_launcher") and (it.loaded > 0 or
-                                                                                          p.ammo_for(it) is not None):
+                if it.functional and it.t.kind == "gun" and it.t.cat in ("lmg", "hmg", "at_launcher") and (
+                        it.loaded > 0 or p.ammo_for(it) is not None):
                     return (x, y), it
         return None
 

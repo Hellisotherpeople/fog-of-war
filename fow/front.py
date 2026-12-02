@@ -22,6 +22,8 @@ REACH = 5                 # how many cells off the line a place can tell how far
 
 
 class Front:
+    tag: tuple[int, int, int, int] | None = None
+
     def __init__(self, world, control, held=None):
         self.world = world
         self.control = control            # (cx, cy) -> side or None

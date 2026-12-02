@@ -151,8 +151,8 @@ def track(gen, x, y, key="dirt", reach=80):
     cost[gen.protected & ~roadish] = 0
     cost[roadish] = 1
     cost[x, y] = 1
-    path = tcod.path.path2d(cost, start_points=[(x, y)], end_points=[best], cardinal=2, diagonal=3)
-    pts = [tuple(int(v) for v in p) for p in path]
+    from . import fastpath as _FP
+    pts = _FP.path2d(cost, (x, y), best, cardinal=2, diagonal=3)
     if not pts:
         return None
     laid = []

@@ -3,13 +3,43 @@ from __future__ import annotations
 
 import math
 
+from typing import TYPE_CHECKING, Callable
+
 from .ai import Order
 from .constants import UI_DIM
 from .render import Popup
 
+if TYPE_CHECKING:
+    from .ai import Squad
+    from .entities import Actor, Vehicle
+    from .game import Game
+    from .render import Camera
+    from .ui import App
+
 
 class PlayOrdersMixin:
     """Squad order, drill, autopilot and radio fire-support methods extracted from PlayState."""
+    if TYPE_CHECKING:
+        app: App
+        game: Game
+        cam: Camera
+        mode: str
+        cursor: tuple[int, int] | None
+        pending: dict[str, object] | None
+        popups: list[Popup]
+        def act(self, cost: int | None) -> bool: ...
+        def enter_mode(self, mode: str, cursor: tuple[int, int], pending: dict[str, object] | None = None) -> None: ...
+        def push_popup(self, pop: Popup) -> None: ...
+        def open_popup(self, pop: Popup, callback: Callable[..., object], cancel: Callable[..., object] | None = None) -> None: ...
+        def _screen_anchor(self) -> tuple[int, int]: ...
+        def stop_auto(self, msg: str | None = None) -> None: ...
+        def recenter(self) -> None: ...
+        def check_over(self) -> bool: ...
+        def view_z_now(self) -> int: ...
+        def start_travel(self, tx: int, ty: int, then: object = None, stop_short: int = 0, allow_unsafe: bool = False) -> bool: ...
+        def _order_target(self, kind: str, *args: object, **kwargs: object) -> None: ...
+        def _order_smoke_at(self, pos: tuple[int, int]) -> None: ...
+        def _start_order_plan(self, *args: object, **kwargs: object) -> None: ...
 
     def cmd_follow_me(self):
         """F9: the one order every leader gives.  Your own section first, or the nearest unit you can reach."""
@@ -152,6 +182,7 @@ class PlayOrdersMixin:
                 ("Hold here - take cover!", "hold", None, True),
                 ("Advance to...", "move", None, True), ("Assault...", "attack", (240, 170, 90), True),
                 ("Flank...", "flank", None, True), ("Suppress...", "suppress", None, True),
+                ("Pop smoke...", "smoke", (185, 215, 225), True),
                 ("Dig in", "dig", None, True), ("Ambush - down, and hold your fire", "ambush", None, True),
                 ("Rally on... (fall back in pairs, by bounds)", "rally", (150, 220, 140), True),
                 ("Fall back!", "retreat", None, True),
@@ -258,6 +289,9 @@ class PlayOrdersMixin:
         elif what in ("flank", "suppress"):
             from .cmdui import _send, choose_target
             return choose_target(self, what, [sq], lambda pos: _send(self, [sq], what, pos), (p.x, p.y), what)
+        elif what == "smoke":
+            from .cmdui import choose_target
+            return choose_target(self, "smoke", [sq], self._order_smoke, (p.x, p.y), "smoke")
         elif what == "ambush":
             g.command.issue(g, [sq], "ambush", None, say=False)
             text = "Get down. Nobody fires till I do."
@@ -354,8 +388,9 @@ class PlayOrdersMixin:
         if sq is None or sq.gone:
             g.msg("You have no squad to order.", "info")
             return
-        if not g.command.authority(g, sq):
-            g.msg("You don't have the rank to order this section.", "info")
+        ok, why = g.command.authority(g, sq)
+        if not ok:
+            g.msg(why, "warn")
             return
         sq.order = Order("attack", target=pos, radius=4, issued=g.turn, src="player")
         sq.arrived = False
@@ -370,6 +405,38 @@ class PlayOrdersMixin:
             g.emit_sound(p.x, p.y, 40, "shout", "a shouted attack order", p.side, p)
         self._squad_follow_order(sq)
         self.act(50)
+
+    def _order_smoke(self, pos):
+        """Order the nearest squadmate carrying a smoke grenade to screen the chosen spot."""
+        g = self.game
+        p = g.player
+        sq = p.squad
+        if sq is None or sq.gone:
+            return g.msg("You have no section to order.", "info")
+        ok, why = g.command.authority(g, sq)
+        if not ok:
+            return g.msg(why, "warn")
+        tx, ty = int(pos[0]), int(pos[1])
+        cands = [m for m in sq.members if m is not p and m.active and not m.downed and m.vehicle is None
+                 and m.suppression < 85 and any(gr.t.gtype == "smoke" for gr in m.grenades())]
+        if not cands:
+            own_sm = any(gr.t.gtype == "smoke" for gr in p.grenades())
+            g.msg("Only you have smoke left — press t to throw it." if own_sm else
+                  "Nobody in the section has a smoke grenade left.", "info")
+            return
+        vr = max(14, int(g.command.voice_range(g)))
+        in_earshot = [m for m in cands if math.hypot(m.x - p.x, m.y - p.y) <= vr]
+        if not in_earshot:
+            g.msg("None of your men carrying smoke are within earshot.", "warn")
+            return
+        mate = min(in_earshot, key=lambda m: math.hypot(m.x - tx, m.y - ty))
+        mate.ai["throw_smoke"] = (tx, ty, g.turn)
+        text = "Pop smoke over there!"
+        p.say(text, g.turn)
+        g.msg(f"You shout: '{text}' — {mate.rank_short} {mate.last_name} reaches for a smoke grenade.", "shout")
+        mate.say("Smoke out!", g.turn, 3)
+        g.emit_sound(p.x, p.y, 45, "shout", text, p.side, p)
+        self.act(35)
 
     def _squad_follow_order(self, sq):
         # the squad executes the order itself; you stay in command
@@ -416,8 +483,9 @@ class PlayOrdersMixin:
         if not p.alive:
             return "There's nobody left to carry on."
         if g.__dict__.get("domain", "land") != "land":
-            return ("Aboard, your job is your station and your orders: Enter gets on with them, Z lets the watch "
-                    "go by. (There's no autopilot at sea or in the air.)")
+            if g.__dict__.get("domain") == "aboard" and (g.__dict__.get("aboard") or {}).get("kind") == "ship":
+                return None
+            return ("In the air, your station is your own: Enter gets on with it, Z lets the flight go by.")
         if p.state != "ok" or getattr(g, "pow", None) is not None:
             return "A prisoner has no drill to follow: what happens now is yours to decide."
         if g.__dict__.get("drill") is not None:
@@ -490,6 +558,8 @@ class PlayOrdersMixin:
         if p.vehicle is not None or p.role in ("tank_crew", "officer") or p.rank >= 8:
             cd = g.__dict__.get("_truck_call", -9999)
             opts.append(("Request an ammunition truck (and fitters)", "truck", None, g.turn - cd > 1200))
+            fcd = g.__dict__.get("_fuel_truck_call", -9999)
+            opts.append(("Request a fuel truck (bowser)", "fuel_truck", None, g.turn - fcd > 1200))
         from .medevac import can_call
         ok, why = can_call(g)
         opts.append(("Request medical evacuation - stretcher-bearers" + (f" ({why})" if not ok else ""), "medevac",
@@ -519,6 +589,16 @@ class PlayOrdersMixin:
             r = call_truck(g, p.side, target=near, why="asked")
             if r and r.startswith("An ammunition"):
                 g.__dict__["_truck_call"] = g.turn
+            elif r:
+                g.msg(f"Radio: '{r}'", "radio")
+            self.act(200)
+        elif what == "fuel_truck":
+            from .maintenance import call_fuel_truck
+            near = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
+            g.msg(f"You: 'Request fuel bowser at grid {near[0]:03d}{near[1]:03d}, over.'", "radio")
+            r = call_fuel_truck(g, p.side, target=near, why="asked")
+            if r and r.startswith("A fuel"):
+                g.__dict__["_fuel_truck_call"] = g.turn
             elif r:
                 g.msg(f"Radio: '{r}'", "radio")
             self.act(200)

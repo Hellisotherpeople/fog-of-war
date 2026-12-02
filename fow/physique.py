@@ -26,6 +26,16 @@ from __future__ import annotations
 import math
 import random
 import zlib
+from typing import TypedDict
+
+
+class Physique(TypedDict):
+    height: float
+    mass: float
+    strength: float
+    upper: float
+    lower: float
+    carry: float
 
 # the men a 1940s army measured at the depot: mean height (cm) and weight (kg)
 MEN = {"usa": (173, 68), "canada": (172, 67), "australia": (172, 67), "newzealand": (172, 67), "uk": (171, 65),

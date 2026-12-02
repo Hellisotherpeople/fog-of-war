@@ -90,7 +90,7 @@ def end(game, sq, why="done") -> None:
         sq.rep["consolidated"] = game.turn       # (cut short: no second lull straight after)
     else:
         sq.rep["consolidated"] = game.turn
-        sq.morale = min(100.0, sq.morale + 4)
+        sq.add_morale(4)
         p = game.player
         if p is not None and sq is p.squad:
             game.msg("The section has its pouches full, its wounded dressed and the front watched. It can fight "

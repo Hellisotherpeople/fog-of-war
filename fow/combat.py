@@ -49,7 +49,94 @@ def kick(t) -> float:
     return 1.6 * e / max(0.6, t.weight / 4.0) ** 0.6
 
 
-def recoil_per_round(a, t) -> float:
+# Tiles a shooter can rest a forend or bipod on (standing in a trench/window, or behind low cover).
+_REST_IN_KEYS = frozenset(("foxhole", "trench", "trench_snow", "dugout", "sandbags", "window", "window_broken",
+                           "loophole", "scrape", "crater", "crater_big", "spider_hole"))
+_REST_FLOOR_KEYS = frozenset(("upper_window", "upper_window_broken", "loophole", "parapet", "balcony"))
+_REST_ADJ_KEYS = frozenset(("sandbags", "low_wall", "window", "window_broken", "loophole", "hedge", "rubble",
+                            "rubble_heavy", "log", "crates", "boulder", "cordwood", "sacks", "handcart",
+                            "water_trough", "sleeper_stack", "sheepfold", "teeth", "wall_brick", "wall_stone",
+                            "wall_wood", "wall_log", "wall_concrete"))
+_REST_LABEL = {
+    "sandbags": "sandbags", "low_wall": "low wall", "window": "windowsill", "window_broken": "windowsill",
+    "upper_window": "windowsill", "upper_window_broken": "windowsill", "loophole": "loophole",
+    "parapet": "parapet", "balcony": "railing", "foxhole": "foxhole lip", "trench": "trench parapet",
+    "trench_snow": "trench parapet", "dugout": "dugout lip", "scrape": "earth lip", "crater": "crater rim",
+    "crater_big": "crater rim", "spider_hole": "hole lip", "hedge": "hedgerow", "rubble": "rubble",
+    "rubble_heavy": "rubble", "log": "fallen trunk", "crates": "crates", "boulder": "rock",
+    "cordwood": "stacked wood", "sacks": "sacks", "handcart": "cart", "water_trough": "trough",
+    "sleeper_stack": "sleepers", "sheepfold": "wall", "teeth": "concrete",
+    "wall_brick": "wall corner", "wall_stone": "wall corner", "wall_wood": "wall corner",
+    "wall_log": "wall corner", "wall_concrete": "wall corner",
+}
+
+
+def weapon_rested(game, shooter, tx: int | None = None, ty: int | None = None) -> tuple[bool, str]:
+    """(is_rested, short_reason) when a shooter's forend/bipod is steadied on cover or ground (zero RNG)."""
+    if game is None or shooter is None or getattr(shooter, "vehicle", None) is not None:
+        return False, ""
+    w = getattr(shooter, "weapon", None)
+    if w is None or w.t.kind != "gun" or w.t.cat in ("pistol", "mortar", "flamer"):
+        return False, ""
+    if shooter.moved_turn >= game.turn:
+        return False, ""
+    t = w.t
+    if t.deploy and getattr(shooter, "deployed", False):
+        return True, "tripod"
+    st = getattr(shooter, "stance", 0)
+    if st == 2 and t.cat in ("lmg", "hmg", "at_rifle"):
+        return True, "bipod"
+    m = game.map
+    if m is None or not m.in_bounds(shooter.x, shooter.y):
+        return False, ""
+    z = getattr(shooter, "z", 0)
+    if z > 0:
+        from . import floors as FL
+        ft = FL.tile_at(m, shooter.x, shooter.y, z)
+        if ft is not None and ft.key in _REST_FLOOR_KEYS and st in (0, 1):
+            return True, _REST_LABEL.get(ft.key, ft.name)
+        return False, ""
+    if z < 0:
+        return False, ""
+    # In-tile defensive firing position (foxhole, trench, crater rim, loophole, sandbags)
+    here_key = T.DEFS[int(m.t[shooter.x, shooter.y])].key
+    if here_key in _REST_IN_KEYS:
+        if here_key in ("scrape", "crater", "crater_big") and st == 0:
+            pass
+        else:
+            return True, _REST_LABEL.get(here_key, here_key)
+    # Adjacent cover in the firing direction (or any direction for HUD status when tx is None)
+    if st == 2:
+        return False, ""
+    if tx is not None and ty is not None:
+        dx, dy = tx - shooter.x, ty - shooter.y
+        sx = (1 if dx > 0 else -1 if dx < 0 else 0)
+        sy = (1 if dy > 0 else -1 if dy < 0 else 0)
+        checks = []
+        if sx or sy:
+            checks.append((sx, sy))
+            if sx and sy:
+                checks.append((sx, 0))
+                checks.append((0, sy))
+    else:
+        checks = ((0, -1), (1, 0), (0, 1), (-1, 0))
+    for cx, cy in checks:
+        nx, ny = shooter.x + cx, shooter.y + cy
+        if not m.in_bounds(nx, ny):
+            continue
+        k = T.DEFS[int(m.t[nx, ny])].key
+        if k not in _REST_ADJ_KEYS:
+            continue
+        # Solid full walls only act as a corner rest when peeking or diagonal, not firing flat into the brick
+        if k.startswith("wall_") and tx is not None and ty is not None and (cx, cy) == (sx, sy) and not getattr(shooter, "peek", None):
+            continue
+        if st == 0 and k in ("rubble", "log", "low_wall", "sandbags", "sacks", "water_trough", "teeth"):
+            continue                               # (standing straight up behind knee-high cover isn't a rest)
+        return True, _REST_LABEL.get(k, k)
+    return False, ""
+
+
+def recoil_per_round(a, t, rested: bool = False) -> float:
     r = kick(t)
     st = a.stance
     r *= {0: 1.0, 1: 0.75, 2: 0.45}[st]
@@ -57,6 +144,8 @@ def recoil_per_round(a, t) -> float:
         r *= 0.3                                  # tripod
     elif t.cat == "lmg" and st == 2:
         r *= 0.7                                  # on its bipod
+    elif rested:
+        r *= 0.72                                 # forend/bipod steadied on cover
     from .skills import recoil_mult
     r *= recoil_mult(a)                           # a trained shoulder holds it down; a tired one doesn't
     from .physique import recoil_mult as held
@@ -83,13 +172,17 @@ def max_aim(a, t) -> int:
     return 4 if t.scope else 3
 
 
-def aim_time(a, t) -> int:
+def aim_time(a, t, game=None, tx: int | None = None, ty: int | None = None) -> int:
     """Moves to add one level of aim."""
     c = AIM_BASE.get(t.cat, 70)
     if t.cat in ("lmg", "hmg") and (a.stance == 2 or a.deployed):
         c *= 0.8
     elif t.weight > 6 and a.stance == 0:
         c *= 1.3                                   # a heavy gun held up offhand
+    if game is not None:
+        rested, rwhy = weapon_rested(game, a, tx, ty)
+        if rested and rwhy not in ("tripod", "bipod"):
+            c *= 0.84                              # resting the barrel settles the sights faster
     c *= 1 + a.body.aim_penalty() * 0.25
     if a.stamina < 35:
         c *= 1.3                                   # chest heaving, the sights won't settle
@@ -212,6 +305,10 @@ def dispersion(game, shooter, weapon, tx: int, ty: int, burst_index: int = 0) ->
     # careful aim
     lvl = min(aim_level(shooter, tx, ty), len(AIM_MULT) - 1)
     d *= AIM_MULT[lvl]
+    # weapon rested on cover / bipod (steady forend cuts angular sway)
+    rested, rwhy = weapon_rested(game, shooter, tx, ty)
+    if rested and rwhy != "tripod":
+        d *= 0.72 if t.cat in ("lmg", "hmg", "at_rifle", "sniper") else 0.80
     # the last round's kick (and this burst's climb) hasn't settled
     d += getattr(shooter, "recoil", 0.0)
     if t.scope and dist < 8:
@@ -272,15 +369,17 @@ def describe_chance(p: float) -> tuple[str, tuple]:
 # ====================================================================== firing
 
 def fire_weapon(game, shooter, weapon, tx: int, ty: int, target=None, *, mode=None,
-                area=False) -> int:
+                area=False, suppress_mult: float = 1.0, min_rounds: int = 0) -> int:
     if shooter.is_player and game.__dict__.get("drill"):
         game.stats["drill_shots"] += 1
     from .conduct import attack
     with attack(game, shooter, (tx, ty), target):
-        return _fire_weapon(game, shooter, weapon, tx, ty, target, mode=mode, area=area)
+        return _fire_weapon(game, shooter, weapon, tx, ty, target, mode=mode, area=area,
+                            suppress_mult=suppress_mult, min_rounds=min_rounds)
 
 
-def _fire_weapon(game, shooter, weapon, tx, ty, target=None, *, mode=None, area=False):
+def _fire_weapon(game, shooter, weapon, tx, ty, target=None, *, mode=None, area=False,
+                 suppress_mult: float = 1.0, min_rounds: int = 0):
     """Fire the wielded gun at a tile.  Returns moves spent."""
     t = weapon.t
     if not weapon.functional:
@@ -307,7 +406,11 @@ def _fire_weapon(game, shooter, weapon, tx, ty, target=None, *, mode=None, area=
     if mode == "auto" or (t.modes == ("auto",)):
         rounds = min(weapon.loaded, t.burst + game.rng.randint(-1, 2))
         cost = t.burst_cost
+    if min_rounds > rounds and weapon.loaded > rounds:
+        rounds = min(weapon.loaded, min_rounds)
+        cost = int(cost * (1.0 + 0.55 * (rounds - 1)))
     rounds = max(1, rounds)
+    rested, _ = weapon_rested(game, shooter, tx, ty)
     ox, oy = shooter.x, shooter.y
     base_ang = math.atan2(ty + 0.5 - (oy + 0.5), tx + 0.5 - (ox + 0.5))
     max_range = max(t.rng * 3, 30)
@@ -351,12 +454,12 @@ def _fire_weapon(game, shooter, weapon, tx, ty, target=None, *, mode=None, area=
         err = math.radians(game.rng.gauss(0, disp)) + wander
         if rounds > 1:
             wander += math.radians(game.rng.gauss(0, 0.25))
-        shooter.recoil = min(6.0, getattr(shooter, "recoil", 0.0) + recoil_per_round(shooter, t))
+        shooter.recoil = min(6.0, getattr(shooter, "recoil", 0.0) + recoil_per_round(shooter, t, rested=rested))
         for _ in range(t.pellets):
             ang = base_ang + err + (math.radians(game.rng.gauss(0, 2.5)) if t.pellets > 1 else 0)
             res = trace_projectile(game, ox, oy, ang, max_range, t.dmg, t.pen, "bullet", shooter,
                                    target, t.name, mg=(t.cat in ("lmg", "hmg")),
-                                   eff_range=t.rng)
+                                   eff_range=t.rng, suppress_mult=suppress_mult)
             if res == "hit":
                 hits += 1
     shooter.stats["hits"] += hits
@@ -387,7 +490,8 @@ def _fire_weapon(game, shooter, weapon, tx, ty, target=None, *, mode=None, area=
 
 def trace_projectile(game, ox: int, oy: int, ang: float, max_range: float, dmg: float, pen: float,
                      kind: str, shooter, intended, source_name: str, *, mg=False,
-                     from_explosion=False, eff_range=40, skip_first=True, air=False, ricochets=0) -> str:
+                     from_explosion=False, eff_range=40, skip_first=True, air=False, ricochets=0,
+                     z: int | None = None, suppress_mult: float = 1.0) -> str:
     """Trace a single projectile.  Returns 'hit', 'terrain', 'vehicle' or 'miss'."""
     m = game.map
     cos_a, sin_a = math.cos(ang), math.sin(ang)
@@ -397,12 +501,12 @@ def trace_projectile(game, ox: int, oy: int, ang: float, max_range: float, dmg: 
     sx, sy = ox + 0.5, oy + 0.5
     rng = game.rng
     shooter_side = shooter.side if shooter is not None else None
-    sz = getattr(shooter, "z", 0) if shooter is not None and hasattr(shooter, "body") else 0
+    sz = z if z is not None else (getattr(shooter, "z", 0) if shooter is not None and hasattr(shooter, "body") else 0)
     tz = getattr(intended, "z", sz) if intended is not None and hasattr(intended, "body") else sz
     up = sz > 0
     cellar = sz < 0
     own_top = None
-    if up:
+    if up and not from_explosion and shooter is not None and hasattr(shooter, "body"):
         from .floors import inside, open_top
         own_top = open_top(game, shooter)
     if cellar:
@@ -469,6 +573,7 @@ def trace_projectile(game, ox: int, oy: int, ang: float, max_range: float, dmg: 
         # ---- someone leaning out of cover into this tile
         pa = getattr(game, "peek_at", {}).get((x, y))
         if pa is not None and pa is not shooter and pa.alive and getattr(pa, "peek", None) and \
+                (pa.z == sz if cellar else pa.z >= 0) and \
                 (pa.x + pa.peek[0], pa.y + pa.peek[1]) == (x, y):
             cx, cy = x + 0.5 - sx, y + 0.5 - sy
             if abs(cx * sin_a - cy * cos_a) < 0.35 and rng.random() < 0.3:
@@ -480,8 +585,10 @@ def trace_projectile(game, ox: int, oy: int, ang: float, max_range: float, dmg: 
         v = None if cellar else game.vehicle_at.get((x, y))
         if v is not None and v is not shooter and v is not getattr(shooter, "vehicle", None) and not v.dead:
             if i > 0 or not skip_first:
+                # Plunging small-arms fire from upper floors drops straight into open-topped hulls/crews.
+                vface = 3 if (up and not from_explosion and v.vt.open_top and dist <= sz * 12) else None
                 hit_vehicle(game, v, (pen if pen else (4 if kind == "bullet" else 2)) * through, energy, ox, oy,
-                            shooter, source_name, kind="bullet" if kind == "bullet" else "frag")
+                            shooter, source_name, kind="bullet" if kind == "bullet" else "frag", face=vface)
                 result = "vehicle"
                 break
         # ---- terrain
@@ -524,14 +631,15 @@ def trace_projectile(game, ox: int, oy: int, ang: float, max_range: float, dmg: 
                 normal = surface_normal(m, x, y, (cos_a, sin_a), previous)
                 outcome, retained, outgoing = impact(T.DEFS[int(tid)], energy, pen * through,
                                                      (cos_a, sin_a), normal, kind, rng.random())
-                projectile_hits_tile(game, x, y, energy, pen * through, kind, outcome=outcome)
+                if not cellar:
+                    projectile_hits_tile(game, x, y, energy, pen * through, kind, outcome=outcome)
                 if outcome == "ricochet" and ricochets < 2 and max_range - dist > 2:
                     game.emit_sound(x, y, 45, "ricochet", "a bullet ricocheting", None, None)
                     reflected = math.atan2(outgoing[1], outgoing[0]) + math.radians(rng.uniform(-3, 3))
                     result = trace_projectile(game, *previous, reflected, (max_range - dist) * math.sqrt(retained),
                                               energy * retained, pen * through * retained, kind, shooter, None,
                                               source_name + " (ricochet)", mg=mg, eff_range=max(1, eff_range - dist),
-                                              ricochets=ricochets + 1)
+                                              ricochets=ricochets + 1, z=sz)
                     break
                 if outcome != "penetrate":
                     result = "terrain"
@@ -547,9 +655,9 @@ def trace_projectile(game, ox: int, oy: int, ang: float, max_range: float, dmg: 
                 break
     # suppression along the path
     if kind == "bullet":
-        amt = 9.0 if mg else 6.0
+        amt = (9.0 if mg else 6.0) * suppress_mult
         if dmg >= 60:
-            amt = 14.0
+            amt = 14.0 * suppress_mult
         suppress_line(game, ox, oy, endx, endy, amt, shooter_side, exclude=shooter, z=sz)
     elif kind == "frag":
         suppress_line(game, ox, oy, endx, endy, 2.0, None, exclude=None, z=sz)
@@ -649,13 +757,66 @@ def suppress_line(game, x0, y0, x1, y1, amount, shooter_side, exclude=None, z=0)
             continue                              # surface fire doesn't suppress men down in a cellar
         f = (1 - dk / 2.2)
         mult = 0.35 if (shooter_side is not None and a.side == shooter_side) else 1.0
+        before = a.suppression
         a.suppression = min(100.0, a.suppression + amount * f * mult * (0.6 if a.stance == 2 else 1.0) *
                             _nerve(a))
         if shooter_side is not None and a.side != shooter_side:
             a.ai["fired_on"] = (int(x0), int(y0), game.turn)      # the crack and the thump: where it came from
+            if before < 65.0 <= a.suppression and not a.ai.get("civilian") and \
+                    game.__dict__.get("_pin_msg_turn") != game.turn:
+                by_player = (exclude is not None and getattr(exclude, "is_player", False)) or \
+                    (game.player is not None and game.player.vehicle is not None and
+                     game.player.vehicle is exclude and game.player.vehicle.player_crewed)
+                if by_player:
+                    from .senses import player_can_see_actor
+                    if player_can_see_actor(game, a):
+                        game.__dict__["_pin_msg_turn"] = game.turn
+                        game.msg(f"Your fire pins the {a.role_name.lower()} down!", "good")
         if a.is_player and dk < 1.3 and game.turn != game.ai_last_whizz:
             game.ai_last_whizz = game.turn
             game.near_miss()
+
+
+def suppress_zone(game, ox: int, oy: int, tx: int, ty: int, amount: float, shooter_side,
+                  exclude=None, radius: int = 2, z: int = 0) -> int:
+    """Beaten-zone suppression splash around (tx, ty) from deliberate covering fire (zero RNG)."""
+    m = game.map
+    if m is None or not m.in_bounds(tx, ty):
+        return 0
+    pinned = 0
+    cellar = z < 0
+    for a in game.near(tx, ty, radius, None):
+        if a is exclude or not a.alive or a.vehicle is not None:
+            continue
+        az = getattr(a, "z", 0)
+        if cellar:
+            if az != z:
+                continue
+        elif az < 0:
+            continue
+        d = math.hypot(a.x - tx, a.y - ty)
+        if d > radius + 0.5:
+            continue
+        if not blast_clear(m, tx, ty, a.x, a.y, z=az):
+            continue
+        f = max(0.3, 1.0 - d / (radius + 1.0))
+        mult = 0.25 if (shooter_side is not None and a.side == shooter_side) else 1.0
+        before = a.suppression
+        a.suppression = min(100.0, a.suppression + amount * f * mult * (0.65 if a.stance == 2 else 1.0) * _nerve(a))
+        if shooter_side is not None and a.side != shooter_side:
+            a.ai["fired_on"] = (int(ox), int(oy), game.turn)
+            if before < 65.0 <= a.suppression:
+                pinned += 1
+                if not a.ai.get("civilian") and game.__dict__.get("_pin_msg_turn") != game.turn:
+                    by_player = (exclude is not None and getattr(exclude, "is_player", False)) or \
+                        (game.player is not None and game.player.vehicle is not None and
+                         game.player.vehicle is exclude and game.player.vehicle.player_crewed)
+                    if by_player:
+                        from .senses import player_can_see_actor
+                        if player_can_see_actor(game, a):
+                            game.__dict__["_pin_msg_turn"] = game.turn
+                            game.msg(f"Your suppressing fire pins the {a.role_name.lower()} down!", "good")
+    return pinned
 
 
 # ====================================================================== damage to people
@@ -698,6 +859,8 @@ def hit_actor(game, a, dmg, kind, attacker, source, from_pos=None, part=None, si
     dmg *= rng.uniform(0.75, 1.25)
     already_incapacitated = a.downed or not a.body.conscious
     res = a.body.damage(rng, part, dmg, kind)
+    if a.downed != already_incapacitated:
+        game.note_status(a)
     if res.get('dead'):
         a.ai['incapacitated_before_fatal_hit'] = already_incapacitated
     a.hit_turn = game.turn
@@ -989,7 +1152,7 @@ def _explode(game, x, y, power, radius, *, frags=0, frag_dmg=20, pen=0, attacker
             ang = rng.uniform(0, math.tau)
             trace_projectile(game, x, y, ang, rrange * rng.uniform(0.5, 1.0), fd, 2, "frag",
                              attacker if attacker is not None else None, None, source,
-                             from_explosion=True, skip_first=False, air=air_burst)
+                             from_explosion=True, skip_first=False, air=air_burst, z=z)
     # ---- vehicles
     for v in list(game.vehicles):
         if v.dead or v is self_vehicle:
@@ -1186,6 +1349,7 @@ def fire_launcher(game, shooter, weapon, tx, ty, target=None) -> int:
     max_r = int(t.rng * 1.6)
     path = tcod.los.bresenham((ox, oy), (int(ox + math.cos(ang) * max_r), int(oy + math.sin(ang) * max_r)))
     impact = None
+    hit_v = None
     iz = 0                                            # the storey it bursts on
     above = _men_above(game, target)
     own = getattr(shooter, "vehicle", None)
@@ -1202,6 +1366,7 @@ def fire_launcher(game, shooter, weapon, tx, ty, target=None) -> int:
             hit_vehicle(game, v, t.pen * game.rng.uniform(0.9, 1.05), 220, ox, oy, shooter, t.name, kind="heat",
                         aim=VD.aim_point(v, ox, oy, t.pen, dist, "heat"))
             impact = (x, y)
+            hit_v = v
             break
         a = _man_in_path(game, x, y, above, shooter)
         if a and a is not shooter and a.alive and (a is target or game.rng.random() < 0.35):
@@ -1225,7 +1390,7 @@ def fire_launcher(game, shooter, weapon, tx, ty, target=None) -> int:
             impact = (max(0, min(m.w - 1, impact[0])), max(0, min(m.h - 1, impact[1])))
     game.effect_tracer(ox, oy, impact[0], impact[1], False, rocket=True)
     explode(game, impact[0], impact[1], t.blast, t.blast_r, frags=t.frags, frag_dmg=t.frag_dmg,
-            attacker=shooter, source=f"a {t.name} warhead", crater=False, z=iz)
+            attacker=shooter, source=f"a {t.name} warhead", crater=False, z=iz, self_vehicle=hit_v)
     shooter.fired_turn = game.turn
     if t.cat == "at_disposable" and shooter.weapon is weapon:
         shooter.remove_item(weapon)
@@ -1293,6 +1458,9 @@ def _vehicle_fire_main(game, v, tx, ty, target=None, ammo=None):
     if v.vt.turret and not v.static and VD.traverse(v) in ("hand", "jammed") and \
             (octant(tx - v.x, ty - v.y) - v.turret) % 8 not in (0, 1, 7):
         return False                                   # the gun doesn't point there, and won't swing quickly
+    # Fixed casemate / static gun arc enforcement (cannot shoot sideways out of hull)
+    if not v.vt.turret and abs((octant(tx - v.x, ty - v.y) - v.facing + 4) % 8 - 4) > 1:
+        return False
     rng = game.rng
     ammo = ammo or v.ammo_choice
     if mt.flame:
@@ -1303,6 +1471,9 @@ def _vehicle_fire_main(game, v, tx, ty, target=None, ammo=None):
                 game.msg(f"The {v.vt.name}'s flame fuel is gone.", "warn")
             return False
         v.ai["flame_fuel"] = fuel - 1
+        if v.vt.turret and VD.turret_turns(v):
+            v.turret = octant(tx - v.x, ty - v.y)
+        own_cells = set(v.cells())
         pts = []
         ang = math.atan2(ty - v.y, tx - v.x)
         dist = min(mt.rng, int(math.hypot(tx - v.x, ty - v.y)))
@@ -1310,6 +1481,8 @@ def _vehicle_fire_main(game, v, tx, ty, target=None, ammo=None):
             x, y = int(round(v.x + math.cos(ang) * k)), int(round(v.y + math.sin(ang) * k))
             if not game.map.in_bounds(x, y):
                 break
+            if (x, y) in own_cells:
+                continue
             pts.append((x, y))
             if not T.WALK[game.map.t[x, y]] and not T.SEE[game.map.t[x, y]]:
                 break
@@ -1317,8 +1490,9 @@ def _vehicle_fire_main(game, v, tx, ty, target=None, ammo=None):
         for x, y in pts:
             ignite(game, x, y, 3)
             for a in _men_in_flame(game, x, y, above):
-                if a.alive:
+                if a.alive and a.vehicle is not v:
                     hit_actor(game, a, 45, "burn", v, f"{v.vt.name}'s flame gun")
+                    a.body.burning = max(a.body.burning, 4)
                     a.suppression = 100
             ov = game.vehicle_at.get((x, y))
             if ov and ov is not v and not ov.dead:
@@ -1329,12 +1503,10 @@ def _vehicle_fire_main(game, v, tx, ty, target=None, ammo=None):
                     VD.flame_hit(game, ov, "deck", 0.5, seen=game.can_see(ov.x, ov.y))
         game.effect_flame(pts)
         game.emit_sound(v.x, v.y, 70, "flamer", "the roar of a flame tank", v.side, v)
-        v.reload = mt.reload_cost
+        v.reload = int(mt.reload_cost * VD.reload_mult(v))
         v.fired_turn = game.turn
+        VD.fire_strain(game, v)
         return True
-    # Fixed casemate / static gun arc enforcement (cannot shoot sideways out of hull)
-    if not v.vt.turret and abs((octant(tx - v.x, ty - v.y) - v.facing + 4) % 8 - 4) > 1:
-        return False
     if ammo == "ap" and v.ap <= 0:
         ammo = "he"
     if ammo == "he" and v.he <= 0:
@@ -1461,12 +1633,26 @@ def vehicle_fire_mg(game, v, tx, ty, target=None, idxs=None, *, ordered=False) -
 
 def _vehicle_fire_mg(game, v, tx, ty, target=None, idxs=None):
     """A burst from machine gun(s) idxs (default: the first).  Each gun has its own burst."""
-    if not v.vt.mgs or v.mg_ammo <= 0 or v.crew <= 0:
+    if v.dead or v.abandoned or not v.vt.mgs or v.mg_ammo <= 0 or v.crew <= 0:
         return False
-    from .vdamage import mg_ok
-    idxs = [i for i in (idxs if idxs is not None else [0]) if i < len(v.vt.mgs) and mg_ok(v, i)]
+    from . import vdamage as VD
+    idxs = [i for i in (idxs if idxs is not None else [0]) if i < len(v.vt.mgs) and VD.mg_ok(v, i)]
     if not idxs:
         return False
+    dist = math.hypot(tx - v.x, ty - v.y)
+    env_disp = VD.gun_disp(v) * 0.6
+    from .weather import aim_penalty as _w_aim
+    env_disp += _w_aim(game, v, dist) * 0.6
+    from .senses import daylight as _daylight
+    dl = _daylight(game)
+    if dl < 0.5 and dist > 8:
+        lit = game.__dict__.get("lit")
+        if not (lit is not None and game.map.in_bounds(tx, ty) and lit[tx, ty]):
+            env_disp += (0.5 - dl) * min(1.8, dist * 0.05)
+    if game.map.smoke_box is not None and game.map.in_bounds(tx, ty):
+        sm = max(float(game.map.smoke[tx, ty]), float(game.map.smoke[(v.x + tx) // 2, (v.y + ty) // 2]))
+        if sm > 0.35:
+            env_disp += min(2.0, sm * 0.7)
     base = math.atan2(ty + 0.5 - (v.y + 0.5), tx + 0.5 - (v.x + 0.5))
     fired = 0
     for gi in idxs:
@@ -1478,7 +1664,7 @@ def _vehicle_fire_mg(game, v, tx, ty, target=None, idxs=None):
         v.mg_ammo -= rounds
         fired += rounds
         for i in range(rounds):
-            disp = mg.disp + 0.6 + (0.8 if v.moved_turn >= game.turn - 1 else 0) + i * 0.1 + \
+            disp = mg.disp + 0.6 + env_disp + (0.8 if v.moved_turn >= game.turn - 1 else 0) + i * 0.1 + \
                 (1 - v.ai.get("fam", 1.0) if v.ai.get("captured") else 0) * 0.6
             ang = base + math.radians(game.rng.gauss(0, disp))
             trace_projectile(game, v.x, v.y, ang, mg.rng * 3, mg.dmg, mg.pen, "bullet", v, target, mg.name,

@@ -106,12 +106,21 @@ class Graphics:
             return max(VIEW_W, self.cols - PANEL_W), max(VIEW_H, self.rows - LOG_H)
         return VIEW_W, VIEW_H
 
+    def display_mode(self) -> str:
+        dm = self.settings.get("display_mode")
+        if dm in ("sprites", "counters", "ascii"):
+            # Respect explicit legacy sprites=False if display_mode was never switched
+            if dm == "sprites" and not self.settings.get("sprites", True):
+                return "ascii"
+            return dm
+        return "sprites" if self.settings.get("sprites", True) else "ascii"
+
     def _sprite_layout(self):
         """(Re)build whatever the map is drawn with, at the current zoom."""
         cw, ch = self.cell
         s = max(6, int(round(ch * self.zoom_value("sprites"))))
         self.sprite_px = s
-        if self.settings.get("sprites"):
+        if self.display_mode() != "ascii":
             if self._sprite_key != s:
                 from .preload import cached_bank
                 if self.sprite_bank is None:
@@ -135,7 +144,7 @@ class Graphics:
             self.map_cell = (mw, mh)
 
     def _zoom_key(self, mode=None):
-        mode = mode or ("sprites" if self.settings.get("sprites") else "ascii")
+        mode = mode or ("sprites" if self.display_mode() != "ascii" else "ascii")
         return mode, ("zoom" if mode == "sprites" else "zoom_ascii")
 
     def zoom_value(self, mode=None) -> float:
@@ -154,14 +163,23 @@ class Graphics:
         return self.zoom_value()
 
     def sprites_on(self) -> bool:
-        return bool(self.settings.get("sprites")) and self.sprite_atlas is not None
+        return self.display_mode() != "ascii" and self.sprite_atlas is not None
 
-    def enable_sprites(self, on: bool):
-        self.settings["sprites"] = on
+    def counters_on(self) -> bool:
+        return self.display_mode() == "counters" and self.sprite_atlas is not None
+
+    def set_display_mode(self, mode: str):
+        if mode not in ("sprites", "counters", "ascii"):
+            mode = "sprites"
+        self.settings["display_mode"] = mode
+        self.settings["sprites"] = (mode != "ascii")
         self.settings.save()
-        if on:
+        if mode != "ascii":
             self._sprite_key = None
         self._sprite_layout()
+
+    def enable_sprites(self, on: bool):
+        self.set_display_mode("sprites" if on else "ascii")
 
     def map_view_size(self, ui=None) -> tuple[int, int]:
         """How many map tiles fit in the map area at the current zoom (a partial cell counts)."""
@@ -275,13 +293,15 @@ class Graphics:
                 self._loose[cp] = tex
             if not tex:
                 continue
-            tex.color_mod = (int(rgba[0]), int(rgba[1]), int(rgba[2]))
-            tex.alpha_mod = int(rgba[3])
+            tex.color_mod = (max(0, min(255, int(rgba[0]))),
+                             max(0, min(255, int(rgba[1]))),
+                             max(0, min(255, int(rgba[2]))))
+            tex.alpha_mod = max(0, min(255, int(rgba[3])))
             w, h = mw * sc, mh * sc
             px = ox + int(round(x * mw - (w - mw) / 2))
             py = oy + int(round(y * mh - (h - mh) / 2))
             if ang:
-                r.copy(tex, dest=(px, py, w, h), angle=ang, center=(piv[0] * mw, piv[1] * mh) if piv else None)
+                r.copy(tex, dest=(px, py, w, h), angle=ang, center=(piv[0] * w, piv[1] * h) if piv else None)
             else:
                 r.copy(tex, dest=(px, py, w, h))
 

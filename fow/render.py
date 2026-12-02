@@ -211,9 +211,11 @@ def draw_map(con, game, cam, frame=0, going=False, danger=False, cover=False):
     bg = T.BG[t].astype(np.float32) + jit * 0.6
     from .relief import shade
     pz = getattr(game.player, "z", 0)
-    if pz:
+    vz = game.__dict__.get("_view_z")
+    vz = pz if vz is None else vz
+    if vz:
         from . import floors
-        floors.overlay(game, None, glyph, fg, bg, x0, y0, w, h, pz)
+        floors.overlay(game, None, glyph, fg, bg, x0, y0, w, h, vz)
     sh = shade(m)
     if sh is not None:
         # the lie of the land: slopes lit from the north-west, contour lines, the tops a touch lighter
@@ -322,9 +324,15 @@ ITEM_PRIORITY = {"corpse": 0, "gun": 1, "explosive": 2, "grenade": 2, "melee": 3
 def draw_entities(con, game, cam, frame=0):
     m = game.map
     p = game.player
+    pz = getattr(p, "z", 0)
+    vz = game.__dict__.get("_view_z")
+    vz = pz if vz is None else vz
+    from . import floors as _FL
     # items
     for (x, y), items in m.items.items():
-        if p.z or not items or not cam.on_screen(x, y) or not m.visible[x, y]:
+        if not items or not cam.on_screen(x, y) or not m.visible[x, y]:
+            continue
+        if vz and _FL.tile_at(m, x, y, vz) is not None:
             continue
         top = min(items, key=lambda i: ITEM_PRIORITY.get(i.t.kind, 9))
         sx, sy = cam.to_screen(x, y)
@@ -396,12 +404,11 @@ def draw_entities(con, game, cam, frame=0):
                 sx, sy = cam.to_screen(cx, cy)
                 put(con, sx, sy, "@", col, hull_bg if (cx, cy) in cells else None)
                 marked.add((cx, cy))
-    # soldiers
-    for a in game.actors:
-        if not a.alive or a.vehicle is not None or not cam.on_screen(a.x, a.y):
-            continue
-        if not player_can_see_actor(game, a):
-            continue
+    # soldiers (draw off-storey actors first, viewed-storey actors above them, player last on viewed storey)
+    vis_actors = [a for a in game.actors if a.alive and a.vehicle is None and cam.on_screen(a.x, a.y)
+                  and player_can_see_actor(game, a)]
+    vis_actors.sort(key=lambda a: (a is p and getattr(a, "z", 0) == vz, getattr(a, "z", 0) == vz, a is p, getattr(a, "z", 0)))
+    for a in vis_actors:
         sx, sy = cam.to_screen(a.x, a.y)
         bg = None
         if a is p:
@@ -426,6 +433,8 @@ def draw_entities(con, game, cam, frame=0):
             col = tuple(int(c * 0.8) for c in col)
         if a is not p and a.side == p.side and a.role in ("medic", "surgeon") and a.state == "ok" and not a.downed:
             ch = "+"
+        if getattr(a, "z", 0) != vz:
+            col = tuple(int(c * 0.62) for c in col)
         if bg is None and a.side == p.side and game.__dict__.get("comrades"):
             from .comrades import cue_bg
             bg = cue_bg(game, a)                   # (the man waiting on you; the man doing something for you)
@@ -545,7 +554,7 @@ def draw_overlays(con, game, cam, ui, sprites=False):
             col = (200, 120, 100) if age > FORT_DAYS * 0.6 else (235, 165, 120)
             put(con, tx, ty, INTEL_GLYPH.get(n["kind"], "?"), col)
     draw_order_pointer(con, game, cam)
-    draw_tactical_cues(con, game, cam)
+    draw_tactical_cues(con, game, cam, ui)
     # where your head is when you lean out of cover
     pk = getattr(p, "peek", None)
     if pk and p.vehicle is None and cam.on_screen(p.x + pk[0], p.y + pk[1]):
@@ -587,7 +596,7 @@ def _edge_hit(sx, sy, tx, ty, W, H):
     return ex, ey
 
 
-def draw_tactical_cues(con, game, cam):
+def draw_tactical_cues(con, game, cam, ui=None):
     """Diegetic tactical cues: unseen incoming-fire edge arcs, vehicle turret/hull-down readout, and
     ghosted floor-below outline when upstairs.  Respects Settings > tactical_cues."""
     prefs = game.__dict__.get("_prefs") or {}
@@ -672,55 +681,135 @@ def draw_tactical_cues(con, game, cam):
                         sx, sy = cam.to_text(wx, wy)
                         put(con, sx, sy, "·", (210, 180, 100))
         from . import vdamage as _VD
+        from .senses import vehicle_visible
         hull_down = _VD.is_hull_down(game, v, v.x + txv * 2, v.y + tyv * 2)
         if hull_down:
             tag = " HULL-DOWN "
             con.print(1, H - 1, tag, fg=(165, 230, 155), bg=(20, 34, 22))
-        elif p.suppression > 15 or any(getattr(e, "vt", None) is not None for e in (p.visible or ())):
+        elif p.suppression > 15 or any(ev.side != p.side and not ev.dead and vehicle_visible(game, ev) for ev in game.vehicles):
             tag = " HULL EXPOSED "
             con.print(1, H - 1, tag, fg=(235, 180, 110), bg=(38, 24, 16))
 
     # 3. Ghosted floor-below / cellar cues and cross-storey actor elevation badges
     pz = getattr(p, "z", 0)
-    if pz != 0 and v is None:
-        b = m.building_at(p.x, p.y, pz)
-        if b is not None:
-            from . import floors
-            rx0, ry0, bw, bh = b[0]
+    vz = game.__dict__.get("_view_z")
+    vz = pz if vz is None else vz
+    from . import floors
+    if vz != 0 and v is None:
+        for (rx0, ry0, bw, bh), by_z in (m.__dict__.get("storey_plan") or {}).items():
+            if vz not in by_z:
+                continue
+            if rx0 + bw < cam.x0 or rx0 > cam.x0 + cam.vw or ry0 + bh < cam.y0 or ry0 > cam.y0 + cam.vh:
+                continue
             for gy in range(max(0, ry0), min(m.h, ry0 + bh)):
                 for gx in range(max(0, rx0), min(m.w, rx0 + bw)):
                     if not m.explored[gx, gy] or not cam.on_screen(gx, gy):
                         continue
-                    up = floors.tile_at(m, gx, gy, pz)
+                    up = floors.tile_at(m, gx, gy, vz)
                     uk = up.key if up is not None else ""
-                    if pz < 0:
-                        if uk in ("stairs", "trapdoor", "stairwell"):
+                    if vz < 0:
+                        if m.tile(gx, gy).key == "trapdoor" or uk in ("stairs", "trapdoor", "stairwell"):
                             tx, ty = cam.to_text(gx, gy)
                             put(con, tx, ty, "▲", (180, 215, 235))
                         continue
-                    dn = floors.tile_at(m, gx, gy, pz - 1)
+                    dn = floors.tile_at(m, gx, gy, vz - 1)
                     if dn is None:
                         continue
                     dk = dn.key
                     if uk in ("hole", "floor_hole", "floor_broken", "stairwell"):
                         tx, ty = cam.to_text(gx, gy)
                         put(con, tx, ty, "▼" if uk == "stairwell" else "○", (140, 175, 200))
-                    elif pz == 1 and dk in ("door", "door_open", "stairs", "trapdoor") and uk not in ("upper_window", "loophole"):
+                    elif vz == 1 and dk in ("door", "door_open", "stairs", "trapdoor") and uk not in ("upper_window", "loophole"):
                         tx, ty = cam.to_text(gx, gy)
                         if (gx, gy) != (p.x, p.y):
                             put(con, tx, ty, "▫" if dk.startswith("door") else "≡", (105, 125, 145))
 
-    # 4. Elevation badges for visible actors on a different storey (↑1, ↑2, ↓B) and ASCII flares
+    # 4. Elevation badges for visible actors on a different storey from viewed storey (↑1, ↑2, ↓G, ↓B) and ASCII flares
     for a in game.actors:
         az = getattr(a, "z", 0)
-        if az == pz or not a.alive or a.vehicle is not None or not cam.on_screen(a.x, a.y):
+        if az == vz or not a.alive or a.vehicle is not None or not cam.on_screen(a.x, a.y):
             continue
         if not player_can_see_actor(game, a):
             continue
         tx, ty = cam.to_text(a.x, a.y)
-        tag = f"↓B" if az < 0 else f"↑{az}" if az > pz else f"↓{az}" if az > 0 else "↓G"
+        tag = "↓B" if az < 0 else (f"↑{az}" if az > vz else (f"↓{az}" if az > 0 else "↓G"))
         if 0 <= tx < W - 2 and 0 <= ty - 1 < H:
-            con.print(tx, max(0, ty - 1), tag, fg=(240, 215, 130), bg=(28, 24, 16))
+            col_fg = (125, 230, 255) if a is p else (240, 215, 130)
+            col_bg = (22, 34, 46) if a is p else (28, 24, 16)
+            con.print(tx, max(0, ty - 1), tag, fg=col_fg, bg=col_bg)
+    # 5. Clickable storey selector pill when the battlefield has upper floors or cellars
+    game.__dict__["_floor_buttons"] = None
+    if game.__dict__.get("domain", "land") == "land":
+        lo_z, hi_z = floors.storey_bounds(m)
+        if lo_z != 0 or hi_z != 0:
+            peering = vz != pz
+            mid_txt = f" {floors.floor_label(vz, short=True)}" + (f" (you:{floors.floor_label(pz, short=True)})" if peering else " ") + (" " if peering else "")
+            up_s = " ▲ "
+            dn_s = " ▼ "
+            total_w = len(up_s) + len(mid_txt) + len(dn_s)
+            px_b = max(1, W - total_w - 1)
+            py_b = 1 if (ui is not None and (getattr(ui, "mode", "normal") != "normal" or peering)) else 0
+            if px_b + total_w <= W and py_b < H:
+                bg_pill = (54, 44, 22) if peering else (22, 26, 30)
+                fg_up = (245, 220, 135) if vz < hi_z else (85, 85, 85)
+                fg_dn = (245, 220, 135) if vz > lo_z else (85, 85, 85)
+                fg_mid = (255, 235, 165) if peering else (175, 185, 195)
+                con.print(px_b, py_b, up_s, fg=fg_up, bg=bg_pill)
+                con.print(px_b + len(up_s), py_b, mid_txt, fg=fg_mid, bg=bg_pill)
+                con.print(px_b + len(up_s) + len(mid_txt), py_b, dn_s, fg=fg_dn, bg=bg_pill)
+                game.__dict__["_floor_buttons"] = (
+                    (px_b, py_b, len(up_s)),
+                    (px_b + len(up_s), py_b, len(mid_txt)),
+                    (px_b + len(up_s) + len(mid_txt), py_b, len(dn_s)),
+                )
+    # 5b. Active overwatch lane dots, directional cover shield pips, and last-seen enemy memory ghosts
+    if game.__dict__.get("domain", "land") == "land":
+        from . import overwatch as _OW, tactical_preview as _TP
+        ow = _OW.active(p)
+        if ow is not None and (ui is None or getattr(ui, "mode", "normal") == "normal"):
+            for wx_, wy_ in _TP.watch_sector_cells(game, px, py, ow["x"], ow["y"], ow["rng"], z=pz):
+                if cam.on_screen(wx_, wy_) and game.actor_at(wx_, wy_, pz) is None and (wx_, wy_) not in game.vehicle_at:
+                    tx, ty = cam.to_text(wx_, wy_)
+                    if 0 <= tx < W and 0 <= ty < H:
+                        put(con, tx, ty, "·", (130, 215, 235))
+        if v is None and pz == 0:
+            sides = _TP.player_cover_sides(game)
+            if sides:
+                _SCOL = {"solid": (125, 220, 130), "partial": (235, 195, 90), "exposed": (240, 85, 65)}
+                for ddx, ddy, state in sides:
+                    nx, ny = p.x + ddx, p.y + ddy
+                    if not m.in_bounds(nx, ny) or not cam.on_screen(nx, ny):
+                        continue
+                    if game.actor_at(nx, ny, 0) is not None or (nx, ny) in game.vehicle_at:
+                        continue
+                    tx, ty = cam.to_text(nx, ny)
+                    if 0 <= tx < W and 0 <= ty < H:
+                        ch = "─" if ddy != 0 else "│"
+                        if state == "exposed":
+                            ch = "!"
+                        put(con, tx, ty, ch, _SCOL[state])
+        # Last-seen enemy contacts (text/ASCII mode; sprite/counters mode draws translucent ghost rings)
+        if not (cam.tx > 1.0 or cam.ty > 1.0):
+            for gh in _TP.last_seen_ghosts(game):
+                gx, gy, gz = gh["x"], gh["y"], gh["z"]
+                if gz != vz or not cam.on_screen(gx, gy):
+                    continue
+                if m.in_bounds(gx, gy) and m.visible[gx, gy]:
+                    continue
+                tx, ty = cam.to_text(gx, gy)
+                if 0 <= tx < W and 0 <= ty < H:
+                    fade = max(0.38, 1.0 - gh["age"] / max(1.0, float(gh["max_age"])))
+                    col = (int(225 * fade), int(105 * fade), int(90 * fade))
+                    bg = (int(48 * fade), int(18 * fade), int(16 * fade))
+                    if gh["kind"] == "vehicle":
+                        ch = "T" if gh.get("vtype") in ("tank", "heavy", "ltank", "td", "spg") else "V"
+                    elif gh.get("wcat") in ("lmg", "hmg"):
+                        ch = "m"
+                    elif gh.get("wcat") == "sniper":
+                        ch = "s"
+                    else:
+                        ch = "?"
+                    put(con, tx, ty, ch, col, bg)
     for fl in (game.map.lights or ()):
         if len(fl) >= 4 and fl[3] > game.turn and fl[2] >= 18 and cam.on_screen(int(fl[0]), int(fl[1])):
             tx, ty = cam.to_text(int(fl[0]), int(fl[1]))
@@ -966,10 +1055,22 @@ def draw_panel(con, game):
     nat = NATIONS[p.nation]["adj"]
     con.print(x, y, f"{nat}"[:wdt], fg=UI_DIM, bg=UI_BG)
     y += 1
-    if p.z:
+    from . import floors as _FL
+    vz = game.__dict__.get("_view_z")
+    vz = p.z if vz is None else vz
+    lo_z, hi_z = _FL.storey_bounds(game.map) if game.__dict__.get("domain", "land") == "land" else (0, 0)
+    if vz != p.z:
+        here_s = _FL.floor_label(p.z, short=True)
+        view_s = _FL.floor_label(vz)
+        con.print(x, y, f"View: {view_s} (on {here_s}) [/]"[:wdt], fg=(255, 225, 135), bg=(48, 38, 18))
+        y += 1
+    elif p.z:
         from .actions import floor_word
         word = "cellar" if p.z < 0 else f"{p.z}F"
-        con.print(x, y, f"{word}: {floor_word(game, p)}"[:wdt], fg=(200, 180, 130), bg=UI_BG)
+        con.print(x, y, f"{word}: {floor_word(game, p)} ([/] look)"[:wdt], fg=(200, 180, 130), bg=UI_BG)
+        y += 1
+    elif lo_z != 0 or hi_z != 0:
+        con.print(x, y, "Floor: Ground ([ / ] look)"[:wdt], fg=UI_DIM, bg=UI_BG)
         y += 1
     y += 1
     # body doll
@@ -1037,18 +1138,25 @@ def draw_panel(con, game):
         st += ", groggy"
     if p.vehicle is not None:
         from .entities import riding
-        st = ("Riding on " if riding(p) else "Inside ") + p.vehicle.vt.name
-        if p.vehicle.burning:
+        v = p.vehicle
+        st = ("Riding on " if riding(p) else "Inside ") + v.vt.name
+        if v.burning:
             st += " (ON FIRE!)"
+        elif not v.player_crewed and v.hp < v.vt.hp * 0.75:
+            st += " (damaged)"
     elif getattr(p, "z", 0):
-        from .actions import floor_word
-        st += " - " + floor_word(game, p)
+        pass                                      # floor level already shown in the header above
     elif game.map.water[p.x, p.y] >= 2:
         st = "Swimming!"
     elif game.map.pos_cover[p.x, p.y] >= 45:
         st += ", dug in"
     if getattr(p, "peek", None) and p.vehicle is None:
         st += ", leaning out"
+    if p.vehicle is None and p.ai.get("sleeping") is None:
+        from .combat import weapon_rested
+        rested, rwhy = weapon_rested(game, p)
+        if rested:
+            st += ", on tripod" if rwhy == "tripod" else (", on bipod" if rwhy == "bipod" else ", braced")
     if p.vehicle is None and getattr(p, "pace", "walk") != "walk":
         from .pace import effective
         real = effective(p, p.pace, game.turn)
@@ -1094,6 +1202,9 @@ def draw_panel(con, game):
     else:
         nerves, col = "Steady", (150, 200, 140)
     con.print(x, y, nerves, fg=col, bg=UI_BG)
+    if p.ai.get("overwatch") is not None:
+        y += 1
+        con.print(x, y, "OVERWATCH (* cancel)"[:wdt], fg=(135, 225, 240), bg=(20, 44, 52))
     bw = p.breath_word()
     if bw:
         y += 1
@@ -1298,6 +1409,11 @@ def draw_panel(con, game):
     from .comrades import panel_lines as _mate_lines
     for line, col in _mate_lines(game, wdt):       # who is waiting on you, who is with you
         con.print(x, y, line[:wdt], fg=col, bg=UI_BG)
+        y += 1
+    from . import sitrep as _SR
+    _sreq = _SR.active_request(game)
+    if _sreq is not None and y < SH - 3:
+        con.print(x, y, f"Report asked: {_sreq['name']} (Y)"[:wdt], fg=(255, 225, 120), bg=(46, 38, 18))
         y += 1
     mem = (p.squad.rep.get("memory") if p.squad is not None else None)
     if mem and (mem.get("lost") or mem.get("new")):
@@ -1795,13 +1911,15 @@ def draw_look_tooltip(con, anchor, lines, title=None, art=(), pic=None, pics=(),
     return x, y, w, h
 
 
-def draw_line(con, game, cam, x0, y0, x1, y1, color_fn=None):
+def draw_line(con, game, cam, x0, y0, x1, y1, color_fn=None, max_rng=None):
     pts = tcod.los.bresenham((x0, y0), (x1, y1))
     blocked = False
     m = game.map
     p = game.player
     pz = getattr(p, "z", 0) if p is not None else 0
     high_sight = m.high() if (pz > 0 or (p is not None and p.vehicle is not None)) else m.see
+    own_b = m.building_at(p.x, p.y, pz)[0] if (pz != 0 and p is not None and m.building_at(p.x, p.y, pz) is not None) else None
+    from . import floors as _FL
     for i, (x, y) in enumerate(pts[1:], 1):
         x, y = int(x), int(y)
         if not cam.on_screen(x, y):
@@ -1809,17 +1927,24 @@ def draw_line(con, game, cam, x0, y0, x1, y1, color_fn=None):
         sx, sy = cam.to_screen(x, y)
         if not (0 <= sx < con.width and 0 <= sy < con.height):
             continue
-        if m.in_bounds(x, y) and not high_sight[x, y]:
-            blocked = True
+        if m.in_bounds(x, y):
+            if own_b is not None and _FL.inside(own_b, x, y):
+                if not _FL.see_through(m, x, y, pz) or m.smoke[x, y] >= 1.5:
+                    blocked = True
+            elif pz < 0 or not high_sight[x, y]:
+                blocked = True
         ff = False
         if not blocked and i < len(pts) - 1 and p is not None and m.in_bounds(x, y):
-            fo = game.actor_at(x, y, pz)
-            fv = game.vehicle_at.get((x, y))
+            fo = game.actor_at(x, y, pz) or (game.actor_at(x, y, 0) if pz > 0 else None)
+            fv = None if pz < 0 else game.vehicle_at.get((x, y))
             if (fo is not None and fo is not p and fo.alive and (fo.side == p.side or fo.ai.get("civilian"))
                     and player_can_see_actor(game, fo)) or \
                     (fv is not None and fv is not p.vehicle and not fv.dead and fv.side == p.side and m.visible[x, y]):
                 ff = True
-        col = (255, 70, 50) if ff else (220, 60, 60) if blocked else ((230, 230, 120) if i < len(pts) - 1 else (255, 255, 255))
+        far_r = bool(max_rng is not None and math.hypot(x - x0, y - y0) > max_rng)
+        col = ((255, 70, 50) if ff else (220, 60, 60) if blocked else
+               (255, 255, 255) if i == len(pts) - 1 else
+               (210, 125, 60) if far_r else (230, 230, 120))
         if m.in_bounds(x, y) and m.cover[x, y] > 40 and not blocked and not ff:
             col = (240, 160, 60)
         ch = con.rgb["ch"][sx, sy] if i == len(pts) - 1 else ord("·") if con.rgb["ch"][sx, sy] in (ord(" "), ord("."), ord(","), ord("'"), ord("`")) else con.rgb["ch"][sx, sy]

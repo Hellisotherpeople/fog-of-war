@@ -85,7 +85,7 @@ def strategic_tick(strategic):
                 civilians["shortage_hours"] = max(0., civilians.get("shortage_hours", 0) +
                                                    (1 / 6 if relief < .5 else -1 / 6))
             labor = max(0., residents / max(1, population)) * (1 - civilians.get("damage", 0) * .5)
-            if "factory" in facilities and st["materials"] >= 1 and st["fuel"] >= .2:
+            if "factory" in facilities and labor * relief > 0 and st["materials"] >= 1 and st["fuel"] >= .2:
                 st["materials"] -= labor * relief
                 st["fuel"] -= .2
                 st["parts"] = min(500, st["parts"] + (5 if "power_station" in facilities else 2) * labor * relief)
@@ -99,7 +99,9 @@ def tick(game):
     for a in game.actors:
         if not a.alive:
             continue
-        a.ai["splinted"] = a.ai.get("splinted_until", 0) > game.turn
+        splint_map = a.body.__dict__.get("splint_turn") or {}
+        a.ai["splinted"] = (a.ai.get("splinted_until", 0) > game.turn or
+                            any(until > game.turn for until in splint_map.values()))
         need = _needs_of(a)
         need["hunger"] = min(100, need["hunger"] + 100 / 1440)  # a day without food
         need["thirst"] = min(100, need["thirst"] + 100 / 720 * (1.7 if getattr(a.body, "temp", 37) > 38 else 1))
@@ -137,6 +139,8 @@ def tick(game):
         if a.is_player and need["infection"] > 40 and not a.ai.get("infection_warned"):
             a.ai["infection_warned"] = True
             game.msg("The wound is hot and swollen. You need antiseptic and medical care.", "hurt")
+        elif a.is_player and need["infection"] <= 15 and a.ai.get("infection_warned"):
+            a.ai["infection_warned"] = False
     for v in game.vehicles:
         if v.dead or v.static or v.vt.vtype in ("wagon",) or "wagon" in v.vid:
             continue
@@ -167,11 +171,13 @@ def use(ps, item):
             p.body.antisepsis(item.condition, g.turn)
             g.msg("You clean the wound with antiseptic. It still needs a dressing if it is bleeding.", "good")
         else:
-            p.ai["splinted_until"] = g.turn + int(21600 * item.condition)
             broken = [w for w in p.body.wounds if w.fracture and not p.body.splinted_at(w.part)]
-            if broken:
-                part = max(broken, key=lambda w: w.bleed).part
-                p.body.splint(part, g.turn, item.condition)
+            if not broken:
+                g.msg("You don't have an unsplinted fracture.", "info")
+                return
+            p.ai["splinted_until"] = g.turn + int(21600 * item.condition)
+            part = max(broken, key=lambda w: w.bleed).part
+            p.body.splint(part, g.turn, item.condition)
             p.body.pain = max(0, p.body.pain - 8 * item.condition)
             g.msg("You secure the splint. It supports the limb while you seek proper treatment.", "good")
         _consume(p, item)

@@ -118,14 +118,14 @@ def viewer_range(game, viewer) -> float:
     if getattr(viewer, "is_player", False) is False and getattr(viewer, "side", None) != game.player_side:
         r *= _diff(game, "enemy_spot")          # the enemy looks as hard as the preset says
     if getattr(viewer, "vt", None) is not None:
-        return r * vehicle_eye(viewer)
+        return r * vehicle_eye(viewer, game.turn)
     if not viewer.body.conscious:
         return 0
     if viewer.suppression > 40:
         r *= 1 - (viewer.suppression - 40) / 150
     if viewer.stance == 2:
         r *= 0.9
-    if viewer.role in ("officer", "sniper", "squad_leader"):
+    if viewer.role in ("officer", "sniper", "squad_leader", "scout", "commando"):
         # the binoculars round his neck (looked for now and then, not every time he looks up)
         bk = viewer.__dict__.get("_binoc")
         if bk is None or game.turn - bk[0] > 60 or game.turn < bk[0]:
@@ -136,7 +136,7 @@ def viewer_range(game, viewer) -> float:
     return r
 
 
-def vehicle_eye(v) -> float:
+def vehicle_eye(v, turn=None) -> float:
     """How far a vehicle's crew sees, against a man on foot.  The commander with his head out of the hatch
     (and binoculars round his neck, standing eight feet up) sees furthest; buttoned up, it's periscopes
     and vision blocks, and worse if they're cracked; with no commander, only the gunner's sight and the
@@ -145,8 +145,8 @@ def vehicle_eye(v) -> float:
     if seat is None:
         return 1.0
     if seat in _crew_manned(v) or (v.player_crewed and v.player_station == seat):
-        return 1.15 if not v.buttoned else 0.65 * _optics_mult(v)
-    return 0.5 * _optics_mult(v)
+        return 1.15 if not v.buttoned else 0.65 * _optics_mult(v, turn)
+    return 0.5 * _optics_mult(v, turn)
 
 
 def player_eye(game):
@@ -166,7 +166,7 @@ def player_eye(game):
     if not v.player_crewed:
         return 0.3, []
     seat = v.player_station
-    om = optics_mult(v)
+    om = optics_mult(v, game.turn)
     from .footprint import FACING_VEC
     turret = math.atan2(FACING_VEC[v.turret % 8][1], FACING_VEC[v.turret % 8][0])
     hull = math.atan2(FACING_VEC[v.facing % 8][1], FACING_VEC[v.facing % 8][0])
@@ -316,7 +316,7 @@ def _line_clear(see, x0, y0, x1, y1, m=None, h0=1.6, h1=1.6) -> bool:
     return True
 
 
-def los_clear(game, x0, y0, x1, y1, high=False, h0=1.6, h1=1.6) -> bool:
+def los_clear(game, x0, y0, x1, y1, high=False, h0=1.6, h1=1.6, z0=0, z1=0) -> bool:
     """Can a line be drawn between two tiles without hitting anything opaque?  `high`: one end is up in a
     vehicle, and sees over crops and undergrowth (see tiles.SEE_HIGH).  h0, h1: how high the eye and the
     target are above their ground, against the lie of the land between them (relief.py).
@@ -324,6 +324,18 @@ def los_clear(game, x0, y0, x1, y1, high=False, h0=1.6, h1=1.6) -> bool:
     Most soldiers stand still most of the time, so the answer for the terrain is kept until the
     terrain changes; smoke is checked on top, and only where there is smoke."""
     m = game.map
+    if z0 or z1:
+        if (z0 < 0) != (z1 < 0):
+            return False
+        if z0 < 0:
+            from .floors import see_through as _fsee
+            for px, py in tcod.los.bresenham((x0, y0), (x1, y1))[1:-1]:
+                if not _fsee(m, int(px), int(py), z0) or m.smoke[int(px), int(py)] >= 1.5:
+                    return False
+            return True
+        high = True
+        h0 += z0 * 3.0
+        h1 += z1 * 3.0
     if abs(x1 - x0) <= 1 and abs(y1 - y0) <= 1:
         return True
     rel = not flat(m)
@@ -411,6 +423,12 @@ def _sight_line(game, viewer, target) -> bool:
         from .floors import los_clear as _floor_los
         if not _floor_los(game, viewer, target):
             return False
+        # Two men on the same upper floor or cellar inside the same building use that storey's plan, not ground doors.
+        if viewer.z == target.z:
+            bv = game.map.building_at(viewer.x, viewer.y, viewer.z)
+            bt = game.map.building_at(target.x, target.y, target.z)
+            if bv is not None and bt is not None and bv[0] == bt[0]:
+                return True
     tops = [r for r in (_open_top(game, viewer), _open_top(game, target)) if r is not None]
     if not tops:
         return los_clear(game, viewer.x, viewer.y, target.x, target.y, _high(viewer) or _high(target),
@@ -443,45 +461,62 @@ def update_actor_vision(game, a):
         a.visible = vis
         return vis
     r_eye = r
+    r_cand = r
+    if a.z > 0:
+        from .floors import height_advantage
+        r_cand = r_eye * height_advantage(a, None)
     dark = game.is_dark
     if dark:
-        r = max(r, 45)        # flashes and lit targets can be seen far off at night
+        r_cand = max(r_cand, 45)                  # flashes and lit targets can be seen far off at night
     pos, ents = game.enemy_array(a.side)
     if len(ents) == 0:
         a.visible = vis
         return vis
-    idx = game.enemy_candidates(a, r + 2.0)
+    idx = game.enemy_candidates(a, (6.0 if a.z < 0 else r_cand) + 2.0)
     ax, ay = a.x, a.y
-    if a.z < 0 or not len(idx):
-        a.visible = vis                               # (down in the cellar, or nobody within reach)
+    if not len(idx):
+        a.visible = vis
         return vis
     m = game.map
+    if a.z < 0:
+        # In the cellar: short-range candle/lantern sight against enemies in the same cellar
+        from .floors import los_clear as _floor_los
+        for k in idx:
+            e = ents[k]
+            if getattr(e, "vt", None) is not None or getattr(e, "z", 0) != a.z:
+                continue
+            dk = math.hypot(e.x - ax, e.y - ay)
+            if dk <= 6.0 and _floor_los(game, a, e):
+                vis.append(e)
+                a.known[e.id] = (e.x, e.y, game.turn, e)
+        a.visible = vis
+        return vis
     batch = FP.lines_ready() and _open_top(game, a) is None and not a.z
-    seen = []                                         # (e, distance, concealment), nearest first
+    seen = []                                         # (e, distance, eff_fr, clear_ok), nearest first
     wait = []                                         # ... the ones whose line of sight is still to be drawn
+    turn = game.turn
     if batch:
-        turn = game.turn
         for k in idx:
             e = ents[k]
             dk = math.hypot(e.x - ax, e.y - ay)
-            if dk > r:
+            if dk > r_cand:
                 break                         # (nearest first: everything after is further)
             if e.z < 0:
                 continue
             cf = concealment_factor(game, a, e)
-            if e.z or peek_point(e) is not None or _open_top(game, e) is not None:    # (upstairs: the floor plans decide)
-                if can_detect(game, a, e, dk, r=r_eye, conceal=cf):
-                    seen.append((e, dk, cf, True))
-                continue
-            fr = r_eye * cf                           # (as can_detect has it)
+            fr = r_eye * cf
             if dark:
                 if e.fired_turn >= turn - 1:
-                    fr = max(fr, 45)
+                    fr = max(fr, 45.0)
                 if lit_at(game, e.x, e.y):
                     fr = max(fr, DAY_RANGE * weather_visibility(game) * 0.6 * cf)
+            if e.z or peek_point(e) is not None or _open_top(game, e) is not None:    # (upstairs: the floor plans decide)
+                if can_detect(game, a, e, dk, r=r_eye, conceal=cf):
+                    seen.append((e, dk, fr, True))
+                continue
             if dk > fr:
                 continue
-            item = (e, dk, cf, dk <= 1.5)
+            item = (e, dk, fr, dk <= 1.5)
             seen.append(item)
             if dk > 1.5:
                 wait.append(item)
@@ -498,15 +533,24 @@ def update_actor_vision(game, a):
         for k in idx:
             e = ents[k]
             dk = math.hypot(e.x - ax, e.y - ay)
-            if dk > r:
+            if dk > r_cand:
                 continue
             cf = concealment_factor(game, a, e)
-            seen.append((e, dk, cf, can_detect(game, a, e, dk, r=r_eye, conceal=cf)))
-    for e, dk, cf, ok in seen:
+            fr = r_eye * cf
+            if a.z > 0:
+                from .floors import height_advantage
+                fr *= height_advantage(a, e)
+            if dark:
+                if e.fired_turn >= turn - 1:
+                    fr = max(fr, 45.0)
+                if lit_at(game, e.x, e.y):
+                    fr = max(fr, DAY_RANGE * weather_visibility(game) * 0.6 * cf)
+            seen.append((e, dk, fr, can_detect(game, a, e, dk, r=r_eye, conceal=cf)))
+    for e, dk, eff_fr, ok in seen:
         if not ok:
             continue
         # in plain sight, or not yet made out: seeing takes a moment (see stealth.py)
-        fr = r * cf if getattr(e, "vt", None) is None else r
+        fr = eff_fr if getattr(e, "vt", None) is None else max(eff_fr, r_eye)
         if not _notice(game, a, e, dk, fr):
             continue
         vis.append(e)
@@ -526,8 +570,21 @@ def player_fov(game):
         m.visible[:] = False
         return
     if getattr(p, "z", 0) < 0:
-        m.visible[:] = False                          # in the cellar: a candle, the others, the thud of shells
-        m.visible[ox, oy] = True
+        # In the cellar: short-range candle/lantern sight inside the cellar floor plan
+        from .floors import tile_at as _ftile
+        csee = np.zeros((m.w, m.h), bool)
+        b = m.building_at(ox, oy, p.z)
+        if b is not None:
+            x0b, y0b, bw, bh = b[0]
+            for x in range(max(0, x0b), min(m.w, x0b + bw)):
+                for y in range(max(0, y0b), min(m.h, y0b + bh)):
+                    d = _ftile(m, x, y, p.z)
+                    csee[x, y] = bool(d is not None and (d.see or d.window) and m.smoke[x, y] < 1.5)
+        fov = tcod.map.compute_fov(csee, (ox, oy), radius=6, light_walls=True,
+                                   algorithm=tcod.constants.FOV_SYMMETRIC_SHADOWCAST)
+        fov[ox, oy] = True
+        m.visible[:] = fov
+        m.explored |= fov
         return
     eye = player_eye(game)
     game._peye = eye
@@ -549,15 +606,17 @@ def player_fov(game):
     if p.z > 0:
         # the storey's own walls and windows, over the elevated view of the ground
         from .floors import height_advantage
-        b = m.building_at(ox, oy)
+        b = m.building_at(ox, oy, p.z)
         if b is not None:
             x0b, y0b, bw, bh = b[0]
             see = see.copy()
             for x in range(max(0, x0b), min(m.w, x0b + bw)):
                 for y in range(max(0, y0b), min(m.h, y0b + bh)):
                     d = _ftile(m, x, y, p.z)
-                    see[x, y] = bool(d is None or d.see or d.window)
-        r = min(max(m.w, m.h), int(r * height_advantage(p, None)))
+                    see[x, y] = bool((d is None or d.see or d.window) and m.smoke[x, y] < 1.5)
+        h_mult = height_advantage(p, None)
+        R *= h_mult
+        r = min(max(m.w, m.h), int(r * h_mult))
     fov = tcod.map.compute_fov(see, (ox, oy), radius=r, light_walls=True,
                                algorithm=tcod.constants.FOV_SYMMETRIC_SHADOWCAST)
     vs = viewshed(m, ox, oy, r, eye_h, 1.2)       # and not over the crest of a hill (relief.py)
@@ -602,6 +661,14 @@ def _on_a_rise(m, x, y) -> bool:
         return False
     x0, x1, y0, y1 = max(0, x - 6), min(m.w, x + 7), max(0, y - 6), min(m.h, y + 7)
     return float(e[x, y]) - float(e[x0:x1, y0:y1].mean()) >= 3.0
+
+
+def vehicle_visible(game, v) -> bool:
+    """True if any cell of vehicle `v` is currently inside the player's visible map."""
+    m = game.map
+    if m is None or v is None:
+        return False
+    return any(m.in_bounds(cx, cy) and bool(m.visible[cx, cy]) for cx, cy in v.cells())
 
 
 def player_can_see_actor(game, a) -> bool:

@@ -178,21 +178,23 @@ def event(game):
 
 def resolve(game, v):
     c = game.__dict__.get("camp")
+    if c is None:
+        return
     from .sustain import stores
     s = stores(game.sector, game.player.side)
     if v == "hard":
         c["labour"] += 6
         s["materials"] = s.get("materials", 0) + 4
         died = False
-        if game.rng.random() < 0.45:
+        pris = [a for a in game.actors if a.alive and a.ai.get("camp_prisoner")]
+        if pris and game.rng.random() < 0.45:
             c["dead"] += 1
             died = True
-            pris = [a for a in game.actors if a.alive and a.ai.get("camp_prisoner")]
-            if pris:
-                victim = game.rng.choice(pris)
-                victim.body.dead = True
-                victim.body.cause = "exhaustion"
-                game.kill(victim, None)
+            victim = game.rng.choice(pris)
+            victim.body.dead = True
+            victim.body.cause = "exhaustion"
+            game.kill(victim, None)
+            c["prisoners"] = max(0, len(pris) - 1)
             from . import atrocities
             atrocities.camp_death(game)
         _say(game, "The party shifts earth until dark. One man is carried back." if died
@@ -203,15 +205,18 @@ def resolve(game, v):
         _say(game, "You let the weak fall out. The kapo mutters; the men notice.", "good")
         game.player.morale = min(100, game.player.morale + 2)
     elif v == "select":
-        c["dead"] += 1
         pris = [a for a in game.actors if a.alive and a.ai.get("camp_prisoner")]
         if pris:
+            c["dead"] += 1
             victim = game.rng.choice(pris)
             if hasattr(game, "remove_actor"):
                 game.remove_actor(victim)
-        from . import atrocities
-        atrocities.camp_selection(game, "the ramp")
-        _say(game, "A lorry takes the sick away. Nobody is sure to where.", "info")
+            c["prisoners"] = max(0, len(pris) - 1)
+            from . import atrocities
+            atrocities.camp_selection(game, "the ramp")
+            _say(game, "A lorry takes the sick away. Nobody is sure to where.", "info")
+        else:
+            _say(game, "The compound is empty. There is nobody left to put on the lorry.", "info")
     elif v == "work":
         c["labour"] += 4
         s["materials"] = s.get("materials", 0) + 2

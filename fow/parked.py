@@ -71,8 +71,8 @@ def planform(model, folded=False):
     as it faces up the page), y along from the nose (0) to the tail.  Also returns (span, length) in metres."""
     span, length, engines, fspan, layout = DIMS.get(model, DIMS["bf109"])
     big = engines >= 2
-    fw = max(1.1, min(3.0, span * 0.085))          # fuselage width
-    chord = max(1.9, min(6.2, span * 0.16))        # wing root chord
+    fw = max(1.4, min(3.2, span * 0.11))           # fuselage width (reads cleanly next to 2m-tile vehicles)
+    chord = max(2.2, min(6.4, span * 0.19))        # wing root chord
     le = length * (0.24 if not big else 0.3)       # leading edge at the root
     tail_c = max(1.4, length * 0.12)
     tail_s = span * (0.34 if not big else 0.3)

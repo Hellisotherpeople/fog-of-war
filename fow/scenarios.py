@@ -301,7 +301,7 @@ def choose_start(game, sid, side):
                     pairs.append((s, n))
         if not pairs:
             return None
-        pairs.sort(key=lambda p: bool(p[1].river))
+        pairs.sort(key=lambda p: not bool(p[1].river))
         ours, theirs = pairs[0]
         if not theirs.river:
             theirs.river = rng.choice(("h", "v"))
@@ -476,12 +476,12 @@ def setup_player(game, sid, notes):
         mk = None
         for d in range(8, 20):
             for dx, dy in ((d, 2), (d, -2), (2, d)):
-                if m.walk[cx + dx, cy + dy] and m.water[cx + dx, cy + dy] < 1:
+                if m.in_bounds(cx + dx, cy + dy) and m.walk[cx + dx, cy + dy] and m.water[cx + dx, cy + dy] < 1:
                     mk = (cx + dx, cy + dy)
                     break
             if mk:
                 break
-        mk = mk or (cx + 8, cy)
+        mk = mk or (min(m.w - 2, cx + 8), cy)
         # a trodden lane out to the marker and the thing itself, so it can be seen and walked to
         ground = int(m.t[cx, cy])
         for x in range(cx + 1, mk[0] + 1):
@@ -664,7 +664,7 @@ def setup_player(game, sid, notes):
                     squad.members.remove(a)
                     game.remove_actor(a)
         small_team("at", 3, *edge_band_point(game, home, rng, depth=(1, 4)), "tank hunting team")
-        for a in [p] + list(p.squad.members if p.squad else []):
+        for a in (list(p.squad.members) if p.squad else [p]):
             if a is p or a.role == "at_soldier":
                 for _ in range(2):
                     it = _satchel(game, p.nation)
@@ -976,7 +976,7 @@ def update(game):
         defeated = all(v is not None and (v.dead or v.abandoned or v.side == side) for v in armour)
         mine = [a for a in game.actors if a.side == side and a.active]
         worn = len(mine) <= max(2, (game.initial_strength.get(side, len(mine)) or len(mine)) * 0.45)
-        won = defeated and bool(objs) and all(o.owner == side for o in objs)
+        won = defeated and ((bool(armour) and not ms.get("capture_required", True)) or (bool(objs) and all(o.owner == side for o in objs)))
         # (not yet won: with no armour briefed 'defeated' is true from the start, and the branch never came)
         if ms.get("arc") == "withdraw_branch" and ms["stage"] == "take" and worn and here and not won:
             ms["stage"] = "withdraw"
@@ -1298,9 +1298,8 @@ def approaches(game, n=3) -> list:
             y = int(round(p.y + uy * step + ux * side * 7))
             if not m.in_bounds(x, y) or not m.walk[x, y] or m.water[x, y] >= 1:
                 continue
-            if (x, y) in game.soldier_at or (x, y) in game.vehicle_at or any(
-                    max(abs(o.x - x), abs(o.y - y)) < 4 for o in ()):
-                pass
+            if (x, y) in game.soldier_at or (x, y) in game.vehicle_at:
+                continue
             cover = m.pos_cover[x, y]
             conce = m.conceal[x, y]
             tile = m.tile(x, y)

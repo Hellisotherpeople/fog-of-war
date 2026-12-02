@@ -26,7 +26,7 @@ URBAN_KEYS = {"rubble", "rubble_light", "rubble_heavy", "rubble_wood", "floor_wo
               "floor_concrete", "cobble", "paved", "doorway", "crates", "wreck"}
 # how quietly and well a man of this role uses the ground (lower is better)
 FIELDCRAFT = {"sniper": 0.55, "scout": 0.7, "agent": 0.7, "intel": 0.8, "partisan": 0.75, "commando": 0.7,
-              "pathfinder": 0.75}
+              "saboteur": 0.62, "paratrooper": 0.85, "pathfinder": 0.75}
 
 
 def terrain_class(m, x, y) -> str:

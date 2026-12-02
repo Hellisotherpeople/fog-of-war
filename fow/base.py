@@ -371,7 +371,8 @@ def _situation(ps, who):
             near.append((d, s))
     near.sort(key=lambda t: t[0])
     front = ", ".join(s.name for _, s in near[:3]) or "nowhere near here"
-    atk = [a for a in getattr(st, "attacks", []) or [] if isinstance(a, dict)]
+    atk = [a for a in (getattr(st, "attacks", None) or {}).values()
+           if isinstance(a, dict) and a.get("last", -9) >= getattr(st, "ticks", 0) - 1]
     g.msg(f"{who.last_name}: 'We hold {ours} sectors to their {theirs}. The nearest enemy ground is {front}."
           + (f" There are {len(atk)} attacks going in along the front." if atk else "") + "'", "radio")
     ps.act(200)
@@ -586,7 +587,7 @@ def _armourer_choice(ps, who, v):
             return
         from .sustain import take
         deficit = 1 - it.condition
-        sec = (g.sector_at(who.x, who.y) if hasattr(g, "sector_at") else None) or g.sector
+        sec = g.sector_for(who) or g.sector
         if not take(sec, p.side, "parts", max(1., deficit * 5)):
             g.msg("The armourer has no spare parts for this repair.", "warn")
             return
@@ -603,14 +604,14 @@ def _armourer_choice(ps, who, v):
         return _time_passes(ps, 900)
     if v == "ammo" and w is not None:
         from .ammo import give_loads
-        from .sustain import take
-        sec = (g.sector_at(who.x, who.y) if hasattr(g, "sector_at") else None) or g.sector
+        from .sustain import deliver, take
+        sec = g.sector_for(who) or g.sector
         if not take(sec, p.side, "ammo", 1):
             g.msg(f"{who.last_name}: 'Stores are dry — nothing to hand out.'", "warn")
             return
         issued = give_loads(p, w, 3, create_pack=False)
         if issued <= 0:
-            take(sec, p.side, "ammo", -1)
+            deliver(sec, p.side, "ammo", 1)
             g.msg("You've no room in your kit for more ammunition.", "warn")
             return
         _used(g, "ammo")
@@ -660,7 +661,7 @@ def _cook_choice(ps, who, v):
     p = g.player
     if v == "meal":
         from .sustain import take
-        sec = (g.sector_at(who.x, who.y) if hasattr(g, "sector_at") else None) or g.sector
+        sec = g.sector_for(who) or g.sector
         take(sec, p.side, "food", 1)
         _used(g, "meal")
         p.morale = min(100, p.morale + 12)
@@ -907,7 +908,7 @@ def _motor_choice(ps, who, v, near):
         from .sustain import take
         veh = near[0]
         damaged = sum(2 - s for s in veh.parts.values() if s < 2)
-        sec = (g.sector_at(who.x, who.y) if hasattr(g, "sector_at") else None) or g.sector
+        sec = g.sector_for(who) or g.sector
         if damaged > 0 and not take(sec, p.side, "parts", max(1.0, damaged * 2.0)):
             g.msg(f"{who.last_name}: 'No spare parts left in the motor pool.'", "warn")
             return
@@ -1148,7 +1149,7 @@ def give_order(ps, who, o):
         from .service import scene_map, post_destination
         sector = g.strategic.at(*o['sector'], create=True)
         prepared = scene_map(g, sector)
-        kind = {'dispatch':'hq', 'report_port':'port', 'report_airfield':'airfield'}.get(o['kind'])
+        kind = {'dispatch':'hq', 'report_port':'naval_base', 'report_airfield':'airfield'}.get(o['kind'])
         if kind:
             rec = next((r for r in prepared.gen_positions if r.get('kind') == kind and
                         r.get('side') == g.player.side and not r.get('destroyed') and

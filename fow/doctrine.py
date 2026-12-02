@@ -42,7 +42,7 @@ DRILLS = {
         blurb="A small party tests it. They go in far enough to draw fire, not to take it.",
         mods=dict(probe=True), phrase="o_probe", target=True, radius=6),
     "break_contact": dict(
-        label="Break contact", verb="Break contact", nation=None, grade=1, lead=3.5, kind="retreat",
+        label="Break contact", verb="Break contact", nation=None, grade=3, lead=3.5, kind="retreat",
         blurb="Come away by bounds, smoke between you and him, and rally behind cover.",
         mods=dict(bounds=True, smoke=True), phrase="o_break", target=False),
     # ------------------------------------------------------------------ German
@@ -55,27 +55,27 @@ DRILLS = {
         kind="ambush", blurb="All weapons on one kill zone. Hold everything; one volley, then break.",
         mods=dict(volley=True, fire=1.3), phrase="o_feuerueberfall", target=True, radius=10),
     "schwerpunkt": dict(
-        label="Schwerpunkt: point of main effort", verb="Schwerpunkt", nation=("germany",), grade=2, lead=6.0,
+        label="Schwerpunkt: point of main effort", verb="Schwerpunkt", nation=("germany",), grade=4, lead=6.0,
         kind="attack", blurb="Name the decisive point. Every gun bends toward it; the flanks go thin.",
         mods=dict(schwerpunkt=True, fire=1.2, spread=0.8, exposure=0.85, morale=3.0),
         phrase="o_schwerpunkt", target=True, radius=7),
     "stoss": dict(
-        label="Stosstrupp: storm party", verb="Stosstrupp", nation=("germany",), grade=1, lead=6.5,
+        label="Stosstrupp: storm party", verb="Stosstrupp", nation=("germany",), grade=3, lead=6.5,
         kind="assault", blurb="Two small parties, close in along dead ground, bypass the strongpoint.",
         mods=dict(storm=True, exposure=1.35, fire=0.85), phrase="o_stoss", target=True, radius=5,
         ground=("cover", "night"), unit=("fallschirmjager", "brandenburger", "commando", "rangers")),
     # ------------------------------------------------------------------ Soviet
     "maskirovka": dict(
-        label="Maskirovka: dummy positions", verb="Maskirovka", nation=("ussr",), grade=2, lead=4.5,
+        label="Maskirovka: dummy positions", verb="Maskirovka", nation=("ussr",), grade=4, lead=4.5,
         kind="defend", blurb="Dummies out front to draw his fire; the men dig where the dummies are not.",
         mods=dict(decoy=True, dig_on_arrival=True), phrase="o_maskirovka", target=True, radius=8,
         needs="construction"),
     "deep_echelon": dict(
-        label="Deep echelon: first and second", verb="Eshalonami", nation=("ussr",), grade=2, lead=5.5,
+        label="Deep echelon: first and second", verb="Eshalonami", nation=("ussr",), grade=4, lead=5.5,
         kind="attack", blurb="First echelon goes in; the second follows and consolidates the ground.",
         mods=dict(echelon=True), phrase="o_echelon", target=True, radius=7),
     "main_attack": dict(
-        label="Main attack", verb="Glavnyy udar", nation=("ussr",), grade=2, lead=5.0, kind="attack",
+        label="Main attack", verb="Glavnyy udar", nation=("ussr",), grade=4, lead=5.0, kind="attack",
         blurb="All of it, here, now, with everything the section has.",
         mods=dict(fire=1.15, morale=2.0), phrase="o_main_attack", target=True, radius=6),
     # ------------------------------------------------------------------ American and Commonwealth
@@ -91,7 +91,7 @@ DRILLS = {
         mods=dict(bounds=True), phrase="o_fire_move", target=True, radius=6),
     "bite_and_hold": dict(
         label="Bite and hold", verb="Bite and hold", nation=("uk", "canada", "australia", "newzealand", "india"),
-        grade=1, lead=4.5, kind="attack",
+        grade=3, lead=4.5, kind="attack",
         blurb="A limited objective, taken and dug in at once. No pursuit.",
         mods=dict(hold_on_arrival=True, dig_on_arrival=True, fire=1.1), phrase="o_bite_hold", target=True,
         radius=4),
@@ -102,11 +102,11 @@ DRILLS = {
         mods=dict(infiltrate=True, exposure=1.4), phrase="o_infiltration", target=True, radius=8,
         ground=("night", "cover")),
     "banzai": dict(
-        label="Banzai charge", verb="Banzai", nation=("japan",), grade=1, lead=4.0, kind="assault",
+        label="Banzai charge", verb="Banzai", nation=("japan",), grade=3, lead=4.0, kind="assault",
         blurb="Fix bayonets and go at them. The section will not stop for fire.",
         mods=dict(banzai=True, fire=0.8), phrase="o_banzai", target=True, radius=5),
     "motti": dict(
-        label="Motti: close the ring", verb="Motti", nation=("finland",), grade=2, lead=5.5, kind="attack",
+        label="Motti: close the ring", verb="Motti", nation=("finland",), grade=8, lead=5.5, kind="attack",
         blurb="Take the two flanks and close the ring; the pocket is the prize.",
         mods=dict(ring=True), phrase="o_motti", target=True, radius=8, squads=2),
 }
@@ -250,7 +250,7 @@ def make(game, key, target, sq, roe=None):
     return o
 
 
-def ring_points(point, squads):
+def ring_points(point, squads, m=None):
     """Motti: the flanks, not the centre.  Two units go round the pocket from opposite sides."""
     import math
     x, y = point
@@ -259,7 +259,11 @@ def ring_points(point, squads):
     for i in range(n):
         ang = (2 * math.pi * i / n) + math.pi / 4
         # a quarter of the way round a 30-yard ring: the flanks, with the pocket still between them
-        out.append((int(round(x + math.cos(ang) * 12)), int(round(y + math.sin(ang) * 12))))
+        px, py = int(round(x + math.cos(ang) * 12)), int(round(y + math.sin(ang) * 12))
+        if m is not None:
+            px = max(2, min(m.w - 3, px))
+            py = max(2, min(m.h - 3, py))
+        out.append((px, py))
     return out
 
 
@@ -347,6 +351,11 @@ def ai_order(game, sq, kind, obj, radius, roll=None):
     o.obj = obj                          #  as a plain "defend" it held its fire until they were three yards off)
     if obj is not None and o.target is None and game.map is not None and 0 <= obj < len(game.map.objectives):
         o.target = game.map.objectives[obj].pos
+    if (o.mod or {}).get("ring") and o.target is not None:
+        # AI Motti: offset to opposite flank arcs around the pocket rather than marching straight into the center
+        pts = ring_points(o.target, [sq, sq], game.map)
+        o.target = pts[sq.id % 2]
+        o.kind = "flank"
     o.radius = radius
     o.src = "ai"
     return o

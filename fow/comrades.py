@@ -307,7 +307,7 @@ def lend_hand(game, a, vis=None, near_enemy=999):
         return None
     from .ammo import hand_over, hand_over_possible
     for o in game.near(a.x, a.y, 2, a.side):
-        if o is a or not o.active or o.vehicle is not None:
+        if o is a or not o.active or o.vehicle is not None or o.z != a.z:
             continue
         w = o.weapon
         if w is not None and w.t.kind == "gun" and w.loaded <= 0 and o.ammo_for(w) is None and \
@@ -968,7 +968,7 @@ def bearing(game, b) -> int:
     lead_w = 1.0 + min(1.0, max(0, b.rank - 1) / 8.0)
     n = 0
     for o in game.near(b.x, b.y, 8 + 2 * tr, b.side):
-        if o is b or o.is_player or not o.active or o.vehicle is not None or o.suppression < 25 or o.rank > b.rank:
+        if o is b or o.is_player or not o.active or o.vehicle is not None or o.z != b.z or o.suppression < 25 or o.rank > b.rank:
             continue
         w = max(0.3, min(1.6, 0.8 + esteem(game, o, b) / 80.0)) * lead_w
         o.suppression = max(0.0, o.suppression - 3.0 * w)
@@ -992,7 +992,7 @@ def pair_up(game, b) -> bool:
     if not ENABLED:
         return False
     o = partner(game, b)
-    if o is None or not free(o) or cheb(o, b) > 12 or o.role in ("lmg_gunner", "hmg_gunner", "medic", "mortarman"):
+    if o is None or not free(o) or o.z != b.z or cheb(o, b) > 12 or o.role in ("lmg_gunner", "hmg_gunner", "medic", "mortarman"):
         return False
     ok, delay, _g = willing(game, o, b, 0.1)
     if not ok or delay > 10:
@@ -1015,7 +1015,9 @@ def gunner_down(game, dead) -> None:
     w = dead.weapon
     if w is None or w.t.kind != "gun" or w.t.cat not in ("lmg", "hmg"):
         return
-    for o in sorted((m for m in dead.squad.members if m is not dead and free(m) and cheb(m, dead) <= 10 and
+    if dead.z != 0:
+        return
+    for o in sorted((m for m in dead.squad.members if m is not dead and free(m) and m.z == dead.z and cheb(m, dead) <= 10 and
                      m.role in ("rifleman", "lmg_assistant", "hmg_assistant", "smg_gunner")),
                     key=lambda m: (m.role not in ("lmg_assistant", "hmg_assistant"), cheb(m, dead))):
         if o.suppression > 60 and inspiration(game, o) <= 0:
@@ -1035,7 +1037,8 @@ def witnessed(game, actor, kind, target=None, friends=None, scale=1.0) -> None:
     bad = kind in ("break", "left", "hoard", "bully")
     t = game.turn
     if friends is None:
-        friends = [o for o in game.near(actor.x, actor.y, 14, actor.side) if o is not actor and o.active]
+        friends = [o for o in game.near(actor.x, actor.y, 14, actor.side)
+                   if o is not actor and o.active and o.z == actor.z]
     from .data.ranks import LT2
     lead_w = 1.0 + min(1.0, max(0, actor.rank - 1) / 8.0)        # (an officer seen under fire steadies more)
     told = followed = 0
@@ -1058,7 +1061,7 @@ def witnessed(game, actor, kind, target=None, friends=None, scale=1.0) -> None:
             lvl = min(INSPIRE_MAX, 0.9 * scale * w)
             # (heroism.brave has already moved morale and suppression for everyone in sight: this is the
             # share that depends on the man)
-            f.morale = min(100.0, f.morale + 3.0 * scale * (w - 0.8))
+            f.morale = min(100.0, f.morale + 3.0 * scale * max(0.0, w - 0.8))
             f.suppression = max(0.0, f.suppression - 4.0 * scale * max(0.0, w - 0.8))
             warm(game, f, actor, 3.0 * scale * w * gain,
                  {"rescue": "saw you go out for a man under fire", "charge": "saw you lead them in",
@@ -1081,7 +1084,7 @@ def witnessed(game, actor, kind, target=None, friends=None, scale=1.0) -> None:
         f.ai["insp"] = [max(-INSPIRE_MAX, min(INSPIRE_MAX, cur * 0.5 + lvl)), t, actor.id]
     sq = actor.squad
     if sq is not None and friends:
-        sq.morale = max(0.0, min(100.0, sq.morale + (-3.0 if bad else 2.5) * scale * lead_w))
+        sq.add_morale((-3.0 if bad else 2.5) * scale * lead_w)
     st = state(game)
     st["stories"].append((actor.id, kind, t, sq.id if sq is not None else 0))
     del st["stories"][:-8]
@@ -1343,7 +1346,8 @@ def teach(game, a, b) -> None:
     b.morale = min(100.0, b.morale + 2)
     try:
         from .skills import use
-        use(game, b, "fieldcraft", 0.05)
+        use(game, b, "stealth", 0.03)
+        use(game, b, "observation", 0.03)
     except Exception:
         pass
     credit(game, a, b, 1, f"showed {b.him} the ropes")
@@ -1385,7 +1389,7 @@ def _ans_share(game, q, a, yes, how):
     p = game.player
     if a is None or not a.alive:
         return
-    if yes and cheb(a, p) <= 6 and share(game, a, p, q["data"]["tool"]):
+    if yes and a.z == p.z and cheb(a, p) <= 6 and share(game, a, p, q["data"]["tool"]):
         _narrate(game, f"{q['name']} " + {"ration": f"digs a ration out of {a.his} pack for you.",
                                            "cigarettes": "lights one and hands it to you."}.get(
             q["data"]["tool"], f"passes you {a.his} canteen."))
@@ -1415,7 +1419,7 @@ def _stag_over(game, st, p, stag) -> None:
     """His two hours are up.  A man who is still done in is let sleep, once; otherwise it is your turn."""
     st["stag"] = None
     a = who(game, stag[0])
-    if a is None or not fit(a) or p.ai.get("sleeping") is None or cheb(a, p) > 8:
+    if a is None or not fit(a) or p.ai.get("sleeping") is None or a.z != p.z or cheb(a, p) > 8:
         return
     if stag[2] == 0 and p.ai.get("sleep_debt", 0) > 50 and esteem(game, a, p) > 15:
         st["stag"] = (a.id, game.turn + 1800, 1)
@@ -1433,14 +1437,14 @@ def _ans_ship_coffee(game, q, a, yes, how):
     p = game.player
     if not yes:
         if a is not None and a.alive:
-            _tell(game, a, f"{a.rank_short} {a.last_name} shrugs and drinks it {a.himself}.", "info")
+            _narrate(game, f"{a.rank_short} {a.last_name} shrugs and drinks it {a.himself}.", "info")
         return
     p.fatigue = max(0.0, p.fatigue - 18.0)
     p.morale = min(100.0, p.morale + 5.0)
     p.body.temp = min(37.0, getattr(p.body, "temp", 37.0) + 0.6)
     if a is not None and a.alive:
         warm(game, a, p, 1.5, "shared coffee")
-        _tell(game, a, f"Hot coffee from {a.rank_short} {a.last_name}. Takes the chill out of the watch.", "good")
+        _narrate(game, f"Hot coffee from {a.rank_short} {a.last_name}. Takes the chill out of the watch.", "good")
 
 
 def _ans_ship_help(game, q, a, yes, how):
@@ -1451,11 +1455,11 @@ def _ans_ship_help(game, q, a, yes, how):
     from .entities import Item
     if what == "bandage":
         if p.add_item(Item("bandage", 1)):
-            _tell(game, a, f"{a.rank_short} {a.last_name} presses a fresh battle dressing into your hand.", "good")
+            _narrate(game, f"{a.rank_short} {a.last_name} presses a fresh battle dressing into your hand.", "good")
     elif what == "steady":
         p.suppression = max(0.0, p.suppression - 25.0)
         p.morale = min(100.0, p.morale + 6.0)
-        _tell(game, a, f"{a.rank_short} {a.last_name} grips your shoulder. 'Steady now - keep her fighting.'", "good")
+        _narrate(game, f"{a.rank_short} {a.last_name} grips your shoulder. 'Steady now - keep her fighting.'", "good")
 
 
 ANSWER.update(share=_ans_share, stag=_ans_stag, spare=_ans_spare,

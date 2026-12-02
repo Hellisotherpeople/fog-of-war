@@ -139,6 +139,8 @@ def _plain_clothes(game, p, career):
     bag = Item("suitcase" if any(_tool(t) == "wireless" for t in c["kit"]) else "shoulder_bag")
     inv.slots["pack"] = bag
     bag.where = "pack"
+    # Pack forged papers and cover tools into the coat pockets first so they never spill onto the ground.
+    keep.sort(key=lambda it: 0 if it.t.tool in ("cover_papers", "papers", "code", "film", "money") else 1)
     for it in keep:
         if p.add_item(it) is None and game.map is not None:
             game.map.add_item(p.x, p.y, it)
@@ -165,13 +167,14 @@ def _fits_any(it, guns):
     return False
 
 
-def equip(game, p, career):
+def equip(game, p, career, *, plain_done=False):
     """The kit the career went in with (on top of the agent's papers and clothes)."""
     from .data.items import ITEMS
     from .entities import Item
     c = CAREERS[career]
     if not c.get("uniform"):
-        _plain_clothes(game, p, career)
+        if not plain_done:
+            _plain_clothes(game, p, career)
     elif any(_kind(t) == "gun" for t in c["kit"]):
         for it in list(p.inv):
             if it.t.kind == "gun" or it.t.kind in ("mag", "clip", "ammo"):
@@ -267,8 +270,10 @@ def setup(game, notes, strip_friends, sid="agent"):
         p.squad.player_led = True
     career = career_for(game, p)
     c = CAREERS[career]
+    if not c.get("uniform"):
+        _plain_clothes(game, p, career)
     make_cover(game, p, career)
-    equip(game, p, career)
+    equip(game, p, career, plain_done=not c.get("uniform"))
     if not c.get("uniform") or c.get("uniform") == "enemy":
         from .identity import documents
         documents(game)
@@ -576,10 +581,9 @@ def _collect_airman(game, a):
     a.ai.pop("hiding", None)
     if a.squad is not None and a in a.squad.members:
         a.squad.members.remove(a)
-        a.squad.gone = not a.squad.members
+        a.squad.gone = not a.squad.members and not a.squad.vehicles
     if p.squad is None:
-        from .entities import Squad
-        from .ai import Order
+        from .ai import Order, Squad
         sq = Squad(p.side, p.nation, "Circuit", "infantry")
         sq.members.append(p)
         sq.leader = p

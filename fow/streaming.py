@@ -14,7 +14,7 @@ import numpy as np
 from .gamemap import GameMap
 from .constants import SIDES
 
-LAYERS = ('t', 'hp', 'var', 'fire', 'smoke', 'blood', 'scorch', 'explored', 'elev')
+LAYERS = ('t', 'mem', 'hp', 'var', 'fire', 'smoke', 'blood', 'scorch', 'explored', 'elev')
 POINTS = frozenset(('target', 'last_pos', 'last_seen_pos', 'origin', 'point', 'pos', 'destination',
                    'path_goal', 'post', 'rally', 'flank_target', 'staff_rendezvous', 'home',
                    'fired_on', 'throw_smoke', 'df_pos', 'anchor', 'src', 'aim_point', 'aim_target'))
@@ -53,7 +53,7 @@ def records(value, dx, dy):
                 value[key] = [(kind, x + dx, y + dy) for kind, x, y in val]
             elif key == 'casualty_sightings':
                 value[key] = {k: (point(v[0], dx, dy), v[1]) for k, v in val.items()}
-            elif key == 'positions' and isinstance(val, dict):
+            elif key in ('positions', 'staff_at') and isinstance(val, dict):
                 value[key] = {k: point(v, dx, dy) for k, v in val.items()}
             elif key == 'avoid' and isinstance(val, dict):
                 value[key] = {point(k, dx, dy):v for k,v in val.items()}
@@ -437,7 +437,7 @@ class Landscape:
                 if arr is None:
                     continue
                 if name not in cm.__dict__:
-                    cm.__dict__[name] = np.zeros((self.w, self.h), arr.dtype)
+                    cm.__dict__[name] = cm.t.copy() if name == 'mem' else np.zeros((self.w, self.h), arr.dtype)
                 cm.__dict__[name][dst] = arr[src]
             for name in ('items', 'mines'):
                 table = cm.__dict__[name]
@@ -465,11 +465,14 @@ class Landscape:
                 if cm.in_bounds(cp['x'], cp['y']):
                     old.append(cp)
             cm.gen_positions = old
-            cm.lights = [point(v, -x, -y) for v in m.lights if x0 <= v[0] < x1 and y0 <= v[1] < y1]
+            cm.lights = ([v for v in cm.__dict__.get('lights', [])
+                          if not (x0 <= v[0] + x < x1 and y0 <= v[1] + y < y1)] +
+                         [point(v, -x, -y) for v in m.lights if x0 <= v[0] < x1 and y0 <= v[1] < y1])
             parked = []
             for r in m.parked:
                 if x0 <= r['x'] < x1 and y0 <= r['y'] < y1:
                     cp = deepcopy(r)
+                    cp.pop('_parts', None)
                     records(cp, -x, -y)
                     parked.append(cp)
             cm.parked = [r for r in cm.__dict__.get('parked', [])
@@ -555,6 +558,7 @@ class Landscape:
         game.strategic.materialized = self.tactical_keys
         from .terrain_window import TerrainWindow
         window = self.__dict__.setdefault('_terrain_window', TerrainWindow())
+        game.map.memory()                         # ensure old.mem exists with int32 dtype before slab prep
         layers, incoming = window.prepare(game.map, old_origin, self.origin, size, LAYERS)
         m = GameMap(size, size, game.seed, layers=layers, defer_refresh=True)
         m._stream_exact = True
@@ -572,6 +576,8 @@ class Landscape:
                 dst = (slice(ix0,ix1), slice(iy0,iy1))
                 for name in LAYERS:
                     arr = cm.__dict__.get(name)
+                    if arr is None and name == 'mem':
+                        arr = cm.t
                     m.__dict__[name][dst] = arr[src] if arr is not None else 0
             for name in ('items', 'mines'):
                 m.__dict__[name].update({(px + x, py + y): v for (px, py), v in cm.__dict__[name].items()
@@ -609,6 +615,7 @@ class Landscape:
                                                    if m.in_bounds(px+x,py+y)})
             for r in cm.__dict__.get('parked', []):
                 cp = deepcopy(r)
+                cp.pop('_parts', None)
                 records(cp, x, y)
                 if m.in_bounds(cp['x'], cp['y']):
                     m.parked.append(cp)
@@ -712,7 +719,8 @@ class Landscape:
                 if getattr(a,"peek",None) is not None:
                     game.peek_at[(a.x+a.peek[0],a.y+a.peek[1])] = a
         for v in vehicles:
-            game.place_vehicle(v)
+            if not v.dead:
+                game.place_vehicle(v)
         game._arr_turn, game._arr, game._enemy_arr = -1, None, {}
         game.lit = None
         game.__dict__.pop('_vis_mat', None)
@@ -773,8 +781,12 @@ class Landscape:
     def _shift_game(self, g, dx, dy):
         for key in ('shells', 'explosives', 'effects', 'medevac',
                     'field_order', 'base_order', 'mission', 'intel_pending', 'identity_check',
-                    '_counter_battery', '_cb_warn', 'agent', 'camp'):
+                    '_counter_battery', '_cb_warn', 'agent', 'camp', 'front_marks', 'recon_log'):
             records(g.__dict__.get(key), dx, dy)
+        ri = g.__dict__.get('reported_intel')
+        if isinstance(ri, dict):
+            g.reported_intel = {k: (v[0] + dx, v[1] + dy, v[2]) for k, v in ri.items()}
+        g.__dict__.pop('_watch_lvl', None)
         g.impacts = [point(v, dx, dy) for v in g.__dict__.get('impacts', ())]
         g.pending_explosions = [point(v, dx, dy) for v in g.pending_explosions]
         g.smoke_sources = [point(v, dx, dy) for v in g.smoke_sources]
@@ -1122,4 +1134,8 @@ def refresh_play(ps):
         ps.travel_blind = {point(v, dx, dy) for v in ps.__dict__.get('travel_blind', ())}
         ps.cam.x0 += dx
         ps.cam.y0 += dy
+        if getattr(ps.cam, 'fx0', None) is not None:
+            ps.cam.fx0 += dx
+        if getattr(ps.cam, 'fy0', None) is not None:
+            ps.cam.fy0 += dy
         g.player_fov()

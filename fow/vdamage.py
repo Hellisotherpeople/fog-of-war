@@ -212,10 +212,10 @@ def reload_mult(v) -> float:
     return handling * (1.3 if state(v, "gun") == DAMAGED else 1.0)
 
 
-def optics_mult(v) -> float:
+def optics_mult(v, turn=None) -> float:
     m = {OK: 1.0, DAMAGED: 0.75, OUT: 0.5}[state(v, "optics")]
     f = peek(v).get("fumes")
-    if f is not None and v.buttoned:
+    if f is not None and (turn is None or f > turn) and v.buttoned:
         m *= 0.6                                   # (smoke inside: eyes streaming at the periscope)
     return m
 
@@ -517,6 +517,12 @@ def crew_hit(game, v, seat, attacker, source, seen, quiet=False, severity="kille
             v.crew_actors.remove(a)
             v.crew = max(0, v.crew - 1)
             v.__dict__.pop("_manned", None)
+            if v.crew <= 0 and not v.player_crewed:
+                v.abandoned = True
+                rec(v)["silent"] = game.turn
+                credit(game, v, attacker, source, "crew killed")
+                if v.passengers:
+                    game.disembark_all(v)
         return
     from .crew import manned
     if seat not in manned(v) or v.crew <= 0:
@@ -613,12 +619,14 @@ def _crew_shout(part, to, side=None) -> str:
     }.get(part, "Machine gun's out!")
 
 
-def break_part(game, v, part, to, attacker=None, source=None, seen=False, side=None, kind="ap") -> str | None:
+def break_part(game, v, part, to, attacker=None, source=None, seen=False, side=None, kind="ap",
+               rehit=False) -> str | None:
     """Knock a part down to `to` (never mends it).  Returns 'boom' if the vehicle went up."""
     if part not in v.parts or v.dead:
         return None
     before = v.parts[part]
-    if to >= before:
+    to = min(to, before)
+    if not rehit and to >= before:
         return None
     slewed = False
     if part == "tracks" and to == OUT and v.moved_turn >= game.turn - 2 and side in ("L", "R") and kind_ok(v) \
@@ -1091,18 +1099,31 @@ def is_hull_down(game, v, ox, oy) -> bool:
     dx, dy = ox - v.x, oy - v.y
     step_x = (1 if dx > 0 else -1 if dx < 0 else 0)
     step_y = (1 if dy > 0 else -1 if dy < 0 else 0)
-    ax, ay = v.x + step_x, v.y + step_y
-    if not m.in_bounds(ax, ay):
+    if step_x == 0 and step_y == 0:
         return False
-    if m.pos_cover[ax, ay] >= 30 or (m.cover[ax, ay] >= 30 and not m.tall[ax, ay]):
-        return True
+    # Check the immediate tile ahead AND the first tile clear of a multi-tile vehicle's own hull.
+    own = set(v.cells())
+    probe = [(v.x + step_x, v.y + step_y)]
+    ax, ay = v.x + step_x, v.y + step_y
+    for _ in range(4):
+        if (ax, ay) not in own:
+            if (ax, ay) != probe[0]:
+                probe.append((ax, ay))
+            break
+        ax += step_x
+        ay += step_y
     elev = getattr(m, "elev", None)
     if elev is None:
         elev = getattr(m, "height", None)
-    if elev is not None:
-        dh = float(elev[ax, ay]) - float(elev[v.x, v.y])
-        if 0.35 <= dh <= 2.2:
+    for px, py in probe:
+        if not m.in_bounds(px, py):
+            continue
+        if m.pos_cover[px, py] >= 30 or (m.cover[px, py] >= 30 and not m.tall[px, py]):
             return True
+        if elev is not None:
+            dh = float(elev[px, py]) - float(elev[v.x, v.y])
+            if 0.35 <= dh <= 2.2:
+                return True
     return False
 
 
@@ -1343,9 +1364,8 @@ def _strike_thing(game, v, story, thing, kill_p, out_p, attacker, source, seen, 
         return False                                     # (already scrap: the round goes on)
     story["hit"].append(thing)
     to = OUT if rng.random() < out_p else DAMAGED
-    if thing in ("ammo", "fuel") and v.parts[thing] <= to:
-        v.parts[thing] = OK if to == DAMAGED else DAMAGED          # hit again: it counts again
-    break_part(game, v, thing, to, attacker, source, seen, side, kind)
+    rehit = thing in ("ammo", "fuel") and v.parts[thing] <= to
+    break_part(game, v, thing, to, attacker, source, seen, side, kind, rehit=rehit)
     if thing.startswith("mg") and thing[2:].isdigit() and rng.random() < 0.3:
         from .crew import _mg_station
         s = _mg_station(v.vt, int(thing[2:]))
@@ -1594,18 +1614,23 @@ def aim_point(target, ox, oy, pen, dist=0.0, kind="ap") -> str | None:
     return None
 
 
-def hull_in_lane(game, v, tx, ty, target=None) -> bool:
-    """Is there another vehicle between this gun and what it is laid on - one of ours, or a hulk that would
-    only soak the round up?  (A tank gun's shot stops at the first hull it meets.)"""
+def lane_blocker(game, v, tx, ty, target=None):
+    """Return the first friendly or abandoned vehicle blocking the shot lane from v to (tx, ty), or None."""
     import tcod.los
     at = game.vehicle_at
     if len(at) <= len(getattr(v, "_cells", ())) + (len(getattr(target, "_cells", ())) if target is not None else 0):
-        return False                                   # nothing else on the field to be in the way
+        return None                                    # nothing else on the field to be in the way
     for x, y in tcod.los.bresenham((v.x, v.y), (tx, ty)).tolist()[1:-1]:
         o = at.get((x, y))
         if o is not None and o is not v and o is not target and not o.dead and (o.side == v.side or o.abandoned):
-            return True
-    return False
+            return o
+    return None
+
+
+def hull_in_lane(game, v, tx, ty, target=None) -> bool:
+    """Is there another vehicle between this gun and what it is laid on - one of ours, or a hulk that would
+    only soak the round up?  (A tank gun's shot stops at the first hull it meets.)"""
+    return lane_blocker(game, v, tx, ty, target) is not None
 
 
 def worth_a_round(game, shooter, e) -> bool:
@@ -1718,7 +1743,8 @@ def tick(game):
         if v.crew > 0 and not v.abandoned and not v.player_crewed and not v.static and not can_move(v):
             # stuck fast: a crew with a gun that works stays and fights it as a pillbox; one with nothing
             # left to fight with gets out when it gets the chance
-            armed = (v.vt.main and state(v, "gun") > OUT and (v.ap + v.he) > 0) or \
+            armed = (v.vt.main and state(v, "gun") > OUT and ((v.ap + v.he) > 0 or
+                     (v.mount is not None and v.mount.flame and v.ai.get("flame_fuel", 80) > 0))) or \
                 any(state(v, f"mg{i}") > OUT for i in range(len(v.vt.mgs or ()))) and v.mg_ammo > 0
             if not armed and game.rng.random() < 0.25:
                 from .combat import abandon_vehicle

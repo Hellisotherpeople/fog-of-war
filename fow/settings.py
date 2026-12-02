@@ -8,7 +8,8 @@ SETTINGS_DIR = os.environ.get("FOW_HOME") or os.path.join(os.path.expanduser("~"
 SETTINGS_PATH = os.path.join(SETTINGS_DIR, "settings.json")
 
 DEFAULTS = {
-    "sprites": True,          # graphical tiles on the battlefield (F2)
+    "sprites": True,          # graphical tiles on the battlefield (F2; kept synced with display_mode)
+    "display_mode": "sprites", # sprites / counters / ascii (F2 cycles)
     "sound": True,            # audio (F3)
     "volume": 0.8,
     "ambience": True,
@@ -39,6 +40,9 @@ DEFAULTS = {
     "message_pause": 1.0,     # how long messages stay before fading (0.5..3)
     # tracer streaks, muzzle stars and impact crosses: easier to read a firefight
     "safe_mode": True,        # stop and warn before a step while the enemy's in sight or you're under fire
+    "target_sort": "threat",  # threat / closest / easiest / wounded / officers / vehicles: how f/Tab sorts targets
+    "target_los_first": True, # always rank targets with a clear line of fire ahead of obstructed ones
+    "target_ignore_downed": True,  # rank active fighters ahead of already-downed enemies
     "fast_quiet": True,       # walking, autopilot: with no enemy in sight, simulate as fast as the machine can
     "autopilot_narrate": True,  # autopilot says why it's doing each job, like an instructor
     "realtime": False,        # F6: idle time advances on the same clock as actions and everyone else

@@ -26,6 +26,12 @@ fn array2<T: numpy::Element>(
         .into_pyarray(py)
 }
 
+use std::cell::RefCell;
+
+thread_local! {
+    static DIJKSTRA_BUF: RefCell<(Vec<i32>, Vec<i32>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+}
+
 #[pyfunction]
 fn dijkstra<'py>(
     py: Python<'py>,
@@ -41,14 +47,35 @@ fn dijkstra<'py>(
             "equal shapes and positive step weights required",
         ));
     }
-    // Own buffers while detached: Python cannot race a worker by mutating a NumPy alias.
-    let costs: Vec<i32> = c.iter().copied().collect();
-    let mut values: Vec<i32> = d.iter().copied().collect();
     let (w, h) = c.dim();
-    py.detach(|| routes::solve(&mut values, &costs, w, h, card, diag));
-    for (cell, value) in d.iter_mut().zip(values) {
-        *cell = value;
-    }
+    let n = w * h;
+    // Reuse thread-local buffers so steady-state dijkstra calls do zero heap allocations.
+    DIJKSTRA_BUF.with(|cell| {
+        let mut pair = cell.borrow_mut();
+        let (costs, values) = &mut *pair;
+        costs.clear();
+        values.clear();
+        if let Some(cs) = c.as_slice() {
+            costs.extend_from_slice(cs);
+        } else {
+            costs.reserve(n);
+            costs.extend(c.iter().copied());
+        }
+        if let Some(ds) = d.as_slice() {
+            values.extend_from_slice(ds);
+        } else {
+            values.reserve(n);
+            values.extend(d.iter().copied());
+        }
+        py.detach(|| routes::solve(values, costs, w, h, card, diag));
+        if let Some(ds) = d.as_slice_mut() {
+            ds.copy_from_slice(values);
+        } else {
+            for (slot, &value) in d.iter_mut().zip(values.iter()) {
+                *slot = value;
+            }
+        }
+    });
     Ok(())
 }
 
@@ -91,12 +118,13 @@ fn dijkstra_many<'py>(
         if d.dim() != c.dim() {
             return Err(PyValueError::new_err("route shape mismatch"));
         }
-        jobs.push((
-            d.nrows(),
-            d.ncols(),
-            d.iter().copied().collect::<Vec<_>>(),
-            c.iter().copied().collect::<Vec<_>>(),
-        ));
+        let d_vec = d
+            .as_slice()
+            .map_or_else(|| d.iter().copied().collect::<Vec<_>>(), |s| s.to_vec());
+        let c_vec = c
+            .as_slice()
+            .map_or_else(|| c.iter().copied().collect::<Vec<_>>(), |s| s.to_vec());
+        jobs.push((d.nrows(), d.ncols(), d_vec, c_vec));
     }
     py.detach(|| {
         workers::pool().install(|| {

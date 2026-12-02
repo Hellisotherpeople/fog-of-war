@@ -36,7 +36,7 @@ def feed(game) -> None:
         if not cooks:
             continue
         for cook in cooks:
-            if game.turn - cook.ai.get("fed_turn", -9999) < 300:
+            if cook.z != 0 or game.turn - cook.ai.get("fed_turn", -9999) < 300:
                 continue
             near_food = any(max(abs(cook.x - r["x"]), abs(cook.y - r["y"])) <= 6 for r in _kitchens(game, side))
             if not near_food:
@@ -46,7 +46,7 @@ def feed(game) -> None:
             men = sorted(game.near(cook.x, cook.y, FEED_RADIUS, side),
                          key=lambda m: (m is not p, m.id))
             for m in men:
-                if fed >= 12 or m is cook or not m.alive or m.state != "ok" or m.vehicle is not None:
+                if fed >= 12 or m is cook or not m.alive or m.state != "ok" or m.vehicle is not None or m.z != cook.z:
                     continue
                 if game.turn - m.ai.get("fed_turn", -9999) < FED_TURNS:
                     continue
@@ -105,7 +105,7 @@ def _sheltered_billet(game, side, back):
     if best is not None:
         return best[1]
     for b in getattr(m, "buildings", None) or ():
-        bx, by = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
+        bx, by = b[0] + b[2] // 2, b[1] + b[3] // 2
         if m.in_bounds(bx, by) and m.walk[bx, by]:
             d = max(abs(bx - back[0]), abs(by - back[1]))
             if d <= 24 and (best is None or d < best[0]):
@@ -125,7 +125,8 @@ def rotate(game) -> None:
             continue
         for sq in list(game.squads):
             if sq.side != side or not sq.members or sq.gone or sq.player_led or _resting(game, sq) or \
-                    not _line(sq):
+                    not _line(sq) or sq.rep.get("lull_stage") == "rest" or \
+                    sq.order.kind not in ("hold", "defend", "attack", "dig"):
                 continue
             if game.turn - sq.last_contact < ROTATE_LULL:
                 continue                              # (still in it, or only just out: they hold till it is quiet)

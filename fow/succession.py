@@ -101,9 +101,12 @@ def set_autopilot(game, on, why=None):
             v.player_station = seat if seat in stations(v.vt) else default_seat(v, p.role)
             for k in ("to_repair", "repair_back", "repair_since"):
                 v.ai.pop(k, None)                  # (where the crew was taking her is yours to decide now)
+            ad = v.ai.pop("auto_dest", None)
+            if isinstance(ad, dict) and ad.get("orig_order") is not None and v.squad is not None:
+                v.squad.order = ad["orig_order"]
         # what his training had him at is not an order to you
         for k in ("to_aid", "at_aid", "aid_since", "aid_try", "chore", "patient", "helping", "need_on", "ammo_on",
-                  "need_next"):
+                  "need_next", "return_vehicle", "return_seat", "_ride_nav"):
             p.ai.pop(k, None)
         game.msg((why + " " if why else "") + "You take control again.", "info")
         if hasattr(game, "update_orders"):
@@ -123,8 +126,6 @@ def candidates(game, dead, rule, side_rule="own", killer=None, limit=12) -> list
     pool = own if side_rule == "own" or not alive else alive
     if not pool:
         pool = alive if side_rule != "own" else []
-    if not pool:
-        return []
 
     def d(a):
         return math.hypot(a.x - dead.x, a.y - dead.y)
@@ -135,6 +136,8 @@ def candidates(game, dead, rule, side_rule="own", killer=None, limit=12) -> list
     elif rule == "killer" and killer is not None and getattr(killer, "vt", None) is not None:
         first = [a for a in killer.crew_actors if a.alive and a.state == "ok" and not a.body.dead and a.body.conscious] or \
                 [a for a in alive if a.vehicle is killer]
+    elif not pool:
+        return []
     elif rule == "squad":
         first = sorted([a for a in pool if a.squad is dead.squad], key=d)
     elif rule == "unit":
@@ -160,6 +163,8 @@ def take_over(game, new, why=""):
     old = game.player
     game.autopilot = False                        # (a new man, with his own hands on him)
     game.__dict__.pop("player_job", None)
+    game.__dict__.pop("_view_z", None)
+    old.ai.pop("overwatch", None)
     osq = old.squad
     if osq is not None and osq.player_led and not (new.squad is osq and osq.leader is new):
         osq.player_led = False                    # the section you led goes back to the chain of command
@@ -200,11 +205,19 @@ def take_over(game, new, why=""):
     cmd.promotions = []
     cmd.battle = {"kills": 0, "objectives": 0, "acting": 0, "wounds": 0, "orders": 0}
     cmd.__dict__.pop("record", None)
+    cmd.__dict__.pop("personnel", None)
+    game.__dict__.pop("renown", None)
     game.__dict__.pop("base_order", None)
     game.__dict__.pop("order_focus", None)
+    old.body.__dict__.pop("_diff_bleed", None)
+    from . import difficulty as _diff
+    new.body.__dict__["_diff_bleed"] = _diff.get(game, "player_bleed", 1.0)
     if new.side != old.side:
         game.__dict__.pop("field_order", None)
         game.__dict__.pop("mission", None)
+        game.__dict__.pop("recon_log", None)
+        game.__dict__.pop("reported_intel", None)
+        game.__dict__.pop("report_asked", None)
     # and none of the dead man's troubles: his own side hunting him, the warrant, the missed ship
     game.renegade = False
     for k in ("wanted", "awol", "ship_ashore"):

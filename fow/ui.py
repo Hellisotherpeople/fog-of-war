@@ -620,7 +620,8 @@ class CreatorState:
         elif sv in SERVICE_ROLES:
             roles = list(SERVICE_ROLES[sv])
         else:
-            roles = list(PLAYER_ROLE_WEIGHTS) + ["agent", "partisan", "surgeon"]
+            from .data.roles import SPECIAL_ROLE_LIST
+            roles = list(PLAYER_ROLE_WEIGHTS) + SPECIAL_ROLE_LIST + ["agent", "partisan", "surgeon"]
         roles = [r for r in roles if r not in COMMAND_ROLE_LIST]
         out = []
         for n in ([self._nation()] if self._nation() else [o[1] for o in self.options("nation")[1:]]):
@@ -814,9 +815,10 @@ class CreatorState:
             if sv in SERVICE_ROLES:
                 order = list(SERVICE_ROLES[sv])
             else:
-                order = list(PLAYER_ROLE_WEIGHTS) + ["platoon_sergeant", "first_sergeant", "sergeant_major", "agent",
-                                                     "pilot", "partisan", "quartermaster", "intel", "surgeon"] + \
-                    COMMAND_ROLE_LIST
+                from .data.roles import SPECIAL_ROLE_LIST
+                order = list(PLAYER_ROLE_WEIGHTS) + SPECIAL_ROLE_LIST + [
+                    "platoon_sergeant", "first_sergeant", "sergeant_major", "agent",
+                    "pilot", "partisan", "quartermaster", "intel", "surgeon"] + COMMAND_ROLE_LIST
             for r in order:
                 lo, hi = ROLE_GRADES.get(r, (0, 18))
                 rk = rank_title(n, lo, False, sv) + ("" if lo == hi else f" to {rank_title(n, hi, False, sv)}")
@@ -1311,10 +1313,10 @@ class CreatorState:
 
     def _her_roles(self, nat, th) -> dict:
         """The jobs of this service a woman held in that army at that battle (and the share of them she was)."""
-        from .data.roles import SERVICE_ROLES
+        from .data.roles import SERVICE_ROLES, SPECIAL_ROLE_LIST
         from .women import roles_open
         sv = self.v["service"]
-        roles = SERVICE_ROLES[sv] if sv in SERVICE_ROLES else list(PLAYER_ROLE_WEIGHTS) + ["agent", "partisan", "surgeon"]
+        roles = SERVICE_ROLES[sv] if sv in SERVICE_ROLES else list(PLAYER_ROLE_WEIGHTS) + SPECIAL_ROLE_LIST + ["agent", "partisan", "surgeon"]
         return roles_open(nat, theatre_year(THEATRES[th]), roles)
 
 
@@ -2484,7 +2486,7 @@ class StatusState:
         y += 1
         from .medical import needs_surgery
         try:
-            if needs_surgery(p):
+            if needs_surgery(b):
                 con.print(4, y, "You need a surgeon.", fg=(240, 150, 90))
                 y += 1
         except Exception:
@@ -2796,7 +2798,7 @@ class KeybindState:
 
     def __init__(self, app):
         self.app = app
-        self.sel = 0
+        self.sel = 1
         self.waiting = None
         self.rows = {}
         from . import keybinds
@@ -2915,7 +2917,9 @@ class ContentState(MenuState):
         self.sel = min(self.sel, len(opts) - 1)
 
     def choose(self, name):
-        if name == "__back__" or name is None:
+        if name == "__back__":
+            return self.app.pop()
+        if name is None:
             return
         from . import packs
         off = packs.disabled()
@@ -2990,7 +2994,9 @@ class AudioSetupState(MenuState):
             y += 1
 
     def choose(self, action):
-        if action == "__back__" or action is None:
+        if action == "__back__":
+            return self.app.pop()
+        if action is None:
             return
         st = self.app.settings
         if action == "test":
@@ -3007,7 +3013,10 @@ class AudioSetupState(MenuState):
             st.save()
             self._note = f"Voice engine set to {st['voice_engine']}."
         elif action == "sound_pack":
-            st["sound_pack"] = "synth" if st.get("sound_pack", "cinema") == "cinema" else "cinema"
+            from . import soundpack
+            avail = list(dict.fromkeys(["cinema", "warfilm"] + soundpack.packs() + ["synth"]))
+            cur = st.get("sound_pack", "cinema")
+            st["sound_pack"] = avail[(avail.index(cur) + 1) % len(avail)] if cur in avail else "warfilm"
             st.save()
             if self.app.audio is not None:
                 try:
@@ -3099,10 +3108,11 @@ class OptionsState:
             ("Sound", "sound", "toggle", "All sound on or off (F3).", None),
             ("Master volume", "volume", "slider", "Everything together.", None),
             ("Sound pack", "sound_pack", "cycle",
-             "cinema: recorded weapons and war sounds - the MG 42's tear, the Garand's ping, real artillery - "
-             "where there are recordings, synthesised for the rest. synth: everything synthesised, as before. "
-             "The recordings and their licences are in assets/sounds/CREDITS.md." + _assets_note("sounds"),
-             ("cinema", "synth")),
+             "cinema: recorded weapons and war sounds (when installed). warfilm: classic WWII cinema acoustics "
+             "(Wilhelm scream, Das Boot sonar & klaxon, Stalingrad MG42 & blizzard, Band of Brothers Garand ping "
+             "& shell screams; drop personal .wav/.ogg overrides into ~/.fogofwar/sounds/warfilm/). synth: pure synth."
+             + _assets_note("sounds"),
+             tuple(dict.fromkeys(["cinema", "warfilm"] + __import__("fow.soundpack", fromlist=["packs"]).packs() + ["synth"]))),
             ("Music", "music", "cycle",
              "all: the menus, your army's music at the briefing, and now and then in a quiet hour (never in a "
              "fight - it fades the moment the shooting starts). menus: only off the battlefield. off: none. "
@@ -3133,7 +3143,10 @@ class OptionsState:
              "all: every sound you hear is written down.  near: only what's close.  off: none (you still hear "
              "them, and the guesses still appear on the map).", ("all", "near", "off")),
             ("DISPLAY", None, "head", "", None),
-            ("Graphics", "sprites", "toggle", "Sprites or ASCII (F2).", None),
+            ("Graphics", "display_mode", "cycle",
+             "sprites: painted figures and vehicles. counters: die-cut WWII wargame chits with NATO unit "
+             "symbology on a map-sheet board. ASCII: classic text symbols. (F2 cycles.)",
+             ("sprites", "counters", "ascii")),
             ("UI speech captions", "speech_captions", "toggle",
              "Show speech along the battlefield edge when its speaker is unseen, in a vehicle, or has no room "
              "for a bubble. Soldier speech bubbles stay on. Off by default.", None),
@@ -3181,6 +3194,14 @@ class OptionsState:
              None),
             ("Safe mode", "safe_mode", "toggle", "With the enemy in sight or rounds coming in, a step stops with a "
              "warning; step again to go anyway. (! in play; ' ignores what you can see.)", None),
+            ("Target sort order", "target_sort", "cycle",
+             "How f and Tab rank enemies: most dangerous (MGs, shooters, close threats), nearest, best shot "
+             "(highest hit chance), wounded/pinned, leaders & specialists, or vehicles & guns first. (s cycles while aiming.)",
+             ("threat", "closest", "easiest", "wounded", "officers", "vehicles")),
+            ("Clear line of fire first", "target_los_first", "toggle",
+             "Always put targets you have a clean shot at ahead of enemies behind walls, hedges or crests.", None),
+            ("Downed targets last", "target_ignore_downed", "toggle",
+             "Put active fighters ahead of already-downed enemies when f or Tab picks a target.", None),
             ("Autopilot narrates", "autopilot_narrate", "toggle", "On autopilot, a line under the job saying what "
              "he's doing it for and what he's watching - the way a good corporal would talk a new man through it.",
              None),
@@ -3259,9 +3280,14 @@ class OptionsState:
         if kind == "cycle":
             shown = {"ttf": "DejaVu Sans Mono", "bitmap": "classic bitmap", "neural": "natural (Piper)",
                      "system": "system (instant, robotic)", "cinema": "cinema (recorded)",
-                     "synth": "synthesised"}.get(v, v)
+                     "warfilm": "warfilm (WWII cinema & Wilhelm)", "synth": "synthesised",
+                     "counters": "counters (wargame chits)", "ascii": "ASCII"}.get(v, v)
             if key == "music":
                 shown = {"all": "menus and quiet hours", "title": "menus only", "off": "off"}.get(v, v)
+            if key == "target_sort":
+                shown = {"threat": "most dangerous", "closest": "nearest", "easiest": "best shot (hit chance)",
+                         "wounded": "wounded / pinned", "officers": "leaders & specialists",
+                         "vehicles": "vehicles & guns first"}.get(v, v)
             if key == "difficulty":
                 from .difficulty import title as _dtitle
                 shown = _dtitle(v)
@@ -3417,7 +3443,17 @@ class OptionsState:
             st[key] = opts[(i + (d if not enter else 1)) % len(opts)]
             if key == "font" and app.gfx is not None:
                 app.gfx.check_resize(force=True)
-            if key == "sound_pack" and app.audio is not None:
+            if key == "display_mode":
+                val = st[key]
+                st["sprites"] = (val != "ascii")
+                if app.gfx is not None:
+                    try:
+                        app.gfx.set_display_mode(val)
+                    except Exception:
+                        st["display_mode"] = "ascii"
+                        st["sprites"] = False
+                st.save()
+            elif key == "sound_pack" and app.audio is not None:
                 app.audio.set_pack(st[key])
             if key == "preload" and st[key] != "off":
                 from .preload import start as _preload
@@ -3446,7 +3482,8 @@ class EscMenuState:
                                      else "off"), "ironman"),
                      ("How to play", "help"),
                      ("Options: sound mixer, display, safe mode...", "options"),
-                     ("Graphics: " + ("sprites" if st.get("sprites") else "ASCII") + "   (F2)", "sprites"),
+                     ("Graphics: " + {"sprites": "sprites", "counters": "counters", "ascii": "ASCII"}.get(
+                         st.get("display_mode", "sprites" if st.get("sprites") else "ascii"), "sprites") + "   (F2)", "sprites"),
                      ("Sound: " + ("on" if st.get("sound") else "off") + "   (F3)", "sound"),
                      ("Take your own life" if not getattr(self, "_confirm_end", False) else
                       "Take your own life - are you sure? (choose again)", "abandon")]
@@ -4365,15 +4402,19 @@ class App:
     def toggle_sprites(self):
         if self.gfx is None:
             return
-        on = not self.settings.get("sprites")
+        order = ("sprites", "counters", "ascii")
+        cur = self.gfx.display_mode()
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "sprites"
         try:
-            self.gfx.enable_sprites(on)
+            self.gfx.set_display_mode(nxt)
         except Exception:
+            self.settings["display_mode"] = "ascii"
             self.settings["sprites"] = False
-            on = False
+            nxt = "ascii"
         g = self.current_game()
         if g is not None:
-            g.msg(f"Graphics: {'sprites' if on else 'ASCII'} (F2)", "system")
+            lbl = {"sprites": "sprites", "counters": "counters (wargame chits)", "ascii": "ASCII"}[nxt]
+            g.msg(f"Graphics: {lbl} (F2)", "system")
 
     def toggle_sound(self):
         on = self.settings.toggle("sound")
@@ -4562,7 +4603,7 @@ class App:
         if not self.states:
             return
         st = self.states[-1]
-        if event.type in ("WindowFocusLost", "WindowFocusGained", "WindowMinimized", "WindowRestored"):
+        if isinstance(event, E.WindowEvent) and event.type in ("WindowFocusLost", "WindowFocusGained", "WindowMinimized", "WindowRestored"):
             self.focused = event.type in ("WindowFocusGained", "WindowRestored")
             for state in self.states:
                 if hasattr(state, "reset_realtime_clock"):

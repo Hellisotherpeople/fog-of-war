@@ -203,7 +203,7 @@ def _cry(game, a):
             o.morale = max(0.0, o.morale - (0.6 if worst < 0.3 else 0.3))
     # the medic answers; a mate beside him says something
     for o in near:
-        if not o.active or o.downed or o is a or o.is_player:
+        if not o.active or o.downed or o is a or o.is_player or o.z != a.z:
             continue
         if o.role == "medic":
             if say(game, o, "medic_coming", "shout", gap=12, her=a.female):
@@ -277,7 +277,7 @@ def _fight_talk(game, sq):
 def _steady(game, frightened, men):
     """A steadier man beside him talks him down (a little of his nerve, lent)."""
     for o in men:
-        if o is not frightened and o.morale > 45 and _near(o, frightened, 2):
+        if o is not frightened and o.z == frightened.z and o.morale > 45 and _near(o, frightened, 2):
             from .skills import level
             if say(game, o, "steady", "talk", gap=6):
                 frightened.morale = min(100.0, frightened.morale + 5 + level(o, "leadership"))
@@ -294,7 +294,7 @@ def _quiet_life(game, sq):
     if comrades.ENABLED and rng.random() < 0.5 and comrades.quiet_hour(game, sq, men):
         return                          # (one of them saw to the man beside him instead)
     a = rng.choice(men)
-    mates = [m for m in men if m is not a and _near(a, m, 3)]
+    mates = [m for m in men if m is not a and m.z == a.z and _near(a, m, 3)]
     lf = life(a)
     options = []
     cig = a.find(lambda i: i.t.tool == "cigarettes" and i.uses > 0)

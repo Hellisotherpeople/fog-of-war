@@ -438,7 +438,10 @@ class SkySeaState:
             for n in ss.news[-2:]:
                 self.game.msg(n, "radio")
             ss.news = []
-            if ss.over or self.game.game_over:
+            sunk_aboard = (ss.player_ship is not None and not ss.player_ship.alive)
+            if ss.over or self.game.game_over or sunk_aboard:
+                if sunk_aboard:
+                    ss.station = "deck"
                 if self.app.states and self.app.states[-1] is self:
                     self.app.pop()               # (not if the game-over screen has already replaced us)
                 self.play._skysea_pushed = False

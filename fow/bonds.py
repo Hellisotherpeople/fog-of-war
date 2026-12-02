@@ -25,7 +25,7 @@ def remember(game, sq, dead) -> None:
     if game.map is not None and game.map.in_bounds(dead.x, dead.y):
         mem["graves"].append((dead.x, dead.y, dead.name))
         mem["graves"] = mem["graves"][-8:]
-    sq.morale = max(0.0, sq.morale - 3)
+    sq.add_morale(-3)
     # the closer they were, the worse it is
     from .people import buddy, call_name
     for m in sq.members:
@@ -53,7 +53,7 @@ def new_man(game, a, sq, why="replacement", green=True) -> None:
     if green:
         a.skill = max(0.3, a.skill * 0.62)
     a.morale = max(20.0, a.morale - (12 if green else 4))
-    sq.morale = max(0.0, sq.morale - 1.5)
+    sq.add_morale(-1.5)
     # the old hands look him over (kept distinct from their opinion of the player in m.ai["op"])
     old = [m for m in sq.members if m is not a and m.alive and m.ai.get("new_to_section") is None]
     from . import looks

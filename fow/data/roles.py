@@ -44,6 +44,14 @@ ROLES = {
                            "come and go; you run the place."),
     "officer": dict(name="Platoon officer", desc="Commands the platoon. Can call the guns."),
     "sniper": dict(name="Sniper", desc="Patient, hated, hunted by both sides."),
+    "commando": dict(name="Commando / Raider", desc="Picked for raids, coastal landings and close-quarter work "
+                     "behind the wire. Knife, sub-machine gun, and a satchel of explosive."),
+    "scout": dict(name="Recon scout", desc="Long-range reconnaissance and forward observation: light kit, good "
+                  "glasses, a compass, and the nerve to lie still twenty yards from a sentry."),
+    "paratrooper": dict(name="Paratrooper", desc="Dropped behind the enemy line with everything you own strapped "
+                        "to your leg: jump smock, fighting knife, and no way back except forward."),
+    "saboteur": dict(name="Saboteur (SOE / OSS)", desc="Dropped into the dark with plastic explosive, wirecutters, "
+                     "forged papers and a suppressed weapon. Blow the target and vanish before the searchlights swing."),
     "engineer": dict(name="Combat engineer", desc="Demolitions, field construction, wire, mines and bunkers."),
     "seabee": dict(name="Naval construction battalion engineer", desc="Shore construction, workshops and field fortifications."),
     "mortarman": dict(name="Mortarman", desc="Lobs bombs at things you can't see."),
@@ -103,7 +111,8 @@ ROLES = {
 #   0 private .. 2 corporal, 3-7 sergeants to sergeant major, 8-9 lieutenants, 10 captain, 11 major ...
 ROLE_GRADES = {
     "rifleman": (0, 2), "smg_gunner": (0, 3), "lmg_gunner": (1, 3), "lmg_assistant": (0, 2), "at_soldier": (0, 3),
-    "medic": (0, 5), "radioman": (0, 4), "sniper": (0, 5), "engineer": (0, 4), "seabee": (0, 4), "mortarman": (0, 4),
+    "medic": (0, 5), "radioman": (0, 4), "sniper": (0, 5), "commando": (0, 11), "scout": (0, 6),
+    "paratrooper": (0, 11), "saboteur": (0, 11), "engineer": (0, 4), "seabee": (0, 4), "mortarman": (0, 4),
     "artilleryman": (0, 4),
     "hmg_gunner": (1, 4), "hmg_assistant": (0, 2), "flamethrower": (0, 3), "volkssturm": (0, 3),
     "tank_crew": (0, 12), "squad_leader": (2, 4), "platoon_sergeant": (4, 5), "first_sergeant": (6, 6),
@@ -135,6 +144,8 @@ def service_of(role) -> str:
 
 COMMAND_ROLE_LIST = ["company_commander", "battalion_commander", "regiment_commander", "brigade_commander",
                      "division_commander", "corps_commander", "army_commander", "army_group_commander"]
+
+SPECIAL_ROLE_LIST = ["commando", "scout", "paratrooper", "saboteur"]
 
 PLAYER_ROLE_WEIGHTS = {
     "rifleman": 34, "lmg_gunner": 7, "lmg_assistant": 5, "smg_gunner": 7, "squad_leader": 6,
@@ -531,6 +542,81 @@ def build_kit(rng: random.Random, nation: str, year: float, role: str, *, para: 
         add("bandage", 6)
         add("tourniquet", 2)
         add("watch")
+    elif role == "commando":
+        wield = pick(rng, nation, year, ("smg", "assault", "carbine", "rifle"))
+        add_ammo(wield, rng.uniform(5, 8))
+        p = pick(rng, nation, year, "pistol")
+        if p and rng.random() < 0.7:
+            add(p)
+            add_ammo(p, 2)
+        knife = {"usa": "trench_knife", "germany": "kampfmesser", "ussr": "nr40"}.get(nation, "fs_knife")
+        add(knife if knife in ITEMS else "fs_knife")
+        add(pick_explosive(rng, nation, year, ("satchel",)), rng.randint(1, 2))
+        add("wirecutters")
+        add("compass")
+        add("watch")
+        add("morphine")
+        add(pick_grenade(rng, nation, year, ("smoke", "wp")))
+        grenades = rng.randint(2, 4)
+    elif role == "scout":
+        wield = pick(rng, nation, year, ("carbine", "smg", "rifle"))
+        add_ammo(wield, rng.uniform(4, 7))
+        knife = {"usa": "trench_knife", "germany": "kampfmesser", "ussr": "nr40"}.get(nation, "fs_knife")
+        add(knife if knife in ITEMS else "fs_knife")
+        add("binoculars")
+        add("compass")
+        add("map")
+        add("watch")
+        add(pick_grenade(rng, nation, year, ("smoke",)))
+        if not winter:
+            camo = {"uk": "ghillie", "canada": "ghillie", "australia": "ghillie", "newzealand": "ghillie",
+                    "usa": "ghillie" if rng.random() < 0.5 else None, "ussr": "maskhalat", "germany": "tarnjacke",
+                    "japan": "foliage_cape", "finland": "maskhalat", "italy": None}.get(nation)
+            if camo:
+                add(camo)
+        else:
+            add("snow_smock")
+        grenades = rng.randint(1, 2)
+    elif role == "paratrooper":
+        para = True
+        if nation == "germany" and year >= 1943.5 and "fg42" in ITEMS and rng.random() < 0.35:
+            wield = "fg42"
+        elif nation == "usa" and "m1_carbine" in ITEMS and rng.random() < 0.45:
+            wield = "m1_carbine"
+        else:
+            wield = pick(rng, nation, year, ("smg", "assault", "carbine", "rifle"))
+        add_ammo(wield, rng.uniform(5, 8))
+        knife = {"usa": "trench_knife", "germany": "kampfmesser", "ussr": "nr40"}.get(nation, "fs_knife")
+        add(knife if knife in ITEMS else "fs_knife")
+        add("compass")
+        add("watch")
+        add(pick_grenade(rng, nation, year, ("gammon", "at")))
+        add(pick_grenade(rng, nation, year, ("smoke",)))
+        grenades = rng.randint(2, 4)
+    elif role == "saboteur":
+        if "sten_mk2s" in ITEMS and (nation in COMMONWEALTH or nation in ("usa", "france", "poland")) and year >= 1942.5:
+            wield = "sten_mk2s"
+        else:
+            wield = pick(rng, nation, year, ("smg", "carbine", "pistol"))
+        add_ammo(wield, rng.uniform(4, 6))
+        if "welrod" in ITEMS and (nation in COMMONWEALTH or nation in ("usa", "france", "poland")) and year >= 1943:
+            add("welrod")
+            add_ammo("welrod", 2)
+        else:
+            p = pick(rng, nation, year, "pistol")
+            if p and p != wield:
+                add(p)
+                add_ammo(p, 2)
+        knife = {"usa": "trench_knife", "germany": "kampfmesser", "ussr": "nr40"}.get(nation, "fs_knife")
+        add(knife if knife in ITEMS else "fs_knife")
+        add(pick_explosive(rng, nation, year, ("satchel",)), 2)
+        add("wirecutters")
+        add("forged_papers")
+        add("silk_map")
+        add("compass")
+        add("watch")
+        add(pick_grenade(rng, nation, year, ("smoke",)))
+        grenades = rng.randint(1, 2)
     elif role == "sniper":
         wield = pick(rng, nation, year, ("sniper", "rifle"))
         add_ammo(wield, rng.uniform(6, 10))
@@ -749,13 +835,13 @@ def squad_template(rng: random.Random, nation: str, year: float, kind: str) -> l
         return ["squad_leader"] + ["volkssturm"] * rng.randint(5, 8)
     if kind == "recon":
         # a patrol: a few men, light, quiet
-        return ["squad_leader"] + rng.sample(["rifleman", "rifleman", "smg_gunner", "sniper"], rng.randint(2, 3))
+        return ["squad_leader", "scout"] + rng.sample(["scout", "rifleman", "smg_gunner", "sniper"], rng.randint(2, 3))
     if kind == "raid":
         # a trench raid or fighting patrol: close-quarter weapons, grenades, a sapper
-        return ["squad_leader"] + ["smg_gunner"] * rng.randint(2, 4) + ["engineer"] + ["rifleman"] * rng.randint(1, 2)
+        return ["squad_leader", "commando"] + ["smg_gunner"] * rng.randint(1, 3) + ["engineer"] + ["rifleman"] * rng.randint(1, 2)
     if kind == "commando":
-        return ["squad_leader"] + ["smg_gunner"] * rng.randint(2, 3) + ["engineer", "engineer"] + \
-            (["sniper"] if rng.random() < 0.5 else ["rifleman"])
+        return ["squad_leader", "commando", "commando", "scout", "saboteur"] + \
+            (["sniper"] if rng.random() < 0.5 else ["commando"])
     if kind == "partisan":
         return ["squad_leader"] + ["rifleman"] * rng.randint(3, 6) + (["smg_gunner"] if rng.random() < 0.6 else []) + \
             (["lmg_gunner"] if rng.random() < 0.3 else [])

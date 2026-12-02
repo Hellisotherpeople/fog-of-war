@@ -299,9 +299,8 @@ class Gen:
         cost[T.HARD[self.m.t] | ~T.WALK[self.m.t] & self.protected] += 80
         if self.__dict__.get("strand") is not None:
             cost[self.strand] += 80                       # (a spur goes round a landing beach, not along it)
-        path = tcod.path.path2d(cost, start_points=[start], end_points=[end], cardinal=2,
-                                diagonal=3)
-        pts = [tuple(p) for p in path]
+        from . import fastpath as _FP
+        pts = _FP.path2d(cost, start, end, cardinal=2, diagonal=3)
         rid = T.ID[key]
         for x, y in pts:
             for dx in range(width):
@@ -500,7 +499,8 @@ class Gen:
         elif max(bw, bh) >= 3.2 * min(bw, bh) and min(bw, bh) >= 4:
             shape = "long"
         mask = np.zeros((bw, bh), bool)
-        mask[:, :] = True
+        if shape in ("rect", "long"):
+            mask[:, :] = True
 
         def wing(ax, ay, aw, ah):
             mask[max(0, ax):min(bw, ax + aw), max(0, ay):min(bh, ay + ah)] = True
@@ -639,7 +639,8 @@ class Gen:
         self.m.buildings.append((x0, y0, bw, bh, style))
         self.m.__dict__.setdefault("storeys", {})[(x0, y0, bw, bh)] = storeys
         from .floors import build as _build_floors
-        _build_floors(self.m, (x0, y0, bw, bh), style, ruin, self.rng, storeys=storeys, furn=furn)
+        _build_floors(self.m, (x0, y0, bw, bh), style, ruin, self.rng, storeys=storeys, furn=furn,
+                      mask=mask, inner_mask=inner_mask)
         self.protected[x0 - 1:x0 + bw + 1, y0 - 1:y0 + bh + 1] = True
         return (x0, y0, bw, bh)
 
@@ -891,7 +892,11 @@ class Gen:
         """Row houses sharing walls around a courtyard."""
         m = self.m
         r = self.rng
-        depth = r.randint(5, 9)
+        bh_blk = by1 - by0
+        if bh_blk < 4:
+            return
+        max_d = max(4, (bh_blk - 2) // 2) if bh_blk >= 10 else bh_blk
+        depth = min(r.randint(5, 9), max_d)
         wid = T.ID[STYLE[style][0]]
         # courtyard fill
         m.t[bx0:bx1, by0:by1] = T.ID[self.key("ground2") if r.random() < 0.5 else "dirt"]
@@ -899,9 +904,14 @@ class Gen:
         for _ in range(r.randint(0, 2)):
             ax = r.randint(bx0 + 4, max(bx0 + 4, bx1 - 5))
             m.t[ax:ax + 2, by0:by1] = T.ID["dirt"]
-        # split frontage into houses along top and bottom
-        bd = depth + (1 if r.random() < 0.3 else 0)
-        for (yy, hh) in ((by0, depth), (by1 - bd, bd)):
+        # split frontage into houses along top and (when the block is deep enough) bottom
+        if bh_blk >= 10:
+            bd = min(depth + (1 if r.random() < 0.3 else 0), bh_blk - depth)
+            rows = ((by0, depth), (by1 - bd, bd))
+        else:
+            bd = 0
+            rows = ((by0, depth),)
+        for (yy, hh) in rows:
             x = bx0
             while x < bx1 - 3:
                 wdt = min(r.randint(5, 9), bx1 - x)

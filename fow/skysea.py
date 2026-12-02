@@ -58,7 +58,7 @@ def _land_is_counters(g):
     from its men until the window is put away (the next strategic tick does it), and a loss taken off a counter
     before then is forgotten: so put it away now, and the dormant sections take the loss."""
     land = g.__dict__.get("landscape")
-    if land is not None and land.frame is not None and g.__dict__.get("domain") == "aboard":
+    if land is not None and land.frame is not None and g.__dict__.get("domain") in ("aboard", "air", "sea"):
         land.suspend(g)
 
 
@@ -1099,7 +1099,7 @@ class SkySea:
             tgts = [e for e in self.ships if e.alive and e.side != s.side and e.cls in ("ap", "lst", "cv", "cve", "bb",
                                                                                       "ca", "cl")]
             esc = [e for e in self.ships if e.alive and e.side != s.side and e.cls in ("dd", "de")]
-            if esc and min(math.hypot(e.x - s.x, e.y - s.y) for e in esc) < 6 and s.depth < 2:
+            if esc and min(math.hypot(e.x - s.x, e.y - s.y) for e in esc) < 6:
                 s.depth = 2                        # go deep, go quiet
                 s.order_kn = 2
             elif tgts:

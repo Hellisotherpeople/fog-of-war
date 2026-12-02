@@ -176,8 +176,8 @@ class SideBrain:
     # ------------------------------------------------------------ maps
     def base_cost(self) -> np.ndarray:
         m = self.game.map
-        known = [(x, y) for (x, y), mn in m.mines.items() if self.side in mn.known]
-        key = (id(m), m.__dict__.get("walk_version", m.version), len(known))
+        known = frozenset((x, y) for (x, y), mn in m.mines.items() if self.side in mn.known)
+        key = (id(m), m.__dict__.get("walk_version", m.version), known)
         cached = self.__dict__.get("_cost_cache")
         if cached is not None and cached[0] == key:
             return cached[1]
@@ -411,7 +411,7 @@ class SideBrain:
         goals[max(0, o.x - r):o.x + r + 1, max(0, o.y - r):o.y + r + 1] = True
         goals &= self.cost > 0
         if not goals.any():
-            goals[o.x, o.y] = True
+            goals[max(0, min(m.w - 1, o.x)), max(0, min(m.h - 1, o.y))] = True
         cost = self.exp_cost if covered else self.cost
         if covered and o.owner != self.side:
             cost = cost + self._open_ground(o)
@@ -544,7 +544,7 @@ class SideBrain:
         self.veh_maps[key] = c
         return c
 
-    def vehicle_map(self, tx, ty, crush, wheeled, radius=2, wide=False, exact=False) -> np.ndarray:
+    def vehicle_map(self, tx, ty, crush, wheeled, radius=2, wide=False, exact=False) -> np.ndarray | None:
         key = ("vm_exact", tx, ty, crush, wheeled, wide, radius) if exact else \
               ("vm", tx // 3, ty // 3, crush, wheeled, wide, radius)
         mp = self.veh_maps.get(key)
@@ -600,9 +600,10 @@ class SideBrain:
 
     # ------------------------------------------------------------ queries
     def exposure_at(self, x, y) -> float:
-        if self.exposure is None:
+        ex = self.exposure
+        if ex is None or not (0 <= x < ex.shape[0] and 0 <= y < ex.shape[1]):
             return 0.0
-        return float(self.exposure[x, y])
+        return float(ex[x, y])
 
     def nearest_contacts(self, x, y, n=5, max_age=30, sounds=False):
         cs = self.live_contacts(max_age, sounds)

@@ -175,8 +175,9 @@ def act(game, a, visible):
                 goal = p["point"]
             else:
                 truck = next((v for v in game.vehicles if v.active and v.side == a.side
-                              and (v.x, v.y) == goal and v.ai.get("material_cargo", 0) >= amount), None)
+                              and (v.x, v.y) == goal and v.ai.get("material_cargo", 0) > 0), None)
                 if truck:
+                    amount = min(amount, truck.ai["material_cargo"])
                     truck.ai["material_cargo"] -= amount
                 elif not take(game.sector_for(a), a.side, "materials", amount):
                     return _wait(game, sq, p, "waiting for material stores")
@@ -250,7 +251,10 @@ def act(game, a, visible):
 
 
 def tick(game):
-    # Carriers killed en route lose their load. It never appears at the building site.
+    # Carriers killed, mounted, or without tools lose their load so it cannot deadlock collection.
+    for a in game.actors:
+        if a.ai.get("works_cargo") and (not a.active or a.vehicle is not None or not tools(a)):
+            a.ai.pop("works_cargo", None)
     for p in projects(game):
         p["carried"] = sum(a.ai["works_cargo"]["amount"] for a in game.actors if a.active and
                            a.ai.get("works_cargo", {}).get("project") == p["id"])

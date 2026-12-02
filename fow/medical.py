@@ -68,7 +68,7 @@ def triage(b) -> int:
     if b.bleed_rate() >= 4 or any(w.arterial and not w.tourniquet for w in b.wounds) or \
             b.__dict__.get("shock", 0) >= 100 or b.blood < 2700:
         return 0
-    if b.blood < 3600 or b.__dict__.get("shock", 0) >= 60 or any(w.arterial and not w.tourniquet
+    if b.blood < 3600 or b.__dict__.get("shock", 0) >= 60 or any(w.arterial and w.tourniquet
                                                                 for w in b.wounds):
         return 1
     if missing_hp(b) > 20 or b.infection() > 45:
@@ -133,10 +133,10 @@ def _first_aid(game, medic, patient, item=None):
     dressing = medic.medical("pressure") or medic.medical("bandage")
     if w is not None:
         limb = w.part not in ("head", "torso")
-        if limb and w.arterial and w.tourniquet is False:
+        if limb and (w.arterial or w.bleed > 6) and w.tourniquet is False:
             if medic.medical("tourniquet"):
                 return A.treat(game, medic, patient, medic.medical("tourniquet"))
-            if medic.medical("pressure"):
+            if w.arterial and medic.medical("pressure"):
                 return A.treat(game, medic, patient, medic.medical("pressure"))
         if w.burn and medic.medical("burn"):
             dressing = medic.medical("burn")
@@ -231,7 +231,7 @@ def _first_aid(game, medic, patient, item=None):
                      "good")
         return 300
     # 5. stitch what can be stitched
-    worst = min((p for p in PARTS if 0 < b.hp[p] < b.max[p] * 0.7), key=lambda p: b.hp[p] / b.max[p], default=None)
+    worst = min((p for p in PARTS if 0 < b.hp[p] < int(b.max[p] * 0.7)), key=lambda p: b.hp[p] / b.max[p], default=None)
     if worst is not None and (kit is not None or medic.medical("bandage")):
         gain = min(int(b.max[worst] * 0.2), int(b.max[worst] * 0.7) - b.hp[worst])
         if gain > 0:
@@ -264,7 +264,7 @@ def can_help(game, medic, patient) -> bool:
             return True
         candidates = [w] if s >= MEDIC else b.wounds
         if medic.medical("tourniquet") and any(w.part not in ("head", "torso") and
-                not w.bandaged and not w.tourniquet and w.bleed > 5 for w in candidates):
+                not w.bandaged and not w.tourniquet and (w.arterial or w.bleed > 6) for w in candidates):
             return True
     if s >= MEDIC:
         if b.blood < 3800 and medic.medical("plasma"):
@@ -300,15 +300,17 @@ def aid_posts(game, side):
     m = game.map
     recs = getattr(m, "gen_positions", None) or []
     cache = game.__dict__.get("_aid_posts")
-    key = (game.turn, side, len(recs))
-    if cache is not None and cache[0] == key:
-        return cache[1]
+    key = (game.turn, len(recs))
+    if not isinstance(cache, dict) or cache.get("_key") != key:
+        cache = game.__dict__["_aid_posts"] = {"_key": key}
+    if side in cache:
+        return cache[side]
     out = []
     for rec in recs:
         if not rec.get("destroyed") and (rec.get("kind") == "hospital" or
                                          rec.get("kind") == "aid" and rec.get("side") == side):
             out.append((rec["x"], rec["y"], rec["rect"]))
-    game.__dict__["_aid_posts"] = (key, out)
+    cache[side] = out
     return out
 
 
@@ -320,6 +322,8 @@ def nearest_aid(game, a):
 
 
 def at_aid_post(game, a) -> bool:
+    if getattr(a, "z", 0) != 0:
+        return False
     for x, y, (rx, ry, rw, rh) in aid_posts(game, a.side):
         if rx <= a.x < rx + rw and ry <= a.y < ry + rh:
             return True
@@ -422,12 +426,9 @@ def finish_surgery(game, surgeon, patient):
                 b.max[p] = max(1, b.max[p])
         elif b.hp[p] < b.max[p] * 0.5:
             b.hp[p] = int(b.max[p] * 0.5)
-    b.wounds = [w for w in b.wounds if w.part in lost]
-    for w in b.wounds:
-        w.bleed = 0.0
-        w.necrosis = False
-        w.infection = 0.0
-        w.bandaged = True
+    b.wounds = []
+    for lp in lost:
+        b.__dict__.get("splint_turn", {}).pop(lp, None)
     patient.ai["amputated"] = sorted(set(getattr(b, "amputated", ())) | set(lost))
     b.amputated = set(patient.ai["amputated"])                   # (a stump is healed, not a wound to operate on)
     if b.blood < 4200:
@@ -446,18 +447,27 @@ def finish_surgery(game, surgeon, patient):
 def recover(game, a, turns):
     """Mending over time: fast on a cot after surgery, slow at the aid station, very slow in the line."""
     b = a.body
-    if b.dead or b.bleed_rate() > 0.05:
+    if b.dead:
         return
     if a.ai.get("surgery") is not None:
         return
-    if missing_hp(b) == 0 and b.blood >= BLOOD_MAX:
-        return
-    amputated = set(a.ai.get("amputated", []))
     from .sustain import take
     attended = at_aid_post(game, a)
     supplied = attended and take(game.sector_for(a), a.side, "medical", .02 * turns / 30)
+    if supplied and b.bleed_rate() > 0.0:
+        # At a supplied aid post, orderlies re-dress and staunch residual oozing so patients actually mend
+        for w in b.wounds:
+            if w.bleed > 0.0:
+                w.bleed = max(0.0, w.bleed - 0.5)
+                w.bandaged = True
+    if b.bleed_rate() > 0.05:
+        return
+    if missing_hp(b) == 0 and b.blood >= BLOOD_MAX and not b.wounds and not b.sepsis and \
+            not b.__dict__.get("splint_turn") and a.ai.get("recovering") is None:
+        return
+    amputated = set(a.ai.get("amputated", []))
     resting = game.turn - a.moved_turn > 30 and a.suppression < 5
-    care = (1.0 / 120 if a.ai.get("recovering") is not None else 1.0 / 300) if supplied else \
+    care = (1.0 / 120 if a.ai.get("recovering") is not None else 1.0 / 240) if supplied else \
         1.0 / 2000 if resting else 1.0 / 6000
     needs = a.ai.get("needs", {})
     care *= max(.15, 1 - needs.get("infection", 0) / 110) * \
@@ -473,9 +483,9 @@ def recover(game, a, turns):
             b.hp[p] = min(b.max[p], b.hp[p] + whole)
     if supplied:
         for w in b.wounds:
-            w.infection = max(0.0, getattr(w, "infection", 0.0) - turns * 0.03)
-            if w.necrosis and w.part not in ("head", "torso"):
-                pass
+            w.infection = max(0.0, getattr(w, "infection", 0.0) - turns * 0.04)
+            if w.fracture and not b.splinted_at(w.part):
+                b.__dict__.setdefault("splint_turn", {})[w.part] = game.turn + 360
         if b.sepsis and b.infection() < 45:
             b.sepsis = False
         for part, until in list(b.__dict__.get("splint_turn", {}).items()):
@@ -486,7 +496,7 @@ def recover(game, a, turns):
                 b.splint_turn.pop(part, None)
                 b.pain = max(0.0, b.pain - 8)
         if b.blood < BLOOD_MAX:
-            b.heal_blood(turns * 0.6)
+            b.heal_blood(turns * 1.2)
     if a.ai.get("recovering") is not None and missing_hp(b) <= sum(b.max.values()) * 0.1:
         a.ai.pop("recovering", None)
 

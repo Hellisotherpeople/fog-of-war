@@ -12,6 +12,8 @@ for the interface, and `cells` gives the same sheet a character at a time where 
 """
 from __future__ import annotations
 
+from typing import Any
+
 import math
 
 import numpy as np
@@ -40,7 +42,21 @@ SHEETS: dict = {}                 # token -> Sheet, for the painter to find (the
 
 
 class Sheet:
-    pass
+    x0: float
+    y0: float
+    tiles: float
+    step: float
+    nx: int
+    ny: int
+    views: dict
+    keys: set
+    known: Any
+    side: str
+    img: Any
+    outline: Any
+    items: list
+    kind: str
+    focus: Any
 
 
 def player_world(game):
@@ -353,7 +369,7 @@ def paint(c, arg):
     if sh is None:
         return
     W, H = c.W, c.H
-    base = Image.fromarray(np.ascontiguousarray(np.transpose(sh.img, (1, 0, 2))), "RGB").resize((W, H), Image.BILINEAR)
+    base = Image.fromarray(np.ascontiguousarray(np.transpose(sh.img, (1, 0, 2))), "RGB").resize((W, H), Image.Resampling.BILINEAR)
     c.img.paste(base.convert("RGBA"))
     d = ImageDraw.Draw(c.img, "RGBA")
     k = W / float(sh.tiles)                # pixels a tile
@@ -377,11 +393,11 @@ def paint(c, arg):
                 d.rectangle([x + ox - r * 0.5, y + oy - r * 0.4, x + ox + r * 0.5, y + oy + r * 0.4], fill=INK + (235,))
     if not sh.known.all():
         # (a road is not drawn off the edge of the sheet: the table shows through)
-        off = Image.fromarray((np.transpose(~sh.known) * 255).astype(np.uint8), "L").resize((W, H), Image.NEAREST)
+        off = Image.fromarray((np.transpose(~sh.known) * 255).astype(np.uint8), "L").resize((W, H), Image.Resampling.NEAREST)
         c.img.paste(Image.new("RGBA", (W, H), TABLE + (255,)), mask=off)
         d = ImageDraw.Draw(c.img, "RGBA")
     if sh.outline is not None and sh.outline.any():
-        o = Image.fromarray((np.transpose(sh.outline) * 255).astype(np.uint8), "L").resize((W, H), Image.BILINEAR)
+        o = Image.fromarray((np.transpose(sh.outline) * 255).astype(np.uint8), "L").resize((W, H), Image.Resampling.BILINEAR)
         ink = Image.new("RGBA", (W, H), (250, 226, 120, 255))
         c.img.paste(ink, mask=o.point(lambda v: 255 if v > 60 else 0))
         d = ImageDraw.Draw(c.img, "RGBA")

@@ -24,6 +24,8 @@ PASS_TIME = 60.0                  # man-seconds a round: out of its packing tube
 STOW_TIME = 8.0                   # but the one man inside can stow no faster than a round in eight seconds
 CRATE_ROUNDS = 10                 # rounds in a crate of shells
 TRUCK_CARGO = 160                 # rounds on an ammunition truck
+TRUCK_FUEL = 350.0                # fuel percentage points on a fuel bowser (3.5 full tanks)
+FUEL_RATE = 2.5                   # fuel% pumped per 5s slice per hand (capped at 3 hands)
 RIDERS = 6                        # infantry who can ride on a tank's hull
 
 
@@ -45,6 +47,24 @@ def low_on_ammo(v) -> bool:
     ap, he, mg = full_load(v)
     tot = ap + he
     return bool((tot and v.ap + v.he < tot * 0.5) or (mg and v.mg_ammo < mg * 0.3))
+
+
+def fuel_short(v) -> float:
+    if v.vt.static or "wagon" in v.vid:
+        return 0.0
+    return max(0.0, 100.0 - float(v.ai.get("fuel", 100.0)))
+
+
+def flame_short(v) -> int:
+    if v.mount is None or not v.mount.flame:
+        return 0
+    return max(0, 80 - int(v.ai.get("flame_fuel", 80)))
+
+
+def low_on_fuel(v) -> bool:
+    if v.vt.static or "wagon" in v.vid:
+        return False
+    return float(v.ai.get("fuel", 100.0)) < 35.0 or flame_short(v) > 40
 
 
 # the jobs: (part, man-seconds, does it need fitters?, the words).  "track" is a thrown or broken track the
@@ -110,6 +130,8 @@ def needs_words(v) -> list[str]:
         out.append("shells")
     if mg_short(v) > full_load(v)[2] * 0.4:
         out.append("belts for the machine guns")
+    if low_on_fuel(v):
+        out.append("fuel")
     for job, done in (v.ai.get("maint") or {}).items():
         if job in JOBS and done >= JOBS[job][1]:
             out.append("spare parts")            # the work's done; the parts haven't come
@@ -118,6 +140,10 @@ def needs_words(v) -> list[str]:
 
 def is_supply_truck(v) -> bool:
     return v.vt.vtype == "truck" and (v.ai.get("cargo", 0) > 0 or v.ai.get("belt_cargo", 0) > 0) and not v.dead
+
+
+def is_fuel_truck(v) -> bool:
+    return v.vt.vtype == "truck" and float(v.ai.get("fuel_cargo", 0.0)) > 0.5 and not v.dead
 
 
 def seed_belts(t) -> int:
@@ -167,7 +193,7 @@ def needy(game) -> list:
     if c is not None and c[0] > game.turn - STEP:
         return c[1]
     out = [v for v in game.vehicles if not v.dead and not v.abandoned and v.crew > 0 and
-           ("track" in repairs(v) or v.ai.get("rearming")) and quiet(game, v)]
+           ("track" in repairs(v) or v.ai.get("rearming") or v.ai.get("refueling")) and quiet(game, v)]
     game.__dict__["_needy"] = (game.turn, out)
     return out
 
@@ -263,6 +289,27 @@ def source(game, v):
     return None
 
 
+def fuel_source(game, v):
+    """Where fuel can come from: ('truck', truck), ('depot', None), ('can', (x, y, item)) or None."""
+    for t in game.vehicles:
+        if t is not v and t.side == v.side and is_fuel_truck(t) and v.near(t.x, t.y) <= 8:
+            return "truck", t
+    m = game.map
+    from . import tiles as T
+    x0, x1 = max(0, v.x - 6), min(m.w, v.x + 7)
+    y0, y1 = max(0, v.y - 6), min(m.h, v.y + 7)
+    if (m.t[x0:x1, y0:y1] == T.ID["fuel_drums"]).any() and _own_ground(game, v):
+        return "depot", None
+    if at_motor_pool(game, v):
+        return "depot", None
+    for dx in range(-2, 3):
+        for dy in range(-2, 3):
+            for it in m.items_at(v.x + dx, v.y + dy):
+                if it.functional and it.t.tool == "fuel":
+                    return "can", (v.x + dx, v.y + dy, it)
+    return None
+
+
 def _own_ground(game, v) -> bool:
     return game.sector_for(v).control == v.side or any(r.get("kind") == "depot" and r.get("side") == v.side
                                                 for r in getattr(game.map, "gen_positions", None) or [])
@@ -289,6 +336,7 @@ def tick(game):
         try:
             _repair(game, v)
             _rearm(game, v)
+            _refuel(game, v)
             _seek_repair(game, v)
             _seek_supply(game, v)
         except Exception:
@@ -304,6 +352,16 @@ def tick(game):
         from .constants import SIDES
         for side in SIDES:
             call_truck(game, side)
+    if (game.turn // STEP) % 60 == 45:
+        from .constants import SIDES
+        for side in SIDES:
+            call_fuel_truck(game, side)
+    elif (game.turn // STEP) % 12 == 6:          # urgent check every minute for dry or nearly dry tanks
+        from .constants import SIDES
+        for side in SIDES:
+            if any(v.side == side and not v.dead and not v.abandoned and not v.vt.static and
+                   "wagon" not in v.vid and float(v.ai.get("fuel", 100.0)) < 15.0 for v in game.vehicles):
+                call_fuel_truck(game, side)
 
 
 def _repair(game, v):
@@ -455,6 +513,62 @@ def _rearm(game, v):
         _tell(game, v, f"The {v.vt.name}'s racks are full again.", "good")
 
 
+def _refuel(game, v):
+    short = fuel_short(v)
+    fshort = flame_short(v)
+    if short <= 0.5 and fshort <= 0:
+        v.ai.pop("refueling", None)
+        return
+    if not quiet(game, v):
+        return
+    src = fuel_source(game, v)
+    if src is None:
+        return
+    kind, s = src
+    hands = min(3, max(1, v.crew) + len(helpers(game, v)))
+    if not v.ai.get("refueling"):
+        v.ai["refueling"] = True
+        where = {"truck": "the fuel truck", "depot": "the fuel drums", "can": "the jerricans"}[kind]
+        _tell(game, v, f"The {v.vt.name}'s crew run the hose over from {where}.")
+    pump = min(short, FUEL_RATE * hands)
+    got = 0.0
+    if pump > 0:
+        if kind == "truck":
+            got = min(pump, float(s.ai.get("fuel_cargo", 0.0)))
+            s.ai["fuel_cargo"] = max(0.0, float(s.ai.get("fuel_cargo", 0.0)) - got)
+            s.ai["fuel_delivered"] = float(s.ai.get("fuel_delivered", 0.0)) + got
+        elif kind == "depot":
+            from .sustain import stores, take
+            sec = game.sector_for(v)
+            avail = float(stores(sec, v.side)["fuel"]) * 5.0
+            got = min(pump, avail)
+            if got > 0:
+                take(sec, v.side, "fuel", got / 5.0)
+        elif kind == "can":
+            x, y, it = s
+            got = min(short, 25.0 * it.condition)
+            if it.count > 1:
+                it.count -= 1
+            else:
+                game.map.remove_item(x, y, it)
+        if got > 0:
+            v.ai["fuel"] = min(100.0, float(v.ai.get("fuel", 100.0)) + got)
+    if fshort > 0 and kind in ("truck", "depot"):
+        fadd = min(fshort, 10 * hands)
+        if kind == "truck":
+            cost = fadd * 0.4
+            if float(s.ai.get("fuel_cargo", 0.0)) >= cost:
+                s.ai["fuel_cargo"] = max(0.0, float(s.ai.get("fuel_cargo", 0.0)) - cost)
+                v.ai["flame_fuel"] = min(80, int(v.ai.get("flame_fuel", 80)) + fadd)
+        else:
+            from .sustain import take
+            if take(game.sector_for(v), v.side, "fuel", fadd * 0.08):
+                v.ai["flame_fuel"] = min(80, int(v.ai.get("flame_fuel", 80)) + fadd)
+    if fuel_short(v) <= 0.5 and flame_short(v) <= 0:
+        v.ai.pop("refueling", None)
+        _tell(game, v, f"The {v.vt.name}'s fuel tanks are topped up.", "good")
+
+
 def _load_rounds(v, n):
     """Into the racks, armour-piercing and high explosive in proportion to what's missing."""
     ap, he, _ = full_load(v)
@@ -595,27 +709,33 @@ def _seek_repair(game, v):
 
 
 def _seek_supply(game, v):
-    """An AI vehicle low on rounds, and a truck about: it goes to the truck when things are quiet."""
-    if v.player_crewed or v.vt.static or not v.vt.speed or not v.tracks or not v.engine:
+    """An AI vehicle low on rounds or fuel, and a truck about: it goes to the truck when things are quiet."""
+    if v.player_crewed or v.vt.static or not v.vt.speed or not v.tracks or not v.engine or not v.mobile:
         return
     if v.ai.get("to_repair") is not None and not at_motor_pool(game, v):
         return                                     # (the works come first: it's going to the shop)
     sq = v.squad
     if sq is None or sq.player_led or getattr(sq.order, "src", "ai") == "player":
         return
-    if not low_on_ammo(v) or not quiet(game, v) or source(game, v) is not None:
-        if sq.order.kind == "resupply" and v.ai.get("to_truck") and not low_on_ammo(v):
+    want_fuel = low_on_fuel(v) and fuel_source(game, v) is None
+    want_ammo = low_on_ammo(v) and source(game, v) is None
+    if (not want_fuel and not want_ammo) or not quiet(game, v):
+        if sq.order.kind == "resupply" and v.ai.get("to_truck") and not low_on_ammo(v) and not low_on_fuel(v):
             v.ai.pop("to_truck", None)
             from .ai import Order
             sq.order = Order("hold", target=(v.x, v.y), issued=game.turn)
         return
     from .ai import Order
-    trucks = [t for t in game.vehicles if t.side == v.side and is_supply_truck(t)]
+    trucks = []
+    if want_fuel:
+        trucks = [t for t in game.vehicles if t is not v and t.side == v.side and is_fuel_truck(t)]
+    if not trucks and want_ammo:
+        trucks = [t for t in game.vehicles if t is not v and t.side == v.side and is_supply_truck(t)]
     t = min(trucks, key=lambda t: abs(t.x - v.x) + abs(t.y - v.y)) if trucks else None
     if t is None or abs(t.x - v.x) + abs(t.y - v.y) > 160:
         if sq.order.kind == "resupply" and v.ai.get("to_truck") is not None:
             # the truck she was going to is burning or gone and there is no other: she doesn't sit on the
-            # order waiting for it.  Back to holding where she is, short of rounds, till one comes up.
+            # order waiting for it.  Back to holding where she is, short of supplies, till one comes up.
             v.ai.pop("to_truck", None)
             sq.order = Order("hold", target=(v.x, v.y), issued=game.turn)
         return
@@ -628,20 +748,25 @@ def _seek_supply(game, v):
     v.ai["to_truck"] = t.id
 
 
-# ============================================================================ the ammunition trucks
+# ============================================================================ the supply trucks (ammo & fuel)
+def _truck_on_way(game, t, kind) -> bool:
+    run = t.ai.get("supply_run")
+    if not run:
+        return False
+    rk = run.get("kind", "ammo")
+    if rk != kind:
+        return False
+    lp = t.ai.get("run_pos")
+    if lp is None or (lp[0], lp[1]) != (t.x, t.y):
+        t.ai["run_pos"] = lp = (t.x, t.y, game.turn)
+    return game.turn - lp[2] < 600            # (a truck that hasn't moved in ten minutes isn't coming)
+
+
 def call_truck(game, side, target=None, why=None) -> str | None:
     """A truck of shells (and a couple of fitters) up from the rear to where the vehicles are.  Returns a
     line to say, or None if none can come."""
-    def on_its_way(t):
-        run = t.ai.get("supply_run")
-        if not run:
-            return False
-        lp = t.ai.get("run_pos")
-        if lp is None or (lp[0], lp[1]) != (t.x, t.y):
-            t.ai["run_pos"] = lp = (t.x, t.y, game.turn)
-        return game.turn - lp[2] < 600            # (a truck that hasn't moved in ten minutes isn't coming)
-    if any(t.side == side and t.ai.get("supply_run") and on_its_way(t) for t in game.vehicles):
-        return "There's a truck up here already." if why else None
+    if any(t.side == side and _truck_on_way(game, t, "ammo") for t in game.vehicles):
+        return "There's an ammunition truck up here already." if why else None
     if target is None:
         low = [v for v in game.vehicles if v.side == side and not v.dead and not v.abandoned and
                (v.vt.ap or v.vt.he or v.vt.mgs) and (low_on_ammo(v) or repairs(v))]
@@ -678,14 +803,58 @@ def call_truck(game, side, target=None, why=None) -> str | None:
     take(game.sector, side, "materials", materials)
     t.ai.update(cargo=load, belt_cargo=max(200, load // 3), parts_cargo=parts, material_cargo=materials,
                 delivered=0, fitters=True,
-                supply_run=dict(until=game.turn + 3600, target=tuple(target), edge=edge))
+                supply_run=dict(kind="ammo", until=game.turn + 3600, target=tuple(target), edge=edge))
     if why or (game.player is not None and game.player.side == side and game.player.vehicle is not None):
         game.msg("Radio: 'Ammunition truck on its way up to you - fitters aboard.'", "radio")
     return "An ammunition truck is on its way up."
 
 
+def call_fuel_truck(game, side, target=None, why=None) -> str | None:
+    """A fuel bowser up from the rear to top up tanks and vehicles running dry.  Returns a line to say, or
+    None if none can come."""
+    if any(t.side == side and _truck_on_way(game, t, "fuel") for t in game.vehicles):
+        return "There's a fuel truck up here already." if why else None
+    if target is None:
+        low = [v for v in game.vehicles if v.side == side and not v.dead and not v.abandoned and
+               not v.vt.static and v.vt.vtype != "truck" and low_on_fuel(v)]
+        if not low:
+            return None
+        # prioritize the driest vehicle (especially an immobilized tank out of fuel)
+        low.sort(key=lambda v: float(v.ai.get("fuel", 100.0)))
+        target = (low[0].x, low[0].y)
+    from .logistics import sector_supply
+    if sector_supply(game, side) < 0.3:
+        return "Nothing's getting through - we're cut off." if why else None
+    edge = game.home_edge(side)
+    if edge is None:
+        return "No road back to the rear from here." if why else None
+    from .sustain import stores, take
+    if float(stores(game.sector, side)["fuel"]) < 2.0:
+        return "The petrol dump is dry. We need a delivery first." if why else None
+    from .ai import Order
+    from .spawn import arrival_point, make_vehicle_squad, pick_nation
+    x, y = arrival_point(game, edge, game.rng, depth=(2, 6))
+    sq = make_vehicle_squad(game, side, pick_nation(game, side), "truck", x, y, 1,
+                            Order("move", target=tuple(target), radius=4, issued=game.turn), edge=edge)
+    if sq is None:
+        return "No fuel trucks to send." if why else None
+    sq.no_count = True
+    sq.kind = "supply"
+    sq.name = "fuel truck"
+    t = sq.vehicles[0]
+    t.crew = max(1, t.vt.crew)
+    t.abandoned = False
+    load = min(TRUCK_FUEL, float(stores(game.sector, side)["fuel"]) * 5.0)
+    take(game.sector, side, "fuel", load / 5.0)
+    t.ai.update(fuel_cargo=load, fuel_delivered=0.0,
+                supply_run=dict(kind="fuel", until=game.turn + 3600, target=tuple(target), edge=edge))
+    if why or (game.player is not None and game.player.side == side and game.player.vehicle is not None):
+        game.msg("Radio: 'Fuel bowser on its way up to you.'", "radio")
+    return "A fuel truck is on its way up."
+
+
 def _trucks(game):
-    """Trucks on a supply run follow their vehicles, and go back when they're empty or it's late."""
+    """Trucks on a supply run (ammo or fuel) follow their vehicles, and go back when empty or late."""
     from .ai import Order
     for t in list(game.vehicles):
         run = t.ai.get("supply_run")
@@ -693,10 +862,16 @@ def _trucks(game):
             continue
         sq = t.squad
         home = run.get("edge")
-        busy = any(v is not t and v.side == t.side and v.active and repairs(v) and v.near(t.x, t.y) <= 8
-                   for v in game.vehicles)
-        done = (t.ai.get("cargo", 0) <= 0 and t.ai.get("belt_cargo", 0) <= 0 and t.ai.get("parts_cargo", 0) <= 0 and
-                t.ai.get("material_cargo", 0) <= 0) or (game.turn > run["until"] and not busy)
+        is_fuel = run.get("kind") == "fuel"
+        if is_fuel:
+            busy = any(v is not t and v.side == t.side and not v.dead and not v.abandoned and
+                       v.ai.get("refueling") and v.near(t.x, t.y) <= 8 for v in game.vehicles)
+            done = float(t.ai.get("fuel_cargo", 0.0)) <= 0.5 or (game.turn > run["until"] and not busy)
+        else:
+            busy = any(v is not t and v.side == t.side and v.active and repairs(v) and v.near(t.x, t.y) <= 8
+                       for v in game.vehicles)
+            done = (t.ai.get("cargo", 0) <= 0 and t.ai.get("belt_cargo", 0) <= 0 and t.ai.get("parts_cargo", 0) <= 0 and
+                    t.ai.get("material_cargo", 0) <= 0) or (game.turn > run["until"] and not busy)
         if done and not run.get("going"):
             run["going"] = True
             if home and sq is not None:
@@ -708,10 +883,18 @@ def _trucks(game):
                 _gone(game, t)
             continue
         # keep up with the vehicles it came for
-        low = [v for v in game.vehicles if v.side == t.side and v is not t and not v.dead and not v.abandoned
-               and (low_on_ammo(v) or shells_short(v) > 0 or repairs(v)) and v.vt.vtype != "truck"]
+        if is_fuel:
+            low = [v for v in game.vehicles if v.side == t.side and v is not t and not v.dead and not v.abandoned
+                   and not v.vt.static and v.vt.vtype != "truck" and (low_on_fuel(v) or fuel_short(v) > 15)]
+        else:
+            low = [v for v in game.vehicles if v.side == t.side and v is not t and not v.dead and not v.abandoned
+                   and (low_on_ammo(v) or shells_short(v) > 0 or repairs(v)) and v.vt.vtype != "truck"]
         if low and sq is not None and (game.turn // STEP) % 6 == 0:      # (twice a minute)
-            c = min(low, key=lambda v: abs(v.x - t.x) + abs(v.y - t.y))
+            if is_fuel:
+                c = min(low, key=lambda v: (0 if float(v.ai.get("fuel", 100.0)) < 15 else 1,
+                                            abs(v.x - t.x) + abs(v.y - t.y)))
+            else:
+                c = min(low, key=lambda v: abs(v.x - t.x) + abs(v.y - t.y))
             if abs(c.x - t.x) + abs(c.y - t.y) > 6:
                 sq.order = Order("move", target=(c.x, c.y), radius=4, issued=game.turn)
                 sq.arrived = False
@@ -740,11 +923,13 @@ def _gone(game, t):
         ammo_left = t.ai.get("cargo", 0) / 4 + t.ai.get("belt_cargo", 0) / 250
         if ammo_left > 0:
             deliver(sec, t.side, "ammo", ammo_left)
+        if float(t.ai.get("fuel_cargo", 0.0)) > 0:
+            deliver(sec, t.side, "fuel", float(t.ai["fuel_cargo"]) / 5.0)
         if t.ai.get("parts_cargo", 0) > 0:
             deliver(sec, t.side, "parts", t.ai["parts_cargo"])
         if t.ai.get("material_cargo", 0) > 0:
             deliver(sec, t.side, "materials", t.ai["material_cargo"])
-        for k in ("cargo", "belt_cargo", "parts_cargo", "material_cargo"):
+        for k in ("cargo", "belt_cargo", "fuel_cargo", "parts_cargo", "material_cargo"):
             t.ai[k] = 0
     try:
         game.lift_vehicle(t)

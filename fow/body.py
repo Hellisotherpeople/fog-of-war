@@ -110,7 +110,7 @@ class Body:
         """Can't stand: crawl only."""
         hp = self.hp
         return hp["l_leg"] <= 0 or hp["r_leg"] <= 0 or self.pain - self.morphine >= 120 or self.blood < 3400 \
-            or self.__dict__.get("shock", 0.0) >= 100
+            or self.shock >= 100
 
     def bleed_rate(self) -> float:
         """ml a turn, as things stand: dressings count until they soak through, and an artery needs more."""
@@ -237,9 +237,9 @@ class Body:
     def at_rest(self) -> bool:
         """Nothing for update() to do: no wound, drug, drink, daze or blackout, and blood enough to stay up.
         (The thousands of men outside the simulated circle are mostly like this, every second.)"""
-        return not (self.wounds or self.pain or self.morphine or self.alcohol or self.stunned or self.deaf or
-                    self.unconscious or self.burning or self.sepsis or self.__dict__.get("shock", 0.0) or
-                    self.__dict__.get("warm", 0)) and self.blood >= 3900
+        return (self.blood >= 3900 and not self.wounds and not self.pain and not self.unconscious
+                and not self.stunned and not self.shock and not self.burning and not self.morphine
+                and not self.alcohol and not self.deaf and not self.sepsis and not self.warm)
 
     def update(self, rng: random.Random, turn: int = 0) -> list[str]:
         """One turn of physiology.  Returns event keys."""
@@ -342,18 +342,42 @@ class Body:
         return ev
 
     # ------------------------------------------------------------ treatment
+    def _needs_dressing(self, w: Wound) -> bool:
+        if w.tourniquet:
+            return False
+        if not w.bandaged:
+            return True
+        now = self.__dict__.get("now", 0)
+        return (now - getattr(w, "dress_turn", -9999)) >= DRESS_WEAR
+
+    def _wound_bleed(self, w: Wound) -> float:
+        if w.tourniquet:
+            return 0.0
+        b = w.bleed + (6.0 if w.arterial else 0.0) + (0.4 if w.fracture else 0.0)
+        if w.bandaged:
+            now = self.__dict__.get("now", 0)
+            age = now - getattr(w, "dress_turn", -9999)
+            if age < DRESS_WEAR:
+                return 0.0
+            base = 0.05 if getattr(w, "pressure", False) else 0.2
+            b *= base + (1.0 - base) * min(1.0, (age - DRESS_WEAR) / 1200.0)
+        return b
+
     def worst_wound(self, bandageable_only=True):
-        ws = [w for w in self.wounds if not w.bandaged and not w.tourniquet]
+        if bandageable_only:
+            ws = [w for w in self.wounds if self._needs_dressing(w)]
+        else:
+            ws = list(self.wounds)
         return max(ws, key=lambda w: w.bleed + (6 if w.arterial else 0)) if ws else None
 
     def bleeding_wound(self, part: str | None = None):
-        ws = [w for w in self.wounds if not w.bandaged and not w.tourniquet and w.bleed > 0.2
+        ws = [w for w in self.wounds if self._needs_dressing(w) and (w.bleed > 0.2 or w.arterial)
               and (part is None or w.part == part)]
         return max(ws, key=lambda w: w.bleed + (6 if w.arterial else 0)) if ws else None
 
     def bandage(self, quality: float = 1.0, part: str | None = None, turn: int = 0,
                 pressure: bool = False, burn: bool = False) -> Wound | None:
-        ws = [w for w in self.wounds if not w.bandaged and not w.tourniquet and (part is None or w.part == part)]
+        ws = [w for w in self.wounds if self._needs_dressing(w) and (part is None or w.part == part)]
         if not ws:
             return None
         if burn:
@@ -425,7 +449,7 @@ class Body:
         return "badly hurt", (240, 60, 40)
 
     def part_bleeding(self, part: str) -> str:
-        b = sum(w.bleed for w in self.wounds if w.part == part and not w.bandaged and not w.tourniquet)
+        b = sum(self._wound_bleed(w) for w in self.wounds if w.part == part)
         if b <= 0.05:
             if any(w.part == part and w.tourniquet for w in self.wounds):
                 return "tourniquet"

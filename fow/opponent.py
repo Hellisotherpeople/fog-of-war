@@ -220,8 +220,8 @@ def net(game, side, text, important=False):
     heard = any(a.side == p.side and a.active and not a.downed and has_radio(a)
                 for a in game.near(p.x, p.y, 8))
     if heard and state(game, side).get("told_enemy", True):
-        game.msg(f"Enemy net: {text}", "radio")
         if side != p.side:
+            game.msg(f"Enemy net: {text}", "radio")
             low = text.lower()
             if "fire plan" in low:
                 learn(game, side, "tempo", "Pre-registered fire plan ordered before moving", "signals")
@@ -231,6 +231,8 @@ def net(game, side, text, important=False):
                 learn(game, side, "tempo", "Rotates and makes up battered sections promptly", "signals")
             elif "change of command" in low:
                 learn(game, side, "change", "Sector commander replaced", "signals")
+        else:
+            game.msg(f"Command net: {text}", "radio")
 
 
 def _rear(game, side):
@@ -256,7 +258,9 @@ def _enemy_objective(game, side):
     scored = []
     for i, ob in enumerate(objs):
         owner = objective_owner(game, side, i)
-        scored.append((0 if owner == enemy else 1 if owner is None else 2, i))
+        if owner == side:
+            continue
+        scored.append((0 if owner == enemy else 1, i))
     scored.sort()
     return objs[scored[0][1]] if scored else None
 

@@ -770,7 +770,8 @@ class Animator:
                 self.fx_seen.clear()
             for e in eff:
                 k = e.get("kind")
-                sig = (k, e.get("t"), e.get("x", e.get("x0")), e.get("y", e.get("y0")), e.get("x1"), e.get("y1"))
+                sig = (k, e.get("t"), e.get("x", e.get("x0")), e.get("y", e.get("y0")), e.get("x1"), e.get("y1"),
+                       tuple(e["pts"][0]) if e.get("pts") else None)
                 if sig in self.fx_seen:
                     continue
                 self.fx_seen.add(sig)
@@ -926,6 +927,8 @@ class Animator:
                 self.emit("splinter", wx, wy, seed, n=4 + r, delay=d)
         # how close was that to you?
         p = game.player
+        if p is None:
+            return
         px, py = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
         near = math.hypot(px - x, py - y)
         if near <= r + 7:

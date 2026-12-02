@@ -1087,3 +1087,67 @@ def plan(ps):
             return None
         return ("get a life ring", lambda: ps.start_travel(*_beside(g, *lr), then=use_now))
     return None
+
+
+def autopilot_step(ps) -> None:
+    """One tick of autopilot (A) aboard a ship: carry out your shipboard job, man your station, or stand watch."""
+    from . import actions as A, jobs
+    g = ps.game
+    p = g.player
+    ab = g.aboard
+    if ab is None or g.game_over or not p.alive:
+        return
+    # Advance an in-progress deck walk step by step
+    if ps.travel_path:
+        nx, ny = ps.travel_path.pop(0)
+        dx, dy = nx - p.x, ny - p.y
+        if abs(dx) <= 1 and abs(dy) <= 1 and (dx or dy):
+            c = A.move(g, p, dx, dy)
+            if c:
+                p.moves -= c
+                g.player_done()
+            else:
+                ps.travel_path = None
+                ps.travel_then = None
+        else:
+            ps.travel_path = None
+        if not ps.travel_path and ps.travel_then:
+            fn = ps.travel_then
+            ps.travel_then = None
+            ps.__dict__["_auto_act"] = True
+            try:
+                fn()
+            finally:
+                ps.__dict__.pop("_auto_act", None)
+        g.player_fov()
+        ps.check_over()
+        return
+    pl = plan(ps)
+    if pl is not None:
+        jobs.card(g, "orders", pl[0][0].upper() + pl[0][1:])
+        ps.__dict__["_auto_act"] = True
+        try:
+            pl[1]()
+        finally:
+            ps.__dict__.pop("_auto_act", None)
+        if not ps.travel_path:
+            g.world_turn()
+        g.player_fov()
+        ps.check_over()
+        return
+    # At station or off-watch with no pending task: let the watch pass cleanly
+    if quiet(g):
+        ab["sleeping"] = not on_watch(g) and ab["condition"] != "GQ"
+        lbl = ("At your battle station" if ab["condition"] == "GQ" else
+               "Standing watch at your station" if on_watch(g) else
+               "Off watch — resting while the ship steams on")
+        jobs.card(g, "hold", lbl)
+        fast_step(g, 30)
+        ab["sleeping"] = False
+    else:
+        jobs.card(g, "hold", "Standing by at your station")
+        g.world_turn()
+    g.update_orders()
+    g.player_fov()
+    ps.check_over()
+

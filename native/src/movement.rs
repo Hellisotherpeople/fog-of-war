@@ -27,13 +27,7 @@ fn sample_into(
         Ok(())
     } else {
         let mut a = field.extract::<PyRefMut<'_, DistanceField>>()?;
-        for i in 0..n {
-            if !valid[i] {
-                continue;
-            }
-            let (x, y) = points[i];
-            out[i] = a.sample(x, y)? as f64;
-        }
+        a.sample_box(points, valid, n, out)?;
         Ok(())
     }
 }

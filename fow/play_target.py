@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 import time
 
+from typing import TYPE_CHECKING, Callable
+
 import tcod.event as E
 
 from . import actions as A
@@ -13,15 +15,89 @@ from .constants import UI_DIM
 from .render import Popup
 from .senses import player_can_see_actor
 
+if TYPE_CHECKING:
+    from .entities import Actor, Item, Vehicle
+    from .game import Game
+    from .render import Camera
+    from .ui import App
+
+
+TARGET_SORT_MODES = ("threat", "closest", "easiest", "wounded", "officers", "vehicles")
+TARGET_SORT_LABEL = {
+    "threat": "most dangerous",
+    "closest": "nearest",
+    "easiest": "best shot",
+    "wounded": "wounded",
+    "officers": "leaders/spec",
+    "vehicles": "vehicles",
+}
+
 
 class PlayTargetMixin:
     """Cursor and targeting modes extracted from PlayState."""
+    if TYPE_CHECKING:
+        app: App
+        game: Game
+        cam: Camera
+        mode: str
+        cursor: tuple[int, int] | None
+        pending: dict[str, object] | None
+        look_t: float
+        popups: list[Popup]
+        def act(self, cost: int | None) -> bool: ...
+        def view_z_now(self) -> int: ...
+        def shift_view_z(self, dz: int, announce: bool = True) -> None: ...
+        def reset_view_z(self) -> None: ...
+        def start_travel(self, tx: int, ty: int, then: object = None, stop_short: int = 0, allow_unsafe: bool = False) -> bool: ...
+        def push_popup(self, pop: Popup) -> None: ...
+        def open_popup(self, pop: Popup, callback: Callable[..., object], cancel: Callable[..., object] | None = None) -> None: ...
+        def _screen_anchor(self) -> tuple[int, int]: ...
+        def stop_auto(self, msg: str | None = None) -> None: ...
+        def park_view(self) -> None: ...
+        def recenter(self) -> None: ...
+        def pan(self, dx_tiles: float, dy_tiles: float) -> None: ...
+        def zoom(self, steps: int, at_mouse: bool = True) -> None: ...
+        def cycle_mode(self) -> None: ...
+        def cmd_help(self) -> None: ...
+        def cmd_reload(self) -> object: ...
+        def _view_size(self, con: object = None) -> tuple[int, int]: ...
+        def _view_tiles(self, gfx: object) -> tuple[int, int]: ...
+        def _fire_mission_round(self) -> object: ...
+        def _crew_fire(self, v: Vehicle, x: int, y: int, mg: bool) -> object: ...
+        def order_plan(self, pend: object = None, cursor: tuple[int, int] | None = None) -> object: ...
+        def _order_plan_key(self, key: object) -> bool: ...
+        def _order_plan_step(self, cursor: tuple[int, int]) -> None: ...
+        def _order_plan_commit(self, cursor: tuple[int, int]) -> None: ...
+        def _order_plan_back(self) -> None: ...
+        def describe_tile(self, x: int, y: int) -> str: ...
+        def _nearby_key(self, key: object) -> None: ...
+        def _open_orders_menu(self) -> None: ...
+        def _open_command_menu(self) -> None: ...
+        def _mark_spot(self, pos: tuple[int, int], kind: str) -> None: ...
+        def _order_point_cb(self, cursor: tuple[int, int]) -> None: ...
+        def _vehicle_fire_warn(self, v: Vehicle, tx: int, ty: int) -> None: ...
 
     def enter_mode(self, mode, cursor, pending=None):
         self.mode = mode
         self.cursor = cursor
         self.pending = pending or {}
         self.look_t = time.monotonic()
+
+    def _cycle_target_sort(self):
+        st = getattr(self.app, "settings", None)
+        cur = (st.get("target_sort", "threat") if st is not None else "threat")
+        if cur not in TARGET_SORT_MODES:
+            cur = "threat"
+        nxt = TARGET_SORT_MODES[(TARGET_SORT_MODES.index(cur) + 1) % len(TARGET_SORT_MODES)]
+        if st is not None:
+            st["target_sort"] = nxt
+            st.save()
+        self.target_list = self.visible_targets()
+        self.target_idx = 0
+        if self.target_list:
+            t = self.target_list[0]
+            self.cursor = (t.x, t.y)
+        self.game.msg(f"Target sort: {TARGET_SORT_LABEL[nxt]}.", "info")
 
     def mode_key(self, key):
         from . import marks as MK
@@ -42,6 +118,11 @@ class PlayTargetMixin:
             return self.zoom(1)
         if key.char == "-":
             return self.zoom(-1)
+        if self.mode in ("look", "target", "throw") and key.char in ("]", "[", "<", ">"):
+            dz = 1 if key.char in ("]", "<") else -1
+            self.shift_view_z(dz, announce=False)
+            self.look_t = time.monotonic()
+            return
         if key.sym == E.KeySym.HOME:
             self.recenter()
             if self.cursor is not None:
@@ -51,6 +132,7 @@ class PlayTargetMixin:
         if key.sym == E.KeySym.ESCAPE:
             if self.mode == "look":
                 self.park_view()          # the view stays where you were looking (Home to come back)
+            self.view_z = None
             self.mode = "normal"
             self.cursor = None
             self.pending = None
@@ -76,6 +158,9 @@ class PlayTargetMixin:
         if key.sym == E.KeySym.TAB and self.mode == "target":
             self.cycle_target(-1 if key.shift else 1)
             return
+        if key.char == "s" and self.mode == "target":
+            self._cycle_target_sort()
+            return
         if key.char == "s" and self.mode == "order_target" and (self.pending or {}).get("kind") and \
                 self.order_plan() is not None and self.order_plan().get("kind") == "flank":
             pl = self.order_plan()
@@ -90,8 +175,26 @@ class PlayTargetMixin:
             self.cursor = tuple(props[i % len(props)])
             return
         if key.sym in (E.KeySym.RETURN, E.KeySym.KP_ENTER) or key.char in ("f", "t") and self.mode in ("target", "throw") \
+                or key.char in ("*", "w") and self.mode == "overwatch_target" \
                 or key.char == "." and self.mode != "look":
             return self.mode_confirm()
+        if key.char == "w" and self.mode == "target":
+            from . import overwatch as _OW
+            cur = self.cursor
+            pend = self.pending or {}
+            self.mode, self.cursor, self.pending = "normal", None, None
+            if cur is not None and _OW.set_watch(g, g.player, cur[0], cur[1],
+                                                 z=self.view_z_now() if hasattr(self, "view_z_now") else g.player.z,
+                                                 mg=bool(pend.get("mg"))):
+                return self.act(100)
+            return
+        if key.char == "S" and self.mode == "target":
+            cur = self.cursor
+            pend = self.pending or {}
+            self.mode, self.cursor, self.pending = "normal", None, None
+            if cur is not None:
+                return self.suppress_fire_at(cur[0], cur[1], pend)
+            return
         if key.char == "a" and self.mode == "target":
             return self.aim()
         if key.char == "A" and self.mode == "target":
@@ -99,7 +202,7 @@ class PlayTargetMixin:
         if key.char == "F" and self.mode == "target":
             self.cycle_mode()
             return
-        if key.char in ("%", "n") and self.mode == "target":
+        if key.char == "%" and self.mode == "target":
             self.app.show_numbers = not self.app.show_numbers
             return
         if key.char == "c" and self.mode == "throw":
@@ -113,6 +216,7 @@ class PlayTargetMixin:
             return
         if key.char in ("x", ";") and self.mode == "look":
             self.park_view()
+            self.view_z = None
             self.mode = "normal"
             self.cursor = None
 
@@ -176,6 +280,13 @@ class PlayTargetMixin:
                 cb(cursor)
         if mode == "flare_target":
             return self.act(A.fire_flare(g, g.player, cursor[0], cursor[1]))
+        if mode == "overwatch_target":
+            from . import overwatch as _OW
+            if _OW.set_watch(g, g.player, cursor[0], cursor[1],
+                             z=self.view_z_now() if hasattr(self, "view_z_now") else g.player.z,
+                             mg=bool(pend.get("mg"))):
+                return self.act(100)
+            return
         if mode == "look":
             # Enter while looking: walk there (finding a way through what you haven't seen)
             self.mode = "normal"
@@ -186,12 +297,110 @@ class PlayTargetMixin:
         g = self.game
         p = g.player
         m = g.map
+        from .senses import los_clear
+        st = getattr(self.app, "settings", None) or {}
+        mode = st.get("target_sort", "threat")
+        if mode not in TARGET_SORT_MODES:
+            mode = "threat"
+        los_first = bool(st.get("target_los_first", True))
+        downed_last = bool(st.get("target_ignore_downed", True))
         ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
+        pz = 0 if p.vehicle is not None else p.z
+        high = p.vehicle is not None
         ts = [a for a in g.actors if a.side != p.side and not a.ai.get("civilian") and a.alive and a.state == "ok" and a.vehicle is None
               and player_can_see_actor(g, a)]
         ts += [v for v in g.vehicles if v.side != p.side and not v.dead
                and any(m.in_bounds(cx, cy) and m.visible[cx, cy] for cx, cy in v.cells())]
-        ts.sort(key=lambda e: (1 if getattr(e, "downed", False) else 0, (e.x - ox) ** 2 + (e.y - oy) ** 2))
+        pw = p.weapon if p.vehicle is None else None
+        can_at = p.vehicle is not None or (pw is not None and pw.t.cat in ("at_launcher", "at_disposable", "at_rifle"))
+        fired_on = p.ai.get("fired_on")
+        fo_pos = (fired_on[0], fired_on[1]) if (fired_on and g.turn - fired_on[2] <= 20) else None
+
+        def _threat_score(e, d2):
+            d = math.sqrt(d2)
+            is_v = getattr(e, "vt", None) is not None
+            if is_v:
+                sc = 40.0 + (28.0 if e.vt.main else 12.0) + (20.0 if can_at else -25.0)
+                if getattr(e, "abandoned", False):
+                    sc -= 50.0
+                return sc - d * 0.45
+            sc = 25.0
+            w = getattr(e, "weapon", None)
+            cat = w.t.cat if (w is not None and w.t.kind == "gun") else ""
+            if cat in ("hmg", "lmg"):
+                sc += 34.0
+            elif cat in ("sniper", "at_launcher", "at_disposable", "flamethrower"):
+                sc += 30.0
+            elif cat == "smg":
+                sc += 22.0 if d < 16 else 10.0
+            elif cat in ("rifle", "assault", "carbine"):
+                sc += 14.0
+            elif cat == "pistol":
+                sc += 6.0
+            else:
+                sc -= 10.0
+            if fo_pos is not None and math.hypot(e.x - fo_pos[0], e.y - fo_pos[1]) <= 4.0:
+                sc += 28.0                                  # shooting at us right now
+            if getattr(e, "fired_turn", -999) >= g.turn - 4:
+                sc += 12.0
+            if getattr(e, "suppression", 0) > 65:
+                sc -= 10.0
+            return sc - d * 0.65
+
+        def _officer_score(e, d2):
+            if getattr(e, "vt", None) is not None:
+                return 5.0 - math.sqrt(d2) * 0.1
+            role = getattr(e, "role", "")
+            pri = {"officer": 90, "nco": 72, "radioman": 68, "sniper": 65,
+                   "hmg_gunner": 62, "lmg_gunner": 58, "at_soldier": 55,
+                   "flamethrower": 54, "mortarman": 50, "medic": 35}.get(role, 20)
+            if getattr(e, "squad", None) is not None and e.squad.leader is e:
+                pri += 15
+            return pri - math.sqrt(d2) * 0.4
+
+        def _wounded_score(e, d2):
+            if getattr(e, "vt", None) is not None:
+                hp_frac = max(0.0, min(1.0, e.hp / max(1.0, float(e.vt.hp))))
+                return (1.0 - hp_frac) * 100.0 - math.sqrt(d2) * 0.3
+            b = e.body
+            worst = min(b.hp[k] / max(1.0, b.max[k]) for k in b.hp)
+            hurt = (1.0 - worst) * 85.0 + min(40.0, b.bleed_rate() * 40.0) + getattr(e, "suppression", 0) * 0.25
+            return hurt - math.sqrt(d2) * 0.3
+
+        def _easiest_score(e, d2):
+            if p.vehicle is None and pw is not None and pw.t.kind == "gun":
+                if getattr(e, "vt", None) is not None:
+                    return (0.65 if can_at else 0.08) - math.sqrt(d2) * 0.005
+                try:
+                    return estimate_hit(g, p, pw, e)
+                except Exception:
+                    pass
+            return 1.0 / (1.0 + math.sqrt(d2))
+
+        def _sort_key(e):
+            is_v = getattr(e, "vt", None) is not None
+            d2 = (e.x - ox) ** 2 + (e.y - oy) ** 2
+            downed = 1 if (downed_last and getattr(e, "downed", False)) else 0
+            if los_first:
+                clear = 0 if los_clear(g, ox, oy, e.x, e.y, high=high or is_v,
+                                       z0=pz, z1=0 if is_v else getattr(e, "z", 0)) else 1
+            else:
+                clear = 0
+            if mode == "closest":
+                return (downed, clear, d2)
+            if mode == "threat":
+                return (downed, clear, -_threat_score(e, d2), d2)
+            if mode == "easiest":
+                return (downed, clear, -_easiest_score(e, d2), d2)
+            if mode == "wounded":
+                return (downed, clear, -_wounded_score(e, d2), d2)
+            if mode == "officers":
+                return (downed, clear, -_officer_score(e, d2), d2)
+            if mode == "vehicles":
+                return (downed, clear, 0 if is_v else 1, -_threat_score(e, d2), d2)
+            return (downed, clear, d2)
+
+        ts.sort(key=_sort_key)
         return ts
 
     def captive_blocks(self, what="that"):
@@ -262,15 +471,45 @@ class PlayTargetMixin:
             cur = (t.x, t.y)
         else:
             ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
-            cur = (ox, oy)
+            # Snap to nearest recent last-seen ghost within reach so players can immediately suppress it
+            from . import tactical_preview as _TP
+            max_r = (p.vehicle.mount.rng if (p.vehicle is not None and p.vehicle.mount is not None) else
+                     (p.weapon.t.rng * 1.5 if (p.weapon is not None and p.weapon.t.kind == "gun") else 40))
+            ghosts = [gh for gh in _TP.last_seen_ghosts(g) if math.hypot(gh["x"] - ox, gh["y"] - oy) <= max_r]
+            if ghosts:
+                ghosts.sort(key=lambda gh: (gh["age"] // 15, (gh["x"] - ox) ** 2 + (gh["y"] - oy) ** 2))
+                cur = (ghosts[0]["x"], ghosts[0]["y"])
+                g.msg(f"No enemy in sight — cursor on last-seen {ghosts[0]['label']} ({ghosts[0]['age']}s ago). S: suppress.", "info")
+            else:
+                cur = (ox, oy)
         self.enter_mode("target", cur, {"mg": mg})
 
     def cycle_target(self, d):
-        if not self.target_list:
-            self.target_list = self.visible_targets()
-        if not self.target_list:
+        fresh = self.visible_targets()
+        if not fresh:
+            # No live targets: cycle recent last-seen enemy ghosts
+            g = self.game
+            p = g.player
+            ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
+            from . import tactical_preview as _TP
+            ghosts = _TP.last_seen_ghosts(g)
+            if not ghosts:
+                self.target_list = []
+                return
+            ghosts.sort(key=lambda gh: ((gh["x"] - ox) ** 2 + (gh["y"] - oy) ** 2, gh["age"]))
+            pts = [(gh["x"], gh["y"]) for gh in ghosts]
+            if self.cursor in pts:
+                idx = (pts.index(self.cursor) + d) % len(pts)
+            else:
+                idx = 0 if d >= 0 else len(pts) - 1
+            self.cursor = pts[idx]
             return
-        self.target_idx = (self.target_idx + d) % len(self.target_list)
+        cur = self.target_list[self.target_idx] if self.target_list and 0 <= self.target_idx < len(self.target_list) else None
+        self.target_list = fresh
+        if cur in fresh:
+            self.target_idx = (fresh.index(cur) + d) % len(fresh)
+        else:
+            self.target_idx = 0 if d >= 0 else len(fresh) - 1
         t = self.target_list[self.target_idx]
         self.cursor = (t.x, t.y)
 
@@ -291,7 +530,7 @@ class PlayTargetMixin:
             p.aim_target, p.aim_turns = (x, y), mx
             best = estimate_hit(g, p, w, tgt)
             p.aim_target, p.aim_turns = keep
-            t1 = aim_time(p, w.t) / spd
+            t1 = aim_time(p, w.t, game=g, tx=x, ty=y) / spd
             num = self.app.show_numbers
             out.append((f"{AIM_WORD[lvl].capitalize()} - f fires ({shot:.1f}s)", (200, 210, 170)))
             out.append((f"a: {AIM_WORD[lvl + 1]}" + (f" ~{int(nxt * 100)}%" if num else "") + f" (+{t1:.1f}s)",
@@ -327,7 +566,7 @@ class PlayTargetMixin:
             p.aim_target, p.aim_turns = cur, lvl + 1
             hp0 = sum(p.body.hp.values())
             sup0 = p.suppression
-            self.act(aim_time(p, w.t))
+            self.act(aim_time(p, w.t, game=g, tx=cur[0], ty=cur[1]))
             if not p.alive or not p.body.conscious:
                 return
             self.mode, self.cursor = "target", cur
@@ -356,24 +595,30 @@ class PlayTargetMixin:
         g = self.game
         p = g.player
         x, y = pos
+        vz = self.view_z_now() if hasattr(self, "view_z_now") else p.z
+        if vz != p.z:
+            av = g.actor_at(x, y, vz)
+            if av is not None and av is not p and av.alive and player_can_see_actor(g, av):
+                return av
         a = g.actor_at(x, y, p.z)
         if a is not None and a is not p and a.alive:
             return a
         # Check visible actors on other storeys (prefer hostile if someone is upstairs)
         up = [o for (ox, oy, oz), o in (getattr(g, "soldier_at_z", None) or {}).items()
-              if (ox, oy) == (x, y) and oz != p.z and o.alive and g.can_see_actor(o)]
+              if (ox, oy) == (x, y) and oz not in (p.z, vz) and o.alive and player_can_see_actor(g, o)]
         if up:
             hostile = [o for o in up if o.side != p.side]
             return hostile[0] if hostile else up[0]
-        if p.z != 0:
+        if p.z != 0 and vz != 0:
             a0 = g.soldier_at.get((x, y))
-            if a0 is not None and a0.alive and g.can_see_actor(a0):
+            if a0 is not None and a0.alive and player_can_see_actor(g, a0):
                 return a0
         return g.vehicle_at.get((x, y))
 
     def fire_at(self, x, y, pend):
         g = self.game
         p = g.player
+        p.ai.pop("overwatch", None)
         if p.vehicle is not None:
             v = p.vehicle
             if (x, y) in v.cells():
@@ -401,4 +646,34 @@ class PlayTargetMixin:
         if cost:
             if w.t.cat in ("lmg", "hmg") and p.stance != 2 and not p.deployed:
                 g.msg("Firing the gun from the hip, you spray rounds everywhere.", "info")
+            return self.act(cost)
+
+    def suppress_fire_at(self, x, y, pend):
+        """S while aiming: pour deliberate suppressing fire onto a tile (enemy, cover, smoke or ghost)."""
+        g = self.game
+        p = g.player
+        p.ai.pop("overwatch", None)
+        if p.vehicle is not None:
+            v = p.vehicle
+            if (x, y) in v.cells():
+                return
+            mg = bool(pend.get("mg"))
+            if not mg and v.mg_ammo > 0 and v.vt.mgs:
+                from . import crew as C
+                if C.can(v, "mg")[0]:
+                    mg = True
+            self._crew_fire(v, x, y, mg)
+            from .combat import suppress_zone
+            suppress_zone(g, v.x, v.y, x, y, 22.0 if mg else 28.0, v.side, exclude=v, radius=2, z=0)
+            return
+        if (x, y) == (p.x, p.y):
+            return
+        tgt = self._target_at((x, y))
+        if tgt is not None and getattr(tgt, "side", None) == p.side and not getattr(tgt, "dead", False):
+            g.msg("That's one of ours!", "warn")
+            return
+        cost = A.suppress_fire(g, p, x, y)
+        if cost:
+            place = g.map.describe(x, y) if g.map.in_bounds(x, y) else "that spot"
+            g.msg(f"You put suppressing fire into the {place}.", "info")
             return self.act(cost)

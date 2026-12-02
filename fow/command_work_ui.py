@@ -44,7 +44,8 @@ def appointment(ps, squads, formation=None):
     g = ps.game
     candidates = [a for a in g.actors if appointable(g, a) and g.command.authority(g, a.squad)[0]
                   and (g.can_see(a.x, a.y) or g.command.known_of(g, a.squad))]
-    candidates.sort(key=lambda a: (-a.rank, -a.skills.get("leadership", 0)))
+    from . import skills as _SK
+    candidates.sort(key=lambda a: (-a.rank, -_SK.level(a, "leadership")))
     opts = [(f"{a.full_name} - {a.role_name}, {a.squad.short or a.squad.name}", a.id, None, True)
             for a in candidates]
     if not opts:

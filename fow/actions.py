@@ -52,7 +52,7 @@ def climb(game, a, dz: int) -> int | None:
     z = a.z
     b = m.building_at(a.x, a.y, a.z)
     from . import floors as FLOORS
-    if a.vehicle is not None or a.carrying is not None:
+    if a.vehicle is not None:
         return None
     here = FLOORS.tile_at(m, a.x, a.y, z)
     at_stair = t == "stairs" or (here is not None and here.key == "stairwell")
@@ -65,13 +65,13 @@ def climb(game, a, dz: int) -> int | None:
             nz, dug = 0, True                     # the trapdoor went with the house: out where the floor has fallen in
         elif z >= 0 and at_stair and b is not None and z < b[1] - 1:
             nz = z + 1
-        elif z == 0 and t in ("window_broken", "window") and b is not None and b[1] > 1 and \
+        elif z == 0 and a.carrying is None and t in ("window_broken", "window") and b is not None and b[1] > 1 and \
                 FLOORS.walkable(m, a.x, a.y, 1):
             nz = 1
     else:
         if z > 0 and at_stair:
             nz = z - 1
-        elif z > 0 and here is not None and here.key in ("upper_window_broken", "upper_window"):
+        elif z > 0 and a.carrying is None and here is not None and here.key in ("upper_window_broken", "upper_window"):
             nz = 0
         elif z == 0 and t == "trapdoor" and FLOORS.tile_at(m, a.x, a.y, -1) is not None:
             nz = -1                               # (only where there is a cellar under it)
@@ -79,12 +79,17 @@ def climb(game, a, dz: int) -> int | None:
         return None
     dropped = z > 0 and nz == 0 and not at_stair
     o = game.actor_at(a.x, a.y, nz)
-    if o is not None and o is not a:
+    if o is not None and o is not a and o is not a.carrying:
         if a.is_player:
             game.msg("Somebody is standing in the way.", "info")
         return None                               # (one man to a tile, on every storey)
     game.pop_actor_at(a, a.x, a.y, z)
     a.z = nz
+    if a.carrying is not None and a.carrying.alive:
+        c = a.carrying
+        game.pop_actor_at(c, c.x, c.y, c.z)
+        c.x, c.y, c.z = a.x, a.y, nz
+        game.note_move(c)
     if dropped:
         a.stance = 2
         if a.is_player:
@@ -213,14 +218,18 @@ def move(game, a, dx: int, dy: int, allow_swap=True):
     a.ai.pop("stuck_in", None)
     if z != 0 and T.DEFS[tid].key == "floor_hole":
         FLOORS.fall(game, a)
+        if not a.alive:
+            return max(40, cost)
+        z = a.z
+        tid = int(m.t[a.x, a.y]) if z == 0 else tid
     # (a man who steps up to a smashed window stays in the room: going out over the sill is `climb`, and his choice)
     a.stats["distance"] += 1
     if a.carrying is not None:
         c = a.carrying
         if c.alive and max(abs(c.x - old[0]), abs(c.y - old[1])) > 2:
             put_down(game, a)                     # he isn't with you any more
-        elif c.alive and game.actor_at(c.x, c.y, z) is c and game.actor_at(*old, z) is None:
-            game.pop_actor_at(c, c.x, c.y, z)
+        elif c.alive and (game.actor_at(c.x, c.y, c.z) is c or (c.x, c.y) == old) and game.actor_at(*old, z) is None:
+            game.pop_actor_at(c, c.x, c.y, c.z)
             c.x, c.y = old
             c.z = z
             game.set_actor_at(c, old[0], old[1], z)
@@ -507,15 +516,15 @@ def _throw(game, a, item, tx, ty, cook=0):
             m.building_at(*land)[0] == m.building_at(a.x, a.y, a.z)[0]:
         if _FL.tile_at(m, land[0], land[1], a.z) is not None:
             lz = a.z
-    elif a.z == 0 and m.building_at(*land) is not None:
-        # Thrown from outside into an upper storey where an enemy is spotted (e.g. through an upper window)
+    elif a.z == 0 and m.building_at(a.x, a.y) is None and m.building_at(*land) is not None:
+        # Thrown from outside into a first-floor upper window where an enemy is spotted
         up_tgt = next((o for (ux, uy, uz), o in (getattr(game, "soldier_at_z", None) or {}).items()
-                       if uz > 0 and max(abs(ux - land[0]), abs(uy - land[1])) <= 1 and o.alive and o.side != a.side),
+                       if uz == 1 and max(abs(ux - land[0]), abs(uy - land[1])) <= 1 and o.alive and o.side != a.side),
                       None)
         if up_tgt is not None and game.actor_at(land[0], land[1], 0) is None:
             lz = up_tgt.z
     thrown.data = dict(thrown.data or {}, z=lz)
-    v = game.vehicle_at.get(land)
+    v = game.vehicle_at.get(land) if lz == 0 else None
     if v is not None and not v.dead and t.charge in ("magnetic", "bundle"):
         thrown.data["on_vehicle"] = v.id          # a magnetic charge thrown onto a hull goes off on it
         if a.is_player:
@@ -542,6 +551,8 @@ def _throw(game, a, item, tx, ty, cook=0):
         if not armed:
             thrown.data = dict(thrown.data or {}, dud=True)
         game.land_explosive(thrown, land[0], land[1], a, cook)
+    if a.is_player and t.gtype == "smoke" and game.__dict__.get("drill"):
+        game.stats["drill_smokes"] = game.stats.get("drill_smokes", 0) + 1
     a.fired_turn = game.turn
     return (220 if launch else 140) + access // 2
 
@@ -556,9 +567,9 @@ def place_charge(game, a, item, x, y) -> int | None:
     note(game, "charge", x, y, a.id)              # (for the screen only: anim.py)
     if a.is_player:
         a.ai["last_charge"] = game.turn
-    if a.z and game.map.building_at(a.x, a.y) is not None:
+    if a.z and game.map.building_at(a.x, a.y, a.z) is not None:
         placed.data = dict(placed.data or {}, z=a.z)
-    v = game.vehicle_at.get((x, y))
+    v = game.vehicle_at.get((x, y)) if a.z == 0 else None
     if v is not None:
         placed.data = dict(placed.data or {}, on_vehicle=v.id)
     pencil = next((i for i in a.inv if i.t.tool == "time_pencil"), None) if t.charge in (
@@ -591,10 +602,14 @@ def peek(game, a, dx, dy) -> int | None:
     x, y = a.x + dx, a.y + dy
     if (dx, dy) == (0, 0) or not m.in_bounds(x, y) or a.vehicle is not None:
         return None
-    if not m.see[x, y]:
-        return None                      # solid wall: nothing to lean into
-    if (x, y) in game.vehicle_at:
-        return None
+    if a.z != 0:
+        if not FLOORS.see_through(m, x, y, a.z):
+            return None
+    else:
+        if not m.see[x, y]:
+            return None                      # solid wall: nothing to lean into
+        if (x, y) in game.vehicle_at:
+            return None
     unpeek(game, a)
     a.peek = (dx, dy)
     game.peek_at = getattr(game, "peek_at", {})
@@ -616,9 +631,11 @@ def unpeek(game, a):
 class _Leaning:
     """Shoot or throw from where your head is, not from behind the wall."""
 
-    def __init__(self, a):
+    def __init__(self, a, game=None):
         self.a = a
+        self.game = game
         self.pk = a.peek
+        self.orig = (a.x, a.y)
 
     def __enter__(self):
         if self.pk:
@@ -629,6 +646,8 @@ class _Leaning:
         if self.pk:
             self.a.x -= self.pk[0]
             self.a.y -= self.pk[1]
+            if not self.a.alive and self.game is not None:
+                self.game.pop_actor_at(self.a, self.orig[0], self.orig[1], self.a.z)
 
 
 def pick_up(game, a, patient) -> int | None:
@@ -654,9 +673,8 @@ def put_down(game, a, spot=None):
     if c is None:
         return
     c.ai.pop("carried_by", None)
-    if spot is not None and c.alive and game.soldier_at.get(spot) is None:
-        if game.soldier_at.get((c.x, c.y)) is c:
-            del game.soldier_at[(c.x, c.y)]
+    if spot is not None and c.alive and game.actor_at(spot[0], spot[1], c.z) is None:
+        game.pop_actor_at(c, c.x, c.y, c.z)
         c.x, c.y = spot
     if c.alive and c.vehicle is None:
         game.set_actor_at(c)             # (a carried man keeps no tile of his own until he's put down)
@@ -701,8 +719,44 @@ def fire(game, a, tx, ty, target=None, area=False) -> int | None:
         return reload(game, a)
     if a.is_player:
         a.ai["last_shot"] = (tx, ty, game.turn)
-    with _Leaning(a):
+    with _Leaning(a, game):
         return fire_weapon(game, a, w, tx, ty, target, area=area)
+
+
+def suppress_fire(game, a, tx, ty) -> int | None:
+    """Deliberate suppressing fire onto a tile (window, hedge, smoke, last-seen spot)."""
+    w = a.weapon
+    if w is None or w.t.kind != "gun":
+        return None
+    if w.t.cat in ("mortar", "flamer", "at_launcher", "at_disposable"):
+        if a.is_player:
+            game.msg(f"You can't lay suppressing fire with a {w.t.name}.", "info")
+        return None
+    if a.ai.get("grapple") is not None and w.t.cat != "pistol":
+        from .melee import grappling
+        if grappling(game, a) is not None:
+            if a.is_player:
+                game.msg("You can't bring a long gun round with a man locked onto you. Fight - or tear free.", "warn")
+            return None
+    a.ai.pop("stuck_in", None)
+    face(a, tx)
+    if w.jammed:
+        return unjam(game, a)
+    if w.loaded <= 0:
+        return reload(game, a)
+    if a.is_player:
+        a.ai["last_shot"] = (tx, ty, game.turn)
+    auto = "auto" in (w.t.modes or ())
+    min_r = 0 if auto else (3 if w.t.shot_cost < 90 else 2)
+    smul = 1.65 if auto else 1.55
+    with _Leaning(a, game):
+        cost = fire_weapon(game, a, w, tx, ty, None, mode=("auto" if auto else None),
+                           area=True, suppress_mult=smul, min_rounds=min_r)
+    if cost:
+        from .combat import suppress_zone
+        amt = 22.0 if w.t.cat in ("lmg", "hmg") else (18.0 if auto else 14.0)
+        suppress_zone(game, a.x, a.y, tx, ty, amt, a.side, exclude=a, radius=2, z=getattr(a, "z", 0))
+    return cost
 
 
 # ====================================================================== items
@@ -822,7 +876,7 @@ def treat(game, medic, patient, item=None, part=None) -> int | None:
             burns = [w for w in b.wounds if w.burn and not w.bandaged]
             broken = [w for w in b.wounds if w.fracture and not b.splinted_at(w.part)]
             limbs = [w for w in b.wounds if w.part not in ("head", "torso") and not w.bandaged
-                     and (w.arterial or w.bleed > 8)]
+                     and (w.arterial or w.bleed > 6)]
             if limbs and medic.medical("tourniquet"):
                 item = medic.medical("tourniquet")
             elif burns and medic.medical("burn"):
@@ -877,6 +931,10 @@ def treat(game, medic, patient, item=None, part=None) -> int | None:
     elif med == "sulfa":
         if b.antisepsis(0.8, game.turn) == 0:
             return None
+        patient.ai["antiseptic_until"] = max(patient.ai.get("antiseptic_until", 0), game.turn + int(14400 * item.condition))
+        need = patient.ai.get("needs")
+        if isinstance(need, dict):
+            need["infection"] = max(0.0, need.get("infection", 0.0) * (1 - 0.55 * item.condition))
         _consume(medic, item)
         cost = 120
         game.msg_for(medic, patient, f"sprinkle{'s' if not medic.is_player else ''} sulfa powder on the wound", "good")
@@ -884,6 +942,10 @@ def treat(game, medic, patient, item=None, part=None) -> int | None:
         if b.antisepsis(1.6, game.turn) == 0 and b.infection() < 20:
             return None
         b.pain = max(0.0, b.pain - 4)
+        patient.ai["antiseptic_until"] = max(patient.ai.get("antiseptic_until", 0), game.turn + int(28800 * item.condition))
+        need = patient.ai.get("needs")
+        if isinstance(need, dict):
+            need["infection"] = max(0.0, need.get("infection", 0.0) * (1 - 0.8 * item.condition))
         _consume(medic, item)
         cost = 240
         game.msg_for(medic, patient, f"give{'s' if not medic.is_player else ''} {who} a shot of penicillin", "good")
@@ -915,7 +977,9 @@ def treat(game, medic, patient, item=None, part=None) -> int | None:
         cost = 600
         game.msg_for(medic, patient, f"rig{'s' if not medic.is_player else ''} a bottle of plasma for {who}", "good")
     if cost and med in ("bandage", "kit") and medic.is_player and game.__dict__.get("drill"):
-        game.stats["drill_bandages"] += 1
+        game.stats["drill_bandages"] = game.stats.get("drill_bandages", 0) + 1
+        if patient is not medic:
+            game.stats["drill_buddy"] = game.stats.get("drill_buddy", 0) + 1
     return cost
 
 
@@ -966,7 +1030,8 @@ def dig(game, a, kind="foxhole") -> int | None:
             game.msg("You pile sandbags into the window up to a firing slit. Better.", "good")
         return 300
     if kind == "sandbags":
-        if a.z or not T.WALK[tid] or m.tile(a.x, a.y).key in ("sandbags", "foxhole", "trench", "trench_snow"):
+        if a.z or not T.WALK[tid] or T.WATER[tid] or T.FLOOR[tid] or \
+                m.tile(a.x, a.y).key in ("sandbags", "foxhole", "trench", "trench_snow"):
             return None
         bag = a.has_tool("sandbags")
         if bag is None:
@@ -993,9 +1058,10 @@ def dig(game, a, kind="foxhole") -> int | None:
         a.dig_progress = 0
     rate = digging_rate(game, a) * (game.__dict__.get("_prefs") or {}).get("build_speed", 1.0)
     skill_use(game, a, "construction", .015)
+    old_prog = a.dig_progress
     a.dig_progress += rate
     a.ai["dig_work_until"] = game.turn + max(2, math.ceil(100 / max(1, a.speed(game.turn))))
-    if a.dig_progress % 10 == 0:
+    if int(old_prog // 10) != int(a.dig_progress // 10):
         game.emit_sound(a.x, a.y, 22, "digging", "digging", a.side, a)
     need = DIG_KIND.get(kind, 7200)
     if a.dig_progress >= need:
@@ -1043,7 +1109,9 @@ def pop_vehicle_smoke(game, v, threat=None) -> bool:
         sy = max(0, min(m.h - 1, int(round(v.y + dy / d * 3))))
     else:
         from .constants import OCTANT_VEC
-        fx, fy = OCTANT_VEC[int(getattr(v, "turret", v.facing)) % 8]
+        hdir = v.ai.get("hit_dir") if game.turn - v.ai.get("hit_turn", -999) <= 25 else None
+        facing = hdir if hdir is not None else getattr(v, "turret", v.facing)
+        fx, fy = OCTANT_VEC[int(facing) % 8]
         sx = max(0, min(m.w - 1, v.x + fx * 3))
         sy = max(0, min(m.h - 1, v.y + fy * 3))
     game.smoke_sources.append([sx, sy, 24, 1.9])
@@ -1182,8 +1250,12 @@ def displace_one_crew(game, v, keep=None) -> bool:
     man = make_soldier(game, v.nation, "tank_crew" if not v.vt.static else "at_soldier")
     man.side = v.side
     man.squad = v.squad
-    if v.squad is not None and man not in v.squad.members:
-        v.squad.members.append(man)
+    if v.squad is not None:
+        if man not in v.squad.members:
+            v.squad.members.append(man)
+        if v.active and v not in v.squad.vehicles:
+            v.squad.vehicles.append(v)
+        v.squad.gone = False
     place(game, man, spot[0], spot[1], 3)
     return True
 
@@ -1269,6 +1341,217 @@ def order_mount(game, leader, v, *, as_crew=False, radius=12, actor=None) -> tup
     return (boarded, coming)
 
 
+HOP_ON_SHOUT = {
+    "germany": "Aufsitzen! Kommt hoch!",
+    "ussr": "На броню! Давай!",
+    "france": "Montez! Allez!",
+    "italy": "Salite! Forza!",
+    "japan": "乗れ！急げ！",
+}
+
+RIDE_ACCEPT_WORDS = (
+    "Right behind you!",
+    "Save my boots — coming!",
+    "Move over, make room!",
+    "Good man — climbing up!",
+    "I'll take the lift!",
+)
+
+RIDE_DECLINE_WORDS = {
+    "too_hot": "Too hot to sit on that engine deck!",
+    "holding_ground": "We've got orders to hold this line!",
+    "wrong_way": "Wrong way for us, mate!",
+    "burning": "She's on fire — no thanks!",
+    "immobile": "She's not going anywhere!",
+    "damaged": "She's too shot up to ride!",
+    "busy": "Got my hands full here!",
+    "heavy_weapon": "Can't haul this up on the hull!",
+    "own_orders": "We've got our own job here!",
+}
+
+
+def _vehicle_heading_target(game, v):
+    """Where a vehicle is heading (its autopilot/squad target, else a point ahead along its facing)."""
+    ad = v.ai.get("auto_dest")
+    if isinstance(ad, dict) and ad.get("x") is not None and ad.get("y") is not None:
+        return (int(ad["x"]), int(ad["y"]))
+    if v.squad is not None and not v.player_crewed:
+        from .ai import order_target
+        t = order_target(game, v.squad)
+        if t is not None:
+            return t
+    from .footprint import FACING_VEC
+    fx, fy = FACING_VEC[v.facing % 8]
+    return (v.x + fx * 25, v.y + fy * 25)
+
+
+def evaluate_ride_invite(game, caller, v, a) -> tuple[bool, str]:
+    """Intelligent decision by a friendly soldier (even one you don't command) on whether to hop on `v`."""
+    if v.dead or v.side != a.side or not a.active or a.downed or a.vehicle is not None or a.z != 0:
+        return False, "busy"
+    if v.burning:
+        return False, "burning"
+    if v.vt.static or not v.mobile:
+        return False, "immobile"
+    if v.hp < v.vt.hp * 0.45:
+        return False, "damaged"
+    ai = a.ai
+    if ai.get("civilian") or a.carrying is not None or ai.get("litter") or ai.get("post") is not None or \
+            ai.get("to_aid") is not None or ai.get("escort") is not None or ai.get("escort_prisoner") is not None or \
+            ai.get("crew_for") is not None or ai.get("sleeping") is not None or a.role == "surgeon":
+        return False, "busy"
+    sq = a.squad
+    if sq is not None and sq.kind in ("aid", "staff", "supply", "rear"):
+        return False, "busy"
+    enclosed = v.vt.seats > 0
+    # Tactical safety: nobody climbs onto an exposed tank hull in the teeth of a close firefight
+    from .senses import update_actor_vision
+    vis = getattr(a, "_last_vis", None)
+    if vis is None:
+        vis = update_actor_vision(game, a)
+    near_enemy = min((math.hypot(e.x - a.x, e.y - a.y) for e in vis if getattr(e, "alive", True)), default=999.0)
+    if (not enclosed and (a.suppression > 50 or near_enemy < 16)) or \
+            (enclosed and (a.suppression > 70 or near_enemy < 10)):
+        return False, "too_hot"
+    # Direct subordinate of the caller (own squad or in your actual chain of command, not just higher rank)
+    sub = (sq is not None and sq is caller.squad and (sq.player_led or sq.leader is caller)) or \
+          (sq is not None and caller.is_player and game.command.in_chain(game, sq))
+    # Squad objective & directional alignment
+    sq_dest = None
+    if sq is not None:
+        from .ai import order_target
+        sq_dest = order_target(game, sq)
+    dist_obj = math.hypot(sq_dest[0] - a.x, sq_dest[1] - a.y) if sq_dest is not None else 0.0
+    # Holding ground already reached: stay in the foxholes unless commanded or wounded/retreating
+    holding = sq is not None and sq.order.kind in ("defend", "hold", "dig", "ambush") and \
+        (sq.arrived or (sq_dest is not None and dist_obj <= 12))
+    if holding and not sub and sq is not v.squad and not (sq.state in ("retreat", "rout")):
+        return False, "holding_ground"
+    # Direction check: is the vehicle heading roughly the same way as the soldier's objective?
+    v_dest = _vehicle_heading_target(game, v)
+    cos_sim = 0.0
+    if sq_dest is not None and dist_obj > 10 and v_dest is not None:
+        vx, vy = v_dest[0] - v.x, v_dest[1] - v.y
+        sx, sy = sq_dest[0] - a.x, sq_dest[1] - a.y
+        vm = math.hypot(vx, vy)
+        sm = math.hypot(sx, sy)
+        if vm > 2 and sm > 2:
+            cos_sim = (vx * sx + vy * sy) / (vm * sm)
+            if cos_sim < -0.25 and not sub and a.fatigue < 65:
+                return False, "wrong_way"
+    # Weighted willingness score
+    score = 0.0
+    if enclosed:
+        score += 2.0
+    if a.nation == "ussr":
+        score += 1.5                             # tankovy desant: Soviet infantry rode tank hulls as doctrine
+    if sub:
+        score += 3.0
+    if sq is v.squad:
+        score += 2.5
+    if sq_dest is not None:
+        if cos_sim >= 0.45:
+            score += 2.4 + (1.4 if dist_obj > 25 else 0.0)
+        elif cos_sim >= 0.0:
+            score += 0.9 + (0.8 if dist_obj > 30 else 0.0)
+        elif dist_obj > 25:
+            score += 0.3
+    else:
+        score += 1.1                             # unattached or moving loosely: happy for a ride
+    if sq is not None and sq.order.kind in ("attack", "assault", "move", "flank", "retreat"):
+        score += 0.9
+    if a.fatigue > 30 or a.stamina < 60:
+        score += 1.8
+    from .medical import missing_hp
+    if missing_hp(a.body) > 0:
+        score += 1.2
+    if a.role in ("smg_gunner", "rifleman", "engineer", "at_soldier", "commando", "paratrooper"):
+        score += 0.7
+    elif a.role in ("sniper", "scout", "saboteur"):
+        score -= 1.0
+    elif a.role in ("mortarman", "hmg_gunner"):
+        score -= 1.4
+    # Squad cohesion: if a mate is already riding or coming for this vehicle, pile on together
+    if sq is not None and any(m is not a and m.active and (m.vehicle is v or m.ai.get("mount_for") == v.id)
+                              for m in sq.members):
+        score += 2.4
+    if caller.rank > a.rank:
+        score += min(1.0, 0.25 * (caller.rank - a.rank))
+    if caller.is_player:
+        try:
+            from .people import opinion
+            op = opinion(game, a)
+            score += max(-1.0, min(1.2, op / 40.0))
+        except Exception:
+            pass
+    if sq is None or game.turn - sq.last_contact > 30:
+        score += 0.7
+    if score >= 1.5:
+        return True, "yes"
+    if a.role in ("mortarman", "hmg_gunner"):
+        return False, "heavy_weapon"
+    return False, "own_orders"
+
+
+def invite_riders(game, caller, v, *, radius=16, actor=None) -> dict:
+    """Yell 'Hop on!' from or beside a friendly vehicle — nearby men decide intelligently whether to climb on.
+    Returns dict(boarded, coming, accepted, declined)."""
+    from .maintenance import riders_capacity
+    out = dict(boarded=0, coming=0, accepted=[], declined=[])
+    if v.dead or v.side != caller.side:
+        return out
+    slots = max(0, riders_capacity(v) - len(v.passengers))
+    if slots <= 0:
+        return out
+    shout = HOP_ON_SHOUT.get(caller.nation, "Hop on! Climb aboard!")
+    caller.say(shout, game.turn, 3)
+    game.emit_sound(v.x, v.y, 45, "shout", shout, caller.side, caller)
+    if actor is not None:
+        cands = [actor]
+    else:
+        cands = [a for a in game.near(v.x, v.y, radius, caller.side)
+                 if a is not caller and not a.is_player and a.active and not a.downed and
+                 a.vehicle is None and a.z == 0 and not a.ai.get("civilian")]
+        # Leaders evaluate first so squad cohesion cascades naturally to their section
+        cands.sort(key=lambda a: (0 if (a.squad is not None and a.squad.leader is a) else 1, v.near(a.x, a.y)))
+    for a in cands:
+        if slots <= 0:
+            break
+        ok, why = evaluate_ride_invite(game, caller, v, a)
+        if not ok:
+            out["declined"].append((a, why))
+            continue
+        sq_dest = None
+        if a.squad is not None:
+            from .ai import order_target
+            sq_dest = order_target(game, a.squad)
+        a.ai["mount_for"] = v.id
+        a.ai.pop("crew_for", None)
+        a.ai["vol_ride"] = dict(vid=v.id, since=game.turn, goal=sq_dest, caller=caller.id,
+                                best=math.hypot(sq_dest[0] - v.x, sq_dest[1] - v.y) if sq_dest else None)
+        out["accepted"].append(a)
+        if v.near(a.x, a.y) <= 1 and a.z == 0:
+            c = enter_vehicle(game, a, v, ride_only=True)
+            if c is not None:
+                a.ai.pop("mount_for", None)
+                out["boarded"] += 1
+                slots -= 1
+                continue
+        out["coming"] += 1
+        slots -= 1
+    if out["accepted"]:
+        speaker = out["accepted"][0]
+        from . import translate
+        if translate.in_english(speaker):
+            speaker.say(game.rng.choice(RIDE_ACCEPT_WORDS), game.turn, 3, tone="talk")
+    elif out["declined"]:
+        speaker, why = out["declined"][0]
+        from . import translate
+        if translate.in_english(speaker):
+            speaker.say(RIDE_DECLINE_WORDS.get(why, "Got our own orders!"), game.turn, 3, tone="talk")
+    return out
+
+
 def enter_vehicle(game, a, v, *, force_crew=False, ride_only=False) -> int | None:
     if v.dead:
         return None
@@ -1297,8 +1580,10 @@ def enter_vehicle(game, a, v, *, force_crew=False, ride_only=False) -> int | Non
                 if v.squad is not None and v in v.squad.vehicles:
                     v.squad.vehicles.remove(v)
                 v.squad = a.squad if a.squad is not None and a.squad.side == a.side else None
-                if v.squad is not None and v not in v.squad.vehicles:
+            if v.squad is not None:
+                if v not in v.squad.vehicles:
                     v.squad.vehicles.append(v)
+                v.squad.gone = False
             v.side = a.side
             if a.peek:
                 unpeek(game, a)
@@ -1348,6 +1633,7 @@ def exit_vehicle(game, a) -> int | None:
     if a in v.passengers:
         v.passengers.remove(a)
         a.ai.pop("rider", None)
+        a.ai.pop("vol_ride", None)
     if a in v.crew_actors:
         v.crew_actors.remove(a)
         v.crew = max(0, v.crew - 1)

@@ -14,6 +14,8 @@ direction, are lost to flak, and need an hour on the ground between sorties.
 """
 from __future__ import annotations
 
+from typing import Any
+
 import math
 
 from .constants import SIDES, other_side
@@ -56,6 +58,9 @@ def _ordinal(n: int) -> str:
 
 
 class Battery:
+    ship: Any
+    _fired_seen: bool
+
     def __init__(self, bid, side, nation, btype, kind, sec, guns, name):
         self.id = bid
         self.side = side
@@ -609,6 +614,7 @@ class Fires:
         if delay is None:
             proc = max(30 if b.kind == "mortar" else 60, proc)
         b.mission = dict(target=target, rounds=n, caller=getattr(caller, "id", None),
+                         side=b.side,
                          tactical_order=tactical_order,
                          player=bool(caller is not None and getattr(caller, "is_player", False)),
                          bias=[math.cos(ba) * bias_d, math.sin(ba) * bias_d], spread=bt.spread + max(0, 7 - skill) * 0.5,
@@ -1165,7 +1171,7 @@ class Fires:
             cs = brain.clusters(radius=5, min_size=1, max_age=60) or [(1, c.x, c.y, [c]) for c in brain.live_contacts(30, False)]
             p = game.player
             reach = self.reach_km(game, b)
-            cs = [c for c in cs if self.km(game, b, here, (c[1], c[2])) <= reach and
+            cs = [c for c in cs if self.km(game, b, *self.map_address(game, (c[1], c[2]))) <= reach and
                   (p is None or math.hypot(c[1] - p.x, c[2] - p.y) <= (p.weapon.t.rng if p.weapon is not None else 99))
                   and not any(o.side == b.side and o.alive and abs(o.x - c[1]) + abs(o.y - c[2]) < 6 for o in game.actors)]
             if cs:

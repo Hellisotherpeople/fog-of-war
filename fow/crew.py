@@ -54,9 +54,11 @@ def reinforce_tick(game) -> None:
                 (any(_VD.state(v, f"mg{i}") > _VD.OUT for i in range(len(v.vt.mgs or ()))) and v.mg_ammo > 0)
             if not armed or any(e.side != v.side and e.active for e in game.near(v.x, v.y, 16)):
                 continue
-        # Hold the player's seat briefly after they step out so nobody immediately snatches it
-        reserved = 1 if (v.ai.get("player_tank") and p is not None and p.alive and p.vehicle is None and
-                         t - v.ai.get("player_left_turn", -999) < 90 and v.near(p.x, p.y) <= 20) else 0
+        # Hold the player's seat briefly after they step out (or while away at the aid post) so nobody snatches it
+        awaiting = v.ai.get("awaiting_commander") == (p.id if p is not None else None) and \
+            p is not None and p.alive and p.vehicle is None and t - v.ai.get("player_left_turn", -999) < 2400
+        reserved = 1 if (awaiting or (v.ai.get("player_tank") and p is not None and p.alive and p.vehicle is None and
+                         t - v.ai.get("player_left_turn", -999) < 90 and v.near(p.x, p.y) <= 20)) else 0
         need = v.vt.crew - v.crew - heading.get(v.id, 0) - reserved
         if need <= 0:
             continue
@@ -114,8 +116,12 @@ def reinforce_tick(game) -> None:
                 rep.skills["gunnery"] = max(rep.skills.get("gunnery", 5.0), 6.5)
             rep.ai["crew_for"] = v.id
             place(game, rep, spot[0], spot[1], 3)
-            if v.squad is not None and rep not in v.squad.members:
-                v.squad.members.append(rep)
+            if v.squad is not None:
+                if rep not in v.squad.members:
+                    v.squad.members.append(rep)
+                if v.active and v not in v.squad.vehicles:
+                    v.squad.vehicles.append(v)
+                v.squad.gone = False
             from . import looks
             looks.of(rep)
             spawned += 1
@@ -218,12 +224,22 @@ def mgs_for(v, st) -> list[int]:
 
 
 def mg_arc_ok(v, i, tx, ty) -> bool:
-    """Can MG i bear on the tile?  A bow gun only points where the hull does."""
+    """Can MG i bear on the tile?  A bow gun or turretless hull MG only points where the hull does,
+    and a jammed/hand-cranked turret coaxial MG only bears where the turret points."""
     vt = v.vt
-    st = _mg_station(vt, i)
-    if st == "gunner" or vt.open_top or vt.static:
+    if vt.open_top or vt.static:
         return True
     want = octant(tx - v.x, ty - v.y)
+    st = _mg_station(vt, i)
+    if st == "gunner":
+        from . import vdamage as VD
+        if VD.turreted(vt):
+            if VD.traverse(v) in ("hand", "jammed"):
+                return (want - v.turret) % 8 in (0, 1, 7)
+            return True
+        if not vt.turret:
+            return (want - v.facing) % 8 in (0, 1, 7)
+        return True
     return (want - v.facing) % 8 in (0, 1, 7)
 
 

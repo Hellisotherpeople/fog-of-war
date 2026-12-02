@@ -32,12 +32,18 @@ def near_people(game) -> list:
     p = game.player
     out = []
     for o in game.actors:
-        if o is p or not o.alive or o.vehicle is not None and o.vehicle is not p.vehicle:
+        if o is p or not o.alive or (o.vehicle is not None and o.vehicle is not p.vehicle):
+            continue
+        if o.vehicle is None and p.vehicle is None and o.z != p.z:
             continue
         if max(abs(o.x - p.x), abs(o.y - p.y)) > 2:
             continue
-        from .senses import player_can_see_actor
-        if not player_can_see_actor(game, o):
+        same_veh = p.vehicle is not None and o.vehicle is p.vehicle
+        if not same_veh:
+            from .senses import player_can_see_actor
+            if not player_can_see_actor(game, o):
+                continue
+        elif not p.body.conscious:
             continue
         if o.side != p.side and o.state == "ok" and not o.downed and not o.ai.get("civilian"):
             continue                              # (an enemy on his feet: this isn't a conversation)
@@ -160,6 +166,15 @@ def _comrade(ps, who, said):
             opts.append(("Can I see the photograph?", "photo", None, True))
     opts.append(("How are you holding up?", "state", None, True))
     opts.append(("Seen anything out there?", "seen", None, True))
+    from . import sitrep as _SR
+    _sinfo = _SR.gather_news(g)
+    _fresh = len(_sinfo["new_vehicles"]) + len(_sinfo["new_enemies"]) + len(_sinfo["new_wounded"])
+    _req = _SR.active_request(g)
+    if _req is not None and _req.get("by") == who.id:
+        opts.insert(0, ("Give him your situation report (he asked!)", "report", (255, 225, 115), True))
+    else:
+        opts.append((f"Pass on what you've seen" + (f" ({_fresh} new)" if _fresh else " (sitrep)"),
+                     "report", GOOD if _fresh else None, True))
     from . import marks as MK
     near_mark = MK.nearest(g, p.x, p.y, None, 10, p.side)
     if near_mark is not None:
@@ -178,7 +193,7 @@ def _comrade(ps, who, said):
         opts.append((f"Can you spare some ammunition for my {w.t.name}?", "ammo", None, True))
     if who.find(lambda i: i.t.tool == "cigarettes" and i.uses > 0) is not None:
         opts.append(("Got a smoke?", "smoke", None, True))
-    wet = who.find(lambda i: i.t.tool == "canteen" and i.uses > 0) is not None
+    wet = who.find(lambda i: i.t.tool == "canteen" and i.functional and i.uses > 0) is not None
     opts.append(("Got any water?" + ("" if wet else f" ({who.his} canteen's dry)"), "water", None, wet))
     if fighting:
         opts.append(("Cover me!", "cover", (240, 220, 140), True))
@@ -249,6 +264,12 @@ def _comrade_choice(ps, who, v):
                    "casualty": "One of ours, down there. The stretcher-bearers will get there."}.get(kind,
                    "I've got it marked in my head now.")
             PP.like(g, who, 1)
+    elif v == "report":
+        from . import sitrep as _SR
+        ok, c_rep = _SR.give_report(g, target_person=who)
+        if ok and c_rep:
+            ps.act(c_rep)
+        return
     elif v == "rumour":
         say = _rumour(g, who)
     elif v == "leader":
@@ -738,7 +759,7 @@ def _gift(ps, who, it):
     got = p.remove_item(it, 1 if it.count > 1 else None)
     v = PP.worth(g, who, got)
     if who.add_item(got) is None:
-        p.add_item(got)
+        _take(g, p, got)
         g.msg(f"{who.He}'s got no room for it.", "info")
         return open_talk(ps, who)
     PP.like(g, who, min(20.0, 1 + v / 4), f"gave me {PP.name_of_item(got)}")

@@ -26,6 +26,25 @@ from __future__ import annotations
 import math
 import random
 import zlib
+from typing import Literal
+
+SkillKey = Literal[
+    "construction", "marksmanship", "gunnery", "stealth", "observation",
+    "melee", "first_aid", "demolitions", "driving", "radio",
+    "leadership", "fitness", "languages",
+]
+AbilityKey = Literal[
+    "shooting", "gunnery", "handling", "melee", "fitness", "driving",
+    "demolitions", "stealth", "awareness", "fieldcraft", "aid",
+    "radio", "tactics", "judgement", "nerve",
+]
+DeedKey = Literal[
+    "hit", "kill", "close_kill", "tank", "fight", "unhit", "objective",
+    "held", "ambush", "saved", "carried", "prisoner", "order", "drive",
+    "repair", "fire_mission", "spotted", "patrol", "routed", "wounded",
+    "lost_men",
+]
+_SKILL_ALIAS: dict[str, SkillKey] = {"observe": "observation", "fieldcraft": "stealth"}
 
 SKILLS = {
     "construction": ("Field engineering", "Digging, surveying, building cover and organizing work parties."),
@@ -60,6 +79,10 @@ ROLE_SKILLS = {
     "officer": {"leadership": 5.5, "radio": 5.5, "observation": 4},
     "company_commander": {"leadership": 6, "radio": 6},
     "sniper": {"marksmanship": 7.5, "stealth": 7, "observation": 7, "fitness": 5},
+    "commando": {"stealth": 6.5, "melee": 7, "demolitions": 6, "marksmanship": 6, "fitness": 7.5, "observation": 5.5},
+    "scout": {"stealth": 7.5, "observation": 7.5, "marksmanship": 6, "fitness": 7, "melee": 5.5},
+    "paratrooper": {"marksmanship": 6, "fitness": 7.5, "melee": 6, "stealth": 5.5, "demolitions": 4.5},
+    "saboteur": {"stealth": 7.5, "demolitions": 8, "languages": 6.5, "melee": 6, "radio": 5.5, "observation": 6},
     "engineer": {"demolitions": 7, "fitness": 4.5, "construction": 6},
     "seabee": {"construction": 7, "demolitions": 5, "fitness": 5},
     "flamethrower": {"demolitions": 4, "fitness": 5},
@@ -143,7 +166,7 @@ def roll(rng, a):
     return s
 
 
-def level(a, k) -> float:
+def level(a, k: SkillKey) -> float:
     """His skill (a save from before skills: worked out from his training)."""
     s = a.__dict__.get("skills") if hasattr(a, "__dict__") else None
     if s is None:
@@ -226,7 +249,7 @@ def _exp(a) -> dict:
     return e
 
 
-def ceiling(a, k) -> float:
+def ceiling(a, k: SkillKey) -> float:
     """The best he could ever be at this: what he was born with decides it, so the gifted go further (and
     faster, the gap being wider) and the tails stay tails.  Never less than a little above where he started."""
     e = _exp(a)
@@ -267,10 +290,13 @@ def learn_mult(a) -> float:
     return m
 
 
-def use(game, a, k, amount=1.0, why=None):
+def use(game, a, k: SkillKey, amount: float = 1.0, why: str | None = None) -> float:
     """He has done it, or done it well: `amount` units of the lesson, toward his ceiling.  The first units in
     any ten minutes count in full, the rest hardly at all.  Returns what he gained.  The player hears when
     it tells."""
+    k = _SKILL_ALIAS.get(k, k)
+    if k not in SKILLS:
+        return 0.0
     s = a.__dict__.get("skills")
     if s is None or amount <= 0:
         return 0.0
@@ -303,7 +329,7 @@ def use(game, a, k, amount=1.0, why=None):
     return gain
 
 
-def learn(game, a, deed, weight=1.0) -> float:
+def learn(game, a, deed: DeedKey, weight: float = 1.0) -> float:
     """Something he did came off (or didn't): what it teaches him.  weight is how hard it was - the range,
     the man he hit, the losses it cost.  The nth of the same deed in ten minutes is worth 1/sqrt(n), and
     past the twelfth next to nothing: a man learns from a fight, not from a tally."""
@@ -377,7 +403,7 @@ def laid_up(a, days) -> None:
     e["strain"], e["knocks"] = 0.0, e["knocks"] * 0.5      # (and it is a rest, of a kind)
 
 
-def moved(a, k, turn, within=3600):
+def moved(a, k: SkillKey, turn: int, within: int = 3600) -> tuple[float, str] | None:
     """(how much, what did it) if this skill has come on lately - for the skills page."""
     e = a.__dict__.get("exp")
     mv = e["moved"].get(k) if e else None
@@ -386,13 +412,16 @@ def moved(a, k, turn, within=3600):
     return mv[2], DEED_WORD.get(mv[1], mv[1])
 
 
-def lessons(a, since=None) -> list:
+def lessons(a, since: int | None = None) -> list[tuple[str, float, str]]:
     """What he has got better at and why, most first: [(skill name, how much, why)] - for the record."""
     e = a.__dict__.get("exp")
     if not e:
         return []
-    out = [(SKILLS[k][0], mv[2], DEED_WORD.get(mv[1], mv[1])) for k, mv in e["moved"].items()
-           if mv[2] >= 0.1 and (since is None or mv[0] >= since)]
+    out: list[tuple[str, float, str]] = []
+    for raw_k, mv in e["moved"].items():
+        k = _SKILL_ALIAS.get(raw_k, raw_k)
+        if k in SKILLS and mv[2] >= 0.1 and (since is None or mv[0] >= since):
+            out.append((SKILLS[k][0], mv[2], DEED_WORD.get(mv[1], mv[1])))
     return sorted(out, key=lambda r: -r[1])
 
 
@@ -474,7 +503,7 @@ WEAR = {
     "blood":     (0.40, 0.35, 0.00),   # 4500 .. 2500 ml
     "shock":     (0.30, 0.30, 0.00),   # 40 .. 160
     "drink":     (0.30, 0.40, 0.00),   # alcohol 0 .. 3.5
-    "morphine":  (0.10, 0.25, 0.10),   # 0.5 .. 3
+    "morphine":  (0.10, 0.25, 0.10),   # 15 .. 140 pain-relief points (1 syrette ~ 40-60)
     "fatigue":   (0.20, 0.15, 0.00),   # 50 .. 100
     "fire":      (0.20, 0.35, 0.00),   # suppression 20 .. 100 (a steady man loses less of his head)
     "fear":      (0.10, 0.25, 0.10),   # morale 35 .. 0
@@ -654,8 +683,8 @@ def _wear(a) -> tuple:
     v = b.alcohol + (0.9 if (a.__dict__.get("gift") or {}).get("flaw") == "drunk" else 0.0)
     if v > 0:
         w.append(("drink", _span(v, 0, 3.5)))
-    if b.morphine > 0.5:
-        w.append(("morphine", _span(b.morphine, 0.5, 3)))
+    if b.morphine > 15.0:
+        w.append(("morphine", _span(b.morphine, 15.0, 140.0)))
     if a.fatigue > 50:
         w.append(("fatigue", _span(a.fatigue, 50, 100)))
     if b.stunned:
@@ -737,7 +766,7 @@ def worn(a) -> list:
     return list(_state(a)[4]) if hasattr(a, "body") else []
 
 
-def effective(a, ability) -> float:
+def effective(a, ability: AbilityKey) -> float:
     """How good he is at this, now: 0 (useless) to 10.  The one question every system asks."""
     if not hasattr(a, "body"):
         return level(a, ability if ability in SKILLS else "gunnery")     # (a vehicle: its crew's gunnery)
@@ -762,7 +791,7 @@ def effective(a, ability) -> float:
     return v
 
 
-def natural(a, ability) -> float:
+def natural(a, ability: AbilityKey) -> float:
     """The same with nothing wrong with him: what he is, not how he is."""
     if not hasattr(a, "body"):
         return effective(a, ability)
@@ -824,7 +853,7 @@ def steady_mult(a) -> float:
     return 0.6 + effective(a, "nerve") * 0.085
 
 
-def now(a, k) -> float:
+def now(a, k: SkillKey) -> float:
     """A single skill as he can use it today (level() is what he knows; this is what he can do with it)."""
     if not hasattr(a, "body"):
         return level(a, k)
