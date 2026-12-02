@@ -1,6 +1,8 @@
 """Off-map artillery, naval gunfire and air power."""
 from __future__ import annotations
 
+from typing import Any
+
 import math
 
 from . import tiles as T
@@ -30,6 +32,13 @@ class FireMission:
 
 
 class Aircraft:
+    squadron: Any
+    drop_id: Any
+    skysea_id: Any
+    kind: str
+    torpedo: bool
+    smoke_marked: bool
+
     def __init__(self, at, side, nation, x, y, tx, ty, mode):
         self.at = at
         self.side = side
@@ -113,9 +122,9 @@ class Support:
                 pol = g.__dict__.get("politics") or {}
                 if pol.get("side") == s and pol.get("air"):
                     lvl *= 1.5              # political priority: the squadrons look to this front
-                gap = int(1400 * (1.2 - lvl)) + rng.randint(200, 900)
+                gap = max(200, int(1400 * max(0.1, 1.2 - lvl)) + rng.randint(200, 900))
                 if pol.get("side") == s and pol.get("air"):
-                    gap = int(gap * 0.65)
+                    gap = max(120, int(gap * 0.65))
                 self.next_sortie[s] = g.turn + gap
                 if g.weather not in ("fog", "sandstorm") and rng.random() < lvl:
                     if g.__dict__.get("landing") is not None:
@@ -323,16 +332,18 @@ class Support:
         if not m.in_bounds(x, y):
             return
         rng = g.rng
-        a = g.soldier_at.get((x, y))
+        # Check exposed upper-floor (roof/parapet) occupants top-down first so ground/cellar actors don't mask them
+        from .floors import tile_at as _ftile
+        a = None
+        best_z = 0
+        for (ux, uy, uz), o in (getattr(g, "soldier_at_z", None) or {}).items():
+            if (ux, uy) == (x, y) and uz > best_z and o.alive:
+                fd = _ftile(m, x, y, uz)
+                if fd is not None and fd.key in ("roof_slate", "parapet"):
+                    a = o
+                    best_z = uz
         if a is None:
-            # Also catch soldiers exposed on open roofs or parapets
-            from .floors import tile_at as _ftile
-            for (ux, uy, uz), o in (getattr(g, "soldier_at_z", None) or {}).items():
-                if (ux, uy) == (x, y) and uz > 0 and o.alive:
-                    fd = _ftile(m, x, y, uz)
-                    if fd is not None and fd.key in ("roof_slate", "parapet"):
-                        a = o
-                        break
+            a = g.soldier_at.get((x, y))
         if a is not None and a.alive and a.z >= 0:
             st = 2 if a.downed else a.stance
             chance = {0: 0.55, 1: 0.45, 2: 0.4}[st] * (1 - m.pos_cover[x, y] / 140)

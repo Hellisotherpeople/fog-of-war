@@ -262,7 +262,7 @@ def shown(a, nation=None, role=None, female=None, age=None) -> dict:
     """The face as it is today: what he was born with, and what his age, his sex and his army make of it."""
     rec = of(a) if not isinstance(a, dict) else a
     actor = None if isinstance(a, dict) else a
-    nation = nation if nation is not None else actor.nation
+    nation = nation if nation is not None else (actor.nation if actor is not None else rec.get("nation", "usa"))
     role = role if role is not None else getattr(actor, "role", "")
     fem = bool(getattr(actor, "female", False)) if female is None else bool(female)
     age = age if age is not None else (_age(actor) if actor is not None else 24)

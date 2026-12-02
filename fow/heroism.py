@@ -31,12 +31,15 @@ def _seen(game, actor, kind) -> bool:
 
 
 def _friends(game, actor, radius):
-    p = game.player
+    from .senses import los_clear
     out = []
+    az = getattr(actor, "z", 0)
     for a in game.near(actor.x, actor.y, radius, actor.side):
         if a is actor or not a.active or a.downed or a.vehicle is not None:
             continue
-        if game.map.visible[a.x, a.y] or (p is not None and max(abs(a.x - p.x), abs(a.y - p.y)) <= 20):
+        if getattr(a, "z", 0) != az:
+            continue
+        if max(abs(a.x - actor.x), abs(a.y - actor.y)) <= 4 or los_clear(game, a.x, a.y, actor.x, actor.y, z0=az, z1=az):
             out.append(a)
     return out
 
@@ -116,8 +119,7 @@ def officer_surrenders(game, actor):
     """A commander with his hands up: the line tells itself the day is lost."""
     from .data.ranks import LT2
     if actor.command_grade < LT2 and actor.rank < LT2:
-        brave(game, actor, "stand")             # a private surrendering is one man's war ending
-        return
+        return                                  # a private surrendering is one man's war ending, not the line's
     for f in _friends(game, actor, OFFICER_RANGE):
         f.morale = max(0.0, f.morale - 11)
         f.suppression = min(100.0, f.suppression + 8)
@@ -155,7 +157,7 @@ def officer_surrenders(game, actor):
                 sq.leader.say(game.shout(sq.leader, "retreat") if sq.morale < 20 else "Hold here!", game.turn)
     # a side that loses a commander loses a little of its map
     brain = game.brains.get(actor.side)
-    if brain is not None:
-        recent = [k for k, c in brain.contacts.items() if c.ref is not None and getattr(c.ref, "is_player", False)]
-        for k in recent[:20]:
+    if brain is not None and brain.contacts:
+        oldest = sorted(brain.contacts.items(), key=lambda kv: kv[1].turn)[:20]
+        for k, _c in oldest:
             brain.contacts.pop(k, None)

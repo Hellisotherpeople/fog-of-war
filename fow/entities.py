@@ -1,6 +1,15 @@
 """Items, soldiers and vehicles."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .ai import Squad
+    from .body import Body
+    from .data.defs import GunMount
+    from .inventory import Inventory
+    from .physique import Physique
+
 import itertools
 
 from .body import Body
@@ -267,7 +276,21 @@ class Actor:
                  "moved_turn", "fired_turn", "entangled", "carrying", "ai", "deployed", "hit_turn",
                  "dig_progress", "fatigue", "stamina", "face", "downed_state", "stats")
     _stream_dormant = False
-    peek = None
+    peek: tuple[int, int] | None = None
+    # Explicit slot & dynamic field types
+    body: Body
+    invent: Inventory
+    weapon: Item | None
+    squad: Squad | None
+    vehicle: Vehicle | None
+    carrying: Actor | None
+    skills: dict[str, float]
+    exp: dict[str, Any]
+    gift: dict[str, Any]
+    service: str
+    physique: Physique
+    unit_type: str | None
+    _killed: bool
 
     def __getstate__(self):
         st = self.__dict__.copy()
@@ -427,8 +450,10 @@ class Actor:
     @property
     def downed(self) -> bool:
         b = self.body
-        return b.dead or b.unconscious > 0 or b.hp["l_leg"] <= 0 or b.hp["r_leg"] <= 0 or \
-            b.pain - b.morphine >= 120 or b.blood < 3400 or b.__dict__.get("shock", 0.0) >= 100
+        if b.dead or b.unconscious > 0 or b.blood < 3400 or b.shock >= 100 or b.pain - b.morphine >= 120:
+            return True
+        hp = b.hp
+        return hp["l_leg"] <= 0 or hp["r_leg"] <= 0
 
     @property
     def pos(self):
@@ -524,7 +549,7 @@ class Actor:
     def has_tool(self, tool: str) -> Item | None:
         """The first such tool carried, in reach order - without building the whole kit list each time."""
         inv = self.invent
-        sig = inv._sig()
+        sig = (inv._sig(), INV_VERSION[0])
         cache = inv.__dict__.get("_tool_cache")
         if cache is not None and cache[0] == sig:
             hit = cache[1].get(tool, _MISS)
@@ -707,7 +732,10 @@ def riding(a) -> bool:
 class Vehicle:
     _stream_dormant = False
     z = 0
-    peek = None
+    peek: tuple[int, int] | None = None
+    squad: Squad | None
+    player_station: str | None
+    mount: GunMount | None
 
     def __init__(self, vid: str, side: str, nation: str, x: int, y: int, facing: int = 0):
         self.id = next(_ids)

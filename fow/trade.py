@@ -27,7 +27,7 @@ DUTIES = {
 
 
 def _count(game, a, pred) -> int:
-    return sum(1 for i in a.inv if pred(i))
+    return sum(getattr(i, "count", 1) for i in a.inv if pred(i))
 
 
 def _medical(a) -> int:
@@ -98,18 +98,7 @@ def find(game, role, sup):
                         if any(abs(x - bx) <= 3 and abs(y - by) <= 3 for bx, by in own_bunkers):
                             continue
                         return "charge", (x, y), {}
-    # thrown track or broken wheel for tank crew / motor sergeants
-    if "track" in kinds:
-        from . import maintenance as MT
-        cands = [p.vehicle] if p.vehicle is not None else []
-        cands += [v for v in game.vehicles if v is not p.vehicle and v.side == p.side and not v.dead and not v.abandoned]
-        for v in cands:
-            if v is None or v.dead or v.abandoned or v.near(p.x, p.y) > 20:
-                continue
-            jobs = [j for j in MT.repairs(v) if j in ("tracks", "wheels")]
-            if jobs:
-                return "track", (v.x, v.y), dict(vid=v.id, job=jobs[0])
-    # a broken vehicle, and this man's the fitter
+    # a broken vehicle, and this man's the fitter (prioritised for motor_sergeant over "track")
     if "recover" in kinds:
         from . import maintenance as MT
         best = None
@@ -124,6 +113,17 @@ def find(game, role, sup):
                 best = (d, v, jobs[0])
         if best is not None:
             return "recover", (best[1].x, best[1].y), dict(vid=best[1].id, job=best[2])
+    # thrown track or broken wheel for tank crew
+    if "track" in kinds:
+        from . import maintenance as MT
+        cands = [p.vehicle] if p.vehicle is not None else []
+        cands += [v for v in game.vehicles if v is not p.vehicle and v.side == p.side and not v.dead and not v.abandoned]
+        for v in cands:
+            if v is None or v.dead or v.abandoned or v.near(p.x, p.y) > 20:
+                continue
+            jobs = [j for j in MT.repairs(v) if j in ("track", "running gear")]
+            if jobs:
+                return "track", (v.x, v.y), dict(vid=v.id, job=jobs[0])
     # a message, when the radio's no good to them
     if "relay" in kinds:
         sq = p.squad
@@ -132,11 +132,11 @@ def find(game, role, sup):
                       q.anchor() is not None and abs(q.anchor()[0] - p.x) + abs(q.anchor()[1] - p.y) < 45]
             if others:
                 q = min(others, key=lambda q: abs(q.anchor()[0] - p.x) + abs(q.anchor()[1] - p.y))
-                return "relay", q.leader.id if q.leader is not None else q.anchor(), {}
+                return "relay", q.leader.id if (q.leader is not None and q.leader.active) else q.anchor(), {}
     # a shaken man who needs a hand on the shoulder
     if "rally" in kinds:
         for o in game.near(p.x, p.y, 8, p.side):
-            if o is not p and o.alive and o.morale < 35 and o.suppression > 45:
+            if o is not p and o.alive and o.z == p.z and o.morale < 35 and o.suppression > 45:
                 return "rally", o.id, {}
     return None
 
@@ -150,7 +150,7 @@ def check(game, t) -> bool:
         a = _actor(game, tgt)
         if a is None or not a.alive:
             return bool(t.get("tried"))
-        return a.ai.get("at_aid") is not None or a.ai.get("carried_by") is not None
+        return a.ai.get("at_aid") is not None
     if k == "help":
         from . import medical as MED
         a = _actor(game, tgt)

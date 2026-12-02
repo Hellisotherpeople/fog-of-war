@@ -139,8 +139,16 @@ def test_parallel_smoke_is_bit_exact(shape, rain):
             nb[:, :-1] += sm[:, 1:]
             expected = sm*.55 + nb*.1
             if drift:
-                expected = np.roll(np.roll(expected, wx, axis=0), wy, axis=1)*.97
-            expected *= .9 if rain else .96
+                dr = np.zeros_like(expected)
+                w_, h_ = expected.shape
+                sx0, sx1 = max(0, -wx), min(w_, w_ - wx)
+                sy0, sy1 = max(0, -wy), min(h_, h_ - wy)
+                dx0, dx1 = max(0, wx), min(w_, w_ + wx)
+                dy0, dy1 = max(0, wy), min(h_, h_ + wy)
+                if sx0 < sx1 and sy0 < sy1:
+                    dr[dx0:dx1, dy0:dy1] = expected[sx0:sx1, sy0:sy1] * np.float32(.97)
+                expected = dr
+            expected *= np.float32(.9 if rain else .96)
             expected[expected < .02] = 0
             actual = N.diffuse(sm, wx, wy, drift, rain)
             np.testing.assert_array_equal(actual.view(np.uint32), expected.view(np.uint32))

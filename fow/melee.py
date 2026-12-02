@@ -309,8 +309,12 @@ def _attack(game, a, target, move=None):
         else:
             room = m.in_bounds(nx, ny) and m.walk[nx, ny] and (nx, ny) not in game.vehicle_at
         if room and game.actor_at(nx, ny, z) is None:
+            from .actions import unpeek
+            unpeek(game, target)
             game.pop_actor_at(target, target.x, target.y, z)
             target.x, target.y = nx, ny
+            target.deployed = False
+            target.aim_turns = 0
             game.set_actor_at(target, nx, ny, z)
             game.note_move(target)
         if rng.random() < 0.35:
@@ -541,7 +545,7 @@ def choose(game, a, target, opts=None) -> str:
     rng = game.rng
     if "silent" in opts:
         return "silent"
-    if "strangle" in opts:
+    if "strangle" in opts and target.body.unconscious <= 0:
         return "strangle"
     if grappling(game, a) is target:
         if "stab" in opts:

@@ -46,7 +46,7 @@ def best_source(actor, gun):
             return it
         if f == "stripper" and t.kind in ("clip", "ammo"):
             return it
-        if f in ("tube", "single", "clip") and t.kind == "ammo":
+        if f in ("tube", "single", "clip", "tank") and t.kind == "ammo":
             return it
         if f == "mag" and t.kind == "ammo" and gun.t.kind == "gun" and gun.t.cat in ("at_launcher", "mortar", "flamer"):
             return it
@@ -322,7 +322,8 @@ def mix_rounds(holder, source, count, existing=None):
 
 
 def loose_rounds(actor, cal) -> int:
-    return sum(it.count for it in actor.inv if it.t.kind == "ammo" and it.t.cal == cal)
+    return sum(it.count for g, _loc in actor.invent.grids() for it in g.items
+               if it.functional and it.t.kind == "ammo" and it.t.cal == cal)
 
 
 def needs_refill(actor, gun) -> bool:

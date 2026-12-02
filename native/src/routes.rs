@@ -190,6 +190,61 @@ impl DistanceField {
             },
         )
     }
+    pub(crate) fn sample_box(
+        &mut self,
+        points: &[(usize, usize); 9],
+        valid: &[bool; 9],
+        n: usize,
+        out: &mut [f64; 9],
+    ) -> PyResult<()> {
+        let mut min_x = usize::MAX;
+        let mut min_y = usize::MAX;
+        let mut max_x = 0usize;
+        let mut max_y = 0usize;
+        let mut need = false;
+        for i in 0..n {
+            if !valid[i] {
+                continue;
+            }
+            let (x, y) = points[i];
+            if x >= self.w || y >= self.h {
+                return Err(PyValueError::new_err("query outside distance field"));
+            }
+            if x < min_x {
+                min_x = x;
+            }
+            if y < min_y {
+                min_y = y;
+            }
+            if x > max_x {
+                max_x = x;
+            }
+            if y > max_y {
+                max_y = y;
+            }
+            let idx = x * self.h + y;
+            if self.cost.at(idx) > 0 && !self.settled[idx] {
+                need = true;
+            }
+        }
+        if need && self.pending > 0 && min_x <= max_x && min_y <= max_y {
+            self.advance(min_x, min_y, max_x + 1, max_y + 1);
+        }
+        for i in 0..n {
+            if !valid[i] {
+                continue;
+            }
+            let (x, y) = points[i];
+            let idx = x * self.h + y;
+            let val = if self.dist[idx] > 0 && (self.settled[idx] || self.dist[idx] == 1) {
+                self.dist[idx] - 1
+            } else {
+                BIG
+            };
+            out[i] = val as f64;
+        }
+        Ok(())
+    }
     fn advance(&mut self, x0: usize, y0: usize, x1: usize, y1: usize) {
         let mut remaining = 0;
         for x in x0..x1 {

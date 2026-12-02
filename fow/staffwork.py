@@ -627,7 +627,7 @@ def _in_quiet(game, st, p, tr, hq, second, sq) -> None:
                 m.morale = min(100.0, m.morale + 10)
                 C.warm(game, m, p, 4, f"you came to see {m.him} when {m.he} was hit")
                 if m.squad is not None:
-                    m.squad.morale = min(100.0, m.squad.morale + 1)
+                    m.squad.add_morale(1)
             if seen:
                 game.msg(f"You stop by {seen[0].rank_short} {seen[0].last_name}"
                          + (f" and {len(seen) - 1} more" if len(seen) > 1 else "") +
@@ -705,7 +705,7 @@ def _ans_pullback(game, q, a, yes, how):
             if m.active:
                 C.warm(game, m, p, 1.5, "you let them come back when they were finished")
     elif yes is False:
-        s.morale = max(0.0, s.morale - 4)
+        s.add_morale(-4)
         for m in s.members:
             if m.active:
                 C.warm(game, m, p, -1.5, "you kept them there")
@@ -796,7 +796,7 @@ def _ans_letters(game, q, a, yes, how):
     squads = _squads(game, p)
     if yes:
         for s in squads:
-            s.morale = min(100.0, s.morale + 1.5)
+            s.add_morale(1.5)
         game.duty.rep = min(100.0, game.duty.rep + 1)
         game.msg("You write them yourself, by a shaded torch. It takes a long time to find the words.", "info")
     elif yes is None and a is not None and C.fit(a):
@@ -804,7 +804,7 @@ def _ans_letters(game, q, a, yes, how):
              opener="c_done_it")
     elif yes is False:
         for s in squads:
-            s.morale = max(0.0, s.morale - 1.0)
+            s.add_morale(-1.0)
 
 
 def _ans_resupply(game, q, a, yes, how):
@@ -832,7 +832,7 @@ def _ans_visit(game, q, a, yes, how):
                  "info")
     elif yes is False:
         for s in _squads(game, p)[:6]:
-            s.morale = max(0.0, s.morale - 0.5)
+            s.add_morale(-0.5)
 
 
 C.ANSWER.update(resupply=_ans_resupply, visit=_ans_visit, wont=_ans_wont, advise=_ans_advise, fire=_ans_fire,

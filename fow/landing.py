@@ -599,14 +599,31 @@ def _carry_over(game, L, s):
     s["state"] = "inbound"
     nxt = next((o for o in L.serials if o["n"] > s["n"] and o["state"] == "afloat" and o["craft"] == s["craft"]), None)
     moved = Counter()
+    extra_carry = None
+    sfcp_carry = False
+    gaps_carry = False
     for q in rest:
+        if q.get("extra"):
+            extra_carry = extra_carry or q["extra"]
+        if q.get("sfcp"):
+            sfcp_carry = True
+        if q.get("gaps"):
+            gaps_carry = True
         for k in q["squads"] + q["cargo"]:
             moved[k] += 1
             s["units"][k] -= 1
     if nxt is not None:
         nxt["units"].update(moved)
+        if extra_carry and not nxt.get("extra"):
+            nxt["extra"] = extra_carry
+        if sfcp_carry:
+            nxt["sfcp"] = True
+        if gaps_carry:
+            nxt["gaps"] = True
     else:
         L.reserve.update(moved)
+        if extra_carry:
+            L.__dict__.setdefault("extra_reserve", []).append(extra_carry)
     L.note(game, "short", serial=s["n"], left=dict(moved), boats_lost=sum(c["lost"] for c in L.craft.values()))
     _say(game, L, f"short{s['n']}", ours=f"Wave {s['n']} goes in short: not enough boats came back.", theirs=None)
 
@@ -656,8 +673,16 @@ def _launch_one(game, L, s) -> bool:
         return False
     afloat = _afloat(game, L)
     # what is really still afloat of this boatload (a transport sunk took its share down with her)
-    squads = [k for k in q["squads"] if afloat.get(k, 0) > 0]
-    cargo = [k for k in q["cargo"] if afloat.get(k, 0) > 0]
+    rem = dict(afloat)
+    squads, cargo = [], []
+    for k in q["squads"]:
+        if rem.get(k, 0) > 0:
+            squads.append(k)
+            rem[k] -= 1
+    for k in q["cargo"]:
+        if rem.get(k, 0) > 0:
+            cargo.append(k)
+            rem[k] -= 1
     if not squads and not cargo and not q.get("extra"):
         s["queue"].pop(0)
         for k in q["squads"] + q["cargo"]:
@@ -1007,7 +1032,7 @@ def _unload(game, L, v) -> int:
             return 100
     if v.passengers and game.turn - st.get("ramp", 0) < 90:
         return 100
-    if not v.passengers or (all(p.is_player for p in v.passengers) and game.turn - st.get("ramp", 0) >= 90):
+    if not v.passengers or game.turn - st.get("ramp", 0) >= 90:
         st["lc"] = "retract"
         st["retract_at"] = game.turn + 6
         for sq in [q for q in game.squads if v in q.vehicles and q.members]:
@@ -1654,7 +1679,8 @@ def ship_hit(game, L, s, dmg, what):
 
 
 def _ship_state(game, L, s):
-    if s.ai.get("noted"):
+    prev = s.ai.get("noted")
+    if prev == "sunk" or (prev == "withdrawn" and not s.sunk):
         return
     if s.sunk:
         s.ai["noted"] = "sunk"
@@ -1821,9 +1847,12 @@ def strategic_tick(game):
         s["vehicles"] = sum(n for k, n in got.items() if k in VEHICLE_UNITS)
         L.landed["men"] += s["men"]
         L.landed["vehicles"] += s["vehicles"]
+        if s["extra"] == "medical":
+            L.aid = True
         if s["extra"] == "supply" and L.dump is None and L.lanes:
             mid = L.lanes[len(L.lanes) // 2]
             L.dump = (mid["lat"], mid["d_dry"] + 6)
+            _more_supply(game, L)
         if got:
             land = game.__dict__.get("landscape")
             if land is not None and L.sec in getattr(st, "materialized", ()):

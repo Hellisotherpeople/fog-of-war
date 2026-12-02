@@ -253,8 +253,11 @@ def tick(game):
     if s.get('training') and settled(game):
         s['training']['work'] += dt
         if s['training']['work'] >= 3600:
+            from . import skills as _SK
             p = game.player
-            p.skills['leadership'] = min(6.7, p.skills.get('leadership', 0) + .5)
+            sk = p.__dict__.setdefault('skills', {})
+            sk['leadership'] = min(6.7, _SK.level(p, 'leadership') + .5)
+            _SK.refresh(p)
             s.pop('training')
             game.msg('You complete an hour of staff exercises and command instruction. Your leadership improves.', 'good')
     from .maintenance import quiet, _load_rounds, full_load

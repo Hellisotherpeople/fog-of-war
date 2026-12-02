@@ -41,7 +41,8 @@ def begin_captivity(game) -> str:
     rng = game.rng
     p = game.player
     enemy = other_side(p.side)
-    near = [a for a in game.actors if a.side == enemy and a.active and max(abs(a.x - p.x), abs(a.y - p.y)) <= 12]
+    near = [a for a in game.actors if a.side == enemy and a.active and not a.ai.get("civilian")
+            and a.z == p.z and max(abs(a.x - p.x), abs(a.y - p.y)) <= 12]
     captor = min(near, key=lambda a: max(abs(a.x - p.x), abs(a.y - p.y))) if near else None
     cnat = captor.nation if captor is not None else game.side_nation(enemy)
     rate = EXECUTES.get((cnat, p.nation), EXECUTES.get((cnat, "*"), 0.0))
@@ -111,10 +112,12 @@ def march_update(game):
     guard = next((a for a in game.actors if a.id == pw.get("guard")), None)
     if guard is None or not guard.active:
         # the guard's dead or gone: a new one, or a chance
-        near = [a for a in game.actors if a.side == enemy and a.active and max(abs(a.x - p.x), abs(a.y - p.y)) <= 15]
+        near = [a for a in game.actors if a.side == enemy and a.active and not a.ai.get("civilian")
+                and a.z == p.z and max(abs(a.x - p.x), abs(a.y - p.y)) <= 15]
         if near:
             guard = min(near, key=lambda a: max(abs(a.x - p.x), abs(a.y - p.y)))
             pw["guard"] = guard.id
+            pw.pop("free_msg", None)
             guard.ai["escort"] = p.id
         else:
             if not pw.get("free_msg"):
@@ -130,8 +133,10 @@ def march_update(game):
             game.msg(f"The guard shouts at you and levels {guard.his} rifle.", "warn")
         elif pw["warned"] > 6 and game.rng.random() < 0.3:
             from .actions import fire
-            game.msg("The guard fires!", "death")
-            if guard.weapon is not None and guard.weapon.t.kind == "gun" and guard.weapon.loaded > 0:
+            from .senses import los_clear
+            if guard.z == p.z and los_clear(game, guard.x, guard.y, p.x, p.y, z0=guard.z, z1=p.z) and \
+                    guard.weapon is not None and guard.weapon.t.kind == "gun" and guard.weapon.loaded > 0:
+                game.msg("The guard fires!", "death")
                 fire(game, guard, p.x, p.y, p)
     else:
         pw["warned"] = max(0, pw["warned"] - 1)
@@ -141,6 +146,7 @@ def march_update(game):
         pw["camp_turn"] = game.turn
         guard.ai.pop("escort", None)
         _place_camp(game)
+        return
     _check_freedom(game)
 
 

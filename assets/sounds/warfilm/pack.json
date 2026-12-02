@@ -1,0 +1,488 @@
+{
+ "name": "warfilm",
+ "title": "War Film",
+ "description": "Classic WWII cinema acoustics: Wilhelm scream, Das Boot sonar & dive klaxon, Stalingrad MG42 & blizzard, Band of Brothers Garand ping & shell screams.",
+ "slots": {
+  "death_scream": [
+   {
+    "file": "death_scream_1.ogg",
+    "gain": 0.92
+   },
+   {
+    "file": "death_scream_2.ogg",
+    "gain": 0.92
+   },
+   {
+    "file": "death_scream_3.ogg",
+    "gain": 0.92
+   }
+  ],
+  "sonar_ping": [
+   {
+    "file": "sonar_ping_1.ogg"
+   },
+   {
+    "file": "sonar_ping_2.ogg"
+   }
+  ],
+  "dive_klaxon": [
+   {
+    "file": "dive_klaxon_1.ogg"
+   },
+   {
+    "file": "dive_klaxon_2.ogg"
+   }
+  ],
+  "depth_charge": [
+   {
+    "file": "depth_charge_1.ogg"
+   },
+   {
+    "file": "depth_charge_2.ogg"
+   }
+  ],
+  "torpedo": [
+   {
+    "file": "torpedo_1.ogg"
+   }
+  ],
+  "naval_gun": [
+   {
+    "file": "naval_gun_1.ogg"
+   }
+  ],
+  "mg42": [
+   {
+    "file": "mg42_1.ogg",
+    "onsets": [
+     352,
+     2555,
+     4810,
+     6890,
+     9094,
+     11351,
+     13503,
+     15833,
+     17948
+    ]
+   }
+  ],
+  "mg34": [
+   {
+    "file": "mg34_1.ogg",
+    "onsets": [
+     352,
+     3253,
+     6185,
+     9223,
+     12068,
+     14998,
+     18007
+    ]
+   }
+  ],
+  "mg30cal": [
+   {
+    "file": "mg30cal_1.ogg",
+    "onsets": [
+     352,
+     5140,
+     9973,
+     14781,
+     19612,
+     24452
+    ]
+   }
+  ],
+  "hmg50": [
+   {
+    "file": "hmg50_1.ogg",
+    "onsets": [
+     352,
+     5791,
+     11384,
+     16957,
+     22374
+    ]
+   }
+  ],
+  "bar": [
+   {
+    "file": "bar_1.ogg",
+    "onsets": [
+     352,
+     5193,
+     9935,
+     14788,
+     19533
+    ]
+   }
+  ],
+  "bren": [
+   {
+    "file": "bren_1.ogg",
+    "onsets": [
+     352,
+     5574,
+     10977,
+     16174,
+     21451
+    ]
+   }
+  ],
+  "dp28": [
+   {
+    "file": "dp28_1.ogg",
+    "onsets": [
+     352,
+     5190,
+     9954,
+     14854,
+     19643,
+     24416
+    ]
+   }
+  ],
+  "lmg": [
+   {
+    "file": "lmg_1.ogg",
+    "onsets": [
+     352,
+     4809,
+     9179,
+     13567,
+     18009,
+     22446
+    ]
+   }
+  ],
+  "thompson": [
+   {
+    "file": "thompson_1.ogg",
+    "onsets": [
+     352,
+     4203,
+     7916,
+     11706,
+     15510,
+     19306
+    ]
+   }
+  ],
+  "mp40": [
+   {
+    "file": "mp40_1.ogg",
+    "onsets": [
+     352,
+     5494,
+     10575,
+     15667,
+     20762,
+     25833
+    ]
+   }
+  ],
+  "ppsh": [
+   {
+    "file": "ppsh_1.ogg",
+    "onsets": [
+     352,
+     3022,
+     5779,
+     8507,
+     11079,
+     13925,
+     16580,
+     19330
+    ]
+   }
+  ],
+  "stg44": [
+   {
+    "file": "stg44_1.ogg",
+    "onsets": [
+     352,
+     5112,
+     9782,
+     14459,
+     19282,
+     23906
+    ]
+   }
+  ],
+  "sten": [
+   {
+    "file": "sten_1.ogg",
+    "onsets": [
+     352,
+     5281,
+     10231,
+     14991,
+     20010
+    ]
+   }
+  ],
+  "smg": [
+   {
+    "file": "smg_1.ogg",
+    "onsets": [
+     352,
+     4479,
+     8520,
+     12533,
+     16607,
+     20718
+    ]
+   }
+  ],
+  "garand": [
+   {
+    "file": "garand_1.ogg"
+   }
+  ],
+  "kar98k": [
+   {
+    "file": "kar98k_1.ogg"
+   }
+  ],
+  "mosin": [
+   {
+    "file": "mosin_1.ogg"
+   }
+  ],
+  "enfield": [
+   {
+    "file": "enfield_1.ogg"
+   }
+  ],
+  "springfield": [
+   {
+    "file": "springfield_1.ogg"
+   }
+  ],
+  "carbine": [
+   {
+    "file": "carbine_1.ogg"
+   }
+  ],
+  "rifle_bolt": [
+   {
+    "file": "rifle_bolt_1.ogg"
+   }
+  ],
+  "rifle_semi": [
+   {
+    "file": "rifle_semi_1.ogg"
+   }
+  ],
+  "m1911": [
+   {
+    "file": "m1911_1.ogg"
+   }
+  ],
+  "luger": [
+   {
+    "file": "luger_1.ogg"
+   }
+  ],
+  "p38": [
+   {
+    "file": "p38_1.ogg"
+   }
+  ],
+  "pistol": [
+   {
+    "file": "pistol_1.ogg"
+   }
+  ],
+  "shotgun": [
+   {
+    "file": "shotgun_1.ogg"
+   }
+  ],
+  "at_rifle": [
+   {
+    "file": "at_rifle_1.ogg"
+   }
+  ],
+  "garand_ping": [
+   {
+    "file": "garand_ping_1.ogg"
+   }
+  ],
+  "tank_cannon": [
+   {
+    "file": "tank_cannon_1.ogg"
+   }
+  ],
+  "artillery_fire": [
+   {
+    "file": "artillery_fire_1.ogg"
+   }
+  ],
+  "expl_small": [
+   {
+    "file": "expl_small_1.ogg"
+   },
+   {
+    "file": "expl_small_2.ogg"
+   }
+  ],
+  "expl_med": [
+   {
+    "file": "expl_med_1.ogg"
+   },
+   {
+    "file": "expl_med_2.ogg"
+   }
+  ],
+  "expl_big": [
+   {
+    "file": "expl_big_1.ogg"
+   },
+   {
+    "file": "expl_big_2.ogg"
+   }
+  ],
+  "shell_incoming": [
+   {
+    "file": "shell_incoming_1.ogg"
+   },
+   {
+    "file": "shell_incoming_2.ogg"
+   }
+  ],
+  "bullet_by": [
+   {
+    "file": "bullet_by_1.ogg"
+   },
+   {
+    "file": "bullet_by_2.ogg"
+   }
+  ],
+  "metal_impact": [
+   {
+    "file": "metal_impact_1.ogg"
+   },
+   {
+    "file": "metal_impact_2.ogg"
+   }
+  ],
+  "ricochet": [
+   {
+    "file": "ricochet_1.ogg"
+   },
+   {
+    "file": "ricochet_2.ogg"
+   },
+   {
+    "file": "ricochet_3.ogg"
+   }
+  ],
+  "stuka_siren": [
+   {
+    "file": "stuka_siren_1.ogg"
+   }
+  ],
+  "rocket_launch": [
+   {
+    "file": "rocket_launch_1.ogg"
+   }
+  ],
+  "mortar_fire": [
+   {
+    "file": "mortar_fire_1.ogg"
+   }
+  ],
+  "flak": [
+   {
+    "file": "flak_1.ogg"
+   }
+  ],
+  "flamethrower": [
+   {
+    "file": "flamethrower_1.ogg"
+   }
+  ],
+  "air_raid_siren": [
+   {
+    "file": "air_raid_siren_1.ogg"
+   }
+  ],
+  "officer_whistle": [
+   {
+    "file": "officer_whistle_1.ogg"
+   }
+  ],
+  "bolt_cycle": [
+   {
+    "file": "bolt_cycle_1.ogg"
+   }
+  ],
+  "radio_static": [
+   {
+    "file": "radio_static_1.ogg"
+   }
+  ],
+  "field_telephone": [
+   {
+    "file": "field_telephone_1.ogg"
+   }
+  ],
+  "body_fall": [
+   {
+    "file": "body_fall_1.ogg"
+   }
+  ],
+  "glass_break": [
+   {
+    "file": "glass_break_1.ogg"
+   }
+  ],
+  "footsteps": [
+   {
+    "file": "footsteps_1.ogg"
+   }
+  ],
+  "splash": [
+   {
+    "file": "splash_1.ogg"
+   }
+  ],
+  "thunder": [
+   {
+    "file": "thunder_1.ogg"
+   }
+  ],
+  "tank_engine": [
+   {
+    "file": "tank_engine_1.ogg"
+   }
+  ],
+  "truck": [
+   {
+    "file": "truck_1.ogg"
+   }
+  ],
+  "aircraft_flyby": [
+   {
+    "file": "aircraft_flyby_1.ogg"
+   }
+  ],
+  "amb_wind": [
+   {
+    "file": "amb_wind_1.ogg"
+   }
+  ],
+  "amb_rain": [
+   {
+    "file": "amb_rain_1.ogg"
+   }
+  ],
+  "amb_distant_battle": [
+   {
+    "file": "amb_distant_battle_1.ogg"
+   }
+  ]
+ }
+}

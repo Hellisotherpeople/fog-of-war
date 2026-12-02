@@ -1,6 +1,19 @@
 """The Game: owns the world and runs the turn loop."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+    from .brain import SideBrain
+    from .drill import Drill
+    from .duty import Duty
+    from .fires import Fires
+    from .gamemap import GameMap
+    from .strategic import Sector
+    from .streaming import Landscape
+    from .support import Support
+
 from .constants import cap
 
 import datetime as dt
@@ -115,6 +128,34 @@ class SoundMark:
 
 
 class Game:
+    # Explicit types for attributes initialized lazily or in enter_sector()
+    sector: Sector
+    map: GameMap
+    player: Actor
+    brains: dict[str, SideBrain]
+    support: Support
+    fires: Fires
+    landscape: Landscape | None
+    duty: Duty | None
+    drill: Drill | None
+    lit: NDArray[np.bool_] | None
+    aboard: dict[str, Any] | None
+    agent: dict[str, Any] | None
+    pow: dict[str, Any] | None
+    ship_ashore: dict[str, Any] | None
+    renegade: bool
+    autopilot: bool
+    mission: dict[str, Any] | None
+    recon_log: dict[tuple[str, int], dict[str, Any]]
+    reported_intel: dict[tuple[str, int], tuple[int, int, int]]
+    front_marks: list[dict[str, Any]]
+    _cb_warn: list[tuple[int, tuple[int, int], bool]]
+    _prefs: dict[str, Any]
+    impacts: list[tuple[int, int]]
+    death_text: str | None
+    death_timeline: list[Any] | None
+    victory_text: str | None
+
     def __init__(self, theatre_id: str, nation: str, role: str | None = None, seed: int | None = None,
                  setup: dict | None = None, **kw):
         from .packs import load_all as _load_packs
@@ -160,7 +201,7 @@ class Game:
         self.terrain_dirty = False
         self._dirty_rects: list[tuple[int, int, int, int]] = []
         self.ai_last_whizz = -1
-        self.lit = None
+        self.lit: NDArray[np.bool_] | None = None
         self.view_range_cache = 60
         self.player_binoculars = False
         self.stats = Counter()
@@ -169,9 +210,9 @@ class Game:
         self.withdrawing = {}
         self.first_battle = True
         self.game_over = False
-        self.death_text = None
-        self.death_timeline = None
-        self.victory_text = None
+        self.death_text: str | None = None
+        self.death_timeline: Any = None
+        self.victory_text: str | None = None
         self.last_whizz_msg = -99
         self.player_orders = ""
         self.orders_turn = -99
@@ -186,23 +227,23 @@ class Game:
         except (TypeError, ValueError):
             pass
         self.strategic = Strategic(self.theatre, self.rng, self.year, scale=self.troop_scale)
-        self.sector = None
-        self.map = None
+        self.sector = cast("Sector", None)
+        self.map = cast("GameMap", None)
         self.actors: list[Actor] = []
         self.vehicles: list[Vehicle] = []
         self.squads: list[Squad] = []
-        self.soldier_at: dict = {}
-        self.soldier_at_z: dict = {}          # (x, y, z) -> actor on an upper floor or in a cellar
-        self.vehicle_at: dict = {}
+        self.soldier_at: dict[tuple[int, int], Actor] = {}
+        self.soldier_at_z: dict[tuple[int, int, int], Actor] = {}          # (x, y, z) -> actor on an upper floor or in a cellar
+        self.vehicle_at: dict[tuple[int, int], Vehicle] = {}
         self.brains = {}
-        self.player = None
+        self.player = cast("Actor", None)
         self.briefing: list[str] = []
         self._arr_turn = -1
-        self._arr = None
-        self._enemy_arr = {}
-        self.support = None
+        self._arr: NDArray[np.float32] | None = None
+        self._enemy_arr: dict[str, Any] = {}
+        self.support = cast("Support", None)
         self.companions: list[Actor] = []
-        self.auto_path = None
+        self.auto_path: list[tuple[int, int]] | None = None
         self.sector_log: list[str] = []
         self.last_strategic = 0
         self.captured = Counter()
@@ -894,7 +935,7 @@ class Game:
                     dst.units[sq.side][self.SALLY_KIND.get(sq.kind, "inf")] += 1
                     st.note_attack(dst, sq.side, self.sector, planned=True)
                 sq.sally = None
-                sq.gone = not sq.members
+                sq.gone = not sq.members and not sq.vehicles
             elif self.turn - sal["turn"] > 2400 or sq.order.kind == "retreat" or sq.state == "rout":
                 sq.sally = None                            # couldn't get through: they stay and fight here
                 from .ai import Order
@@ -1680,7 +1721,11 @@ class Game:
         if native.core is not None and hasattr(native.core, 'SpatialIndex'):
             sides = np.array([0 if a.side == ALLIES else 1 for a in acts], np.int8)
             flags = np.array([(1 if a.is_player else 0) | (2 if a.body.downed() else 0) for a in acts], np.int8)
-            self._native_near = native.core.SpatialIndex(pos, sides, flags)
+            zs = np.array([max(-128, min(127, int(getattr(a, "z", 0)))) for a in acts], np.int8)
+            try:
+                self._native_near = native.core.SpatialIndex(pos, sides, flags, zs)
+            except TypeError:
+                self._native_near = native.core.SpatialIndex(pos, sides, flags)
         else:
             self._native_near = None
         self._native_enemy = {}
@@ -1715,7 +1760,7 @@ class Game:
                      for a in buckets.get((bx,by), {}).values()
                      if abs(a.x-x) <= r and abs(a.y-y) <= r and (side is None or a.side == side)]
             # Preserve actor order: tie-breaking and RNG consumption remain unchanged.
-            found.sort(key=lambda a: self._arr_index[a.id])
+            found.sort(key=lambda a: self._arr_index.get(a.id, 10**9))
             return found
         idx = np.nonzero((np.abs(pos[:, 0] - x) <= r) & (np.abs(pos[:, 1] - y) <= r))[0]
         return [acts[i] for i in idx if side is None or acts[i].side == side]
@@ -1744,6 +1789,17 @@ class Game:
             result.append([actors[i] for i in ids])
         return result
 
+    def note_status(self, a):
+        """Sync mid-turn downed/storey status into the cached native SpatialIndex."""
+        n_idx = self.__dict__.get('_native_near')
+        if n_idx is not None and self._arr is not None and self._arr_turn == self.turn:
+            i = self._arr_index.get(a.id)
+            if i is not None:
+                if hasattr(n_idx, 'set_flag'):
+                    n_idx.set_flag(i, (1 if a.is_player else 0) | (2 if a.body.downed() else 0))
+                if hasattr(n_idx, 'set_z'):
+                    n_idx.set_z(i, max(-128, min(127, int(getattr(a, "z", 0)))))
+
     def note_move(self, a):
         """Keep the cached position arrays in step with a soldier who just moved."""
         if self._arr is not None and self._arr_turn == self.turn:
@@ -1753,6 +1809,10 @@ class Game:
                 self._arr[0][i, 1] = a.y
                 if self.__dict__.get('_native_near') is not None:
                     self._native_near.move_to(i, a.x, a.y)
+                    if hasattr(self._native_near, 'set_z'):
+                        self._native_near.set_z(i, max(-128, min(127, int(getattr(a, "z", 0)))))
+                    if hasattr(self._native_near, 'set_flag'):
+                        self._native_near.set_flag(i, (1 if a.is_player else 0) | (2 if a.body.downed() else 0))
                 else:
                     cell = a.x//16, a.y//16
                     prev = self._near_cells[a.id]
@@ -2152,6 +2212,9 @@ class Game:
                 return
             # someone else carries on (succession.py): this body is one of the war's dead like any other
         else:
+            cause = "fire" if a.body.burning else ("blast" if (getattr(a.body, "wounds", None) and any(
+                getattr(w, "kind", "") in ("blast", "shrapnel", "fragment") for w in a.body.wounds)) else "shot")
+            self.audio("death", a.x, a.y, 76, extra=cause)
             from . import social
             social.died(self, a, killer)             # his buddy, and the man who shot him
             from . import bonds
@@ -2255,7 +2318,7 @@ class Game:
             return
         self.game_over = True
         cause = b.cause or "wounds"
-        where = f"{self.sector.name}"
+        where = f"{getattr(self.sector, 'name', None) or 'the field'}"
         who = ""
         k = killer if killer is not None else b.killer
         if k is not None and getattr(k, "vt", None) is not None:
@@ -2712,12 +2775,15 @@ class Game:
                 if item.data:
                     item.data.pop('on_vehicle', None)
 
-    def explosive_danger(self, x, y, r):
+    def explosive_danger(self, x, y, r, z=0):
         best = None
         bd = r + 0.5
         for e in self.explosives:
             if e["holder"] is not None or (e.get("hidden") and e["fuse"] > 2):
                 continue                           # (a charge on a time pencil: nobody knows it's there)
+            ez = int((e["item"].data or {}).get("z", 0))
+            if ez != z:
+                continue
             d = math.hypot(e["x"] - x, e["y"] - y)
             if d < bd and e["item"].t.blast_r > 0:
                 bd, best = d, (e["x"], e["y"])
@@ -2796,13 +2862,14 @@ class Game:
                     if a is not None and a.alive:
                         a.body.burning = max(a.body.burning, 4)
                         hit_actor(self, a, self.rng.uniform(10, 30), "burn", thrower, "a Molotov cocktail")
-            v = self.vehicle_at.get((x, y))
+            iz = int((item.data or {}).get("z", 0))
+            v = self.vehicle_at.get((x, y)) if iz == 0 else None
             if v is not None and not v.dead:
                 vt = v.vt
                 # the engine deck (the rear) is where a bottle does its work; a truck burns from anywhere
                 from .combat import vehicle_face
                 rear = vt.vtype in ("truck", "car", "halftrack", "armcar") or \
-                    vehicle_face(v, x, y) == 2 or self.rng.random() < 0.35
+                    vehicle_face(v, x, y) in (2, 3) or self.rng.random() < 0.35
                 if rear and self.rng.random() < 0.75:
                     v.burning = max(v.burning, 30)
                     self.msg(f"Flames run over the engine deck of {self.name_of_vehicle(v)}!", "combat", v.pos)
@@ -2822,12 +2889,13 @@ class Game:
                         ignite(self, x + dx, y + dy, t.fire)
         if t.gtype == "wp":
             # phosphorus clings: a man it catches keeps burning, and a truck's paint and canvas go up
+            iz = int((item.data or {}).get("z", 0))
             for dx in range(-2, 3):
                 for dy in range(-2, 3):
-                    a = self.actor_at(x + dx, y + dy, int((item.data or {}).get("z", 0)))
+                    a = self.actor_at(x + dx, y + dy, iz)
                     if a is not None and a.alive and self.rng.random() < 0.4:
                         a.body.burning = max(a.body.burning, self.rng.randint(3, 8))
-                    v = self.vehicle_at.get((x + dx, y + dy))
+                    v = self.vehicle_at.get((x + dx, y + dy)) if iz == 0 else None
                     if v is not None and not v.dead and self.rng.random() < 0.25:
                         v.burning = max(v.burning, 20)
             if self.can_see(x, y):
@@ -2992,7 +3060,11 @@ class Game:
             best = None
             best_d2 = 0.0
             if use_native_near:
-                hit = n_idx.nearest_of_side(0 if s == ALLIES else 1, float(x), float(y))
+                try:
+                    hit = n_idx.nearest_of_side(0 if s == ALLIES else 1, float(x), float(y),
+                                                float(max_hear) if max_hear < 1e8 else None)
+                except TypeError:
+                    hit = n_idx.nearest_of_side(0 if s == ALLIES else 1, float(x), float(y))
                 if hit is not None:
                     k, best_d2 = hit
                     if acts[k].active:
@@ -3748,10 +3820,13 @@ class Game:
         """After the player acts: run the world until the player may act again."""
         n = 0
         p = self.player
-        while (p.moves <= 0 or not p.body.conscious) and not self.game_over and n < max_turns:
+        while (self.player.moves <= 0 or not self.player.body.conscious) and not self.game_over and \
+                not self.__dict__.get("succession_pending") and n < max_turns:
             self.world_turn()
             n += 1
-            if not p.body.conscious and n % 5 == 0:
+            if self.player is not p or self.__dict__.get("succession_pending"):
+                break
+            if not self.player.body.conscious and n % 5 == 0:
                 break
         self.player_fov()
         return n
@@ -3771,6 +3846,9 @@ class Game:
         from .afteraction import sample as _after_sample
         _after_sample(self)
         from .marks import remember_enemies as _remember_enemies
+        from . import sitrep as _sitrep
+        _sitrep.record_sightings(self)
+        _sitrep.maybe_ask_report(self)
         _remember_enemies(self)
         if self.turn % 3 == 0:
             from .coach import tick as _coach_tick
@@ -3811,8 +3889,9 @@ class Game:
                 continue
             if not 0 <= a.morale <= 100:
                 a.morale = min(100.0, max(0.0, a.morale))      # (brave or broken, but within the scale)
-            a.moves += a.speed(self.turn) if a is not p else a.speed()
-            if a is p and not self.__dict__.get("autopilot") and not a.ai.get("sleeping"):
+            cur_p = self.player
+            a.moves += a.speed(self.turn) if a is not cur_p else a.speed()
+            if a is cur_p and not self.__dict__.get("autopilot") and not a.ai.get("sleeping"):
                 # (no banking seconds while you're out cold or idle: a turn's worth, never a fortnight's)
                 a.moves = min(a.moves, max(100, a.speed()))
                 continue                          # (on autopilot, you're one of them: succession.py)
@@ -3843,6 +3922,10 @@ class Game:
                         raise
                 v.moves -= max(25, cost or 100)
         self.vehicles = [v for v in self.vehicles if not (v.dead and v.x < 0)]
+        # player tactical overwatch (zero cost when not watching)
+        if p is not None and p.alive and p.ai.get("overwatch") is not None:
+            from . import overwatch as _OW
+            _OW.check(self)
         # physiology & nerves
         officers = [a for a in self.actors if a.rank >= 8 and a.active and not a.downed] if self.turn % 2 == 0 else []
         for a in list(self.actors):
@@ -4271,7 +4354,7 @@ class Game:
                 sg = by_id.get(job["by"])
                 if self.turn >= job["end"]:
                     MED.finish_surgery(self, sg, a)
-                elif sg is None or not sg.alive or not sg.active or max(abs(sg.x - a.x), abs(sg.y - a.y)) > 1:
+                elif sg is None or not sg.alive or not sg.active or sg.z != a.z or max(abs(sg.x - a.x), abs(sg.y - a.y)) > 1:
                     MED.finish_surgery(self, None, a)       # the surgeon's gone: someone closes up
                     if sg is not None and sg.is_player:
                         self.msg(f"You leave the table half-done. An orderly closes {a.him} up as best he can.", "warn")

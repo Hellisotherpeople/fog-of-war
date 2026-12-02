@@ -1,0 +1,13 @@
+[tool.ty.environment]
+python-version = "3.12"
+extra-paths = ["typings"]
+
+[tool.ty.src]
+include = ["fow"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["F821", "F822", "F823", "F631", "F632", "F634", "F706", "F704", "F702", "F701", "F601", "F602", "F622"]

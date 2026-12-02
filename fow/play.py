@@ -27,7 +27,7 @@ from .play_target import PlayTargetMixin
 from .render import (Camera, Popup, apply_condition_filters, draw_cursor, draw_effects,
                      draw_entities, draw_line, draw_look_tooltip, draw_log, draw_map,
                      draw_overlays, draw_panel, draw_popup, draw_tooltip)
-from .senses import player_can_see_actor
+from .senses import player_can_see_actor, vehicle_visible
 
 MOVE_KEYS = {
     E.KeySym.UP: (0, -1), E.KeySym.DOWN: (0, 1), E.KeySym.LEFT: (-1, 0), E.KeySym.RIGHT: (1, 0),
@@ -124,6 +124,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         self.overlay = None
         self._cam_locked = False
         self.view_center = None         # None: the camera follows you; else the world point it's parked on
+        self.view_z = None              # None: view player's own storey; else int storey being looked at
         self.cam_c = None               # where the view is centred now (float world coords) - glides to cam_target
         self.cam_target = None
         self._cam_t = time.monotonic()
@@ -144,16 +145,66 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             game.msg("(? for help. Your body, kit and orders are on the right. Right-click the map for options.)", "system")
 
     # ================================================================== rendering
-    CURSOR_MODES = ("target", "throw", "order_target", "radio_target", "flare_target", "look", "place",
-                    "travel_pick", "nearby")
+    CURSOR_MODES = ("target", "throw", "order_target", "radio_target", "flare_target", "overwatch_target",
+                    "look", "place", "travel_pick", "nearby")
+
+    def view_z_now(self) -> int:
+        p = self.game.player
+        pz = 0 if (p is None or p.vehicle is not None) else getattr(p, "z", 0)
+        vz = self.__dict__.get("view_z")
+        return pz if vz is None else vz
+
+    def reset_view_z(self, announce=False):
+        if self.__dict__.get("view_z") is not None:
+            self.view_z = None
+            if announce:
+                from . import floors as _FL
+                pz = 0 if self.game.player.vehicle is not None else getattr(self.game.player, "z", 0)
+                self.game.msg(f"Looking back at {_FL.floor_label(pz).lower()}.", "info")
+
+    def shift_view_z(self, dz: int, announce: bool = True):
+        g = self.game
+        p = g.player
+        if g.__dict__.get("domain") == "aboard":
+            if announce:
+                g.msg("Aboard ship: use < / > at a ladder to go between decks.", "info")
+            return
+        from . import floors as _FL
+        lo, hi = _FL.storey_bounds(g.map)
+        if lo == 0 and hi == 0:
+            if announce:
+                g.msg("Everything round here is single-storey — no upper floors or cellars to look into.", "info")
+            return
+        pz = 0 if p.vehicle is not None else getattr(p, "z", 0)
+        cur = self.view_z_now()
+        nz = max(lo, min(hi, cur + dz))
+        if nz == cur:
+            if announce:
+                g.msg(f"Nothing {'higher' if dz > 0 else 'lower'} than {_FL.floor_label(cur).lower()} here.", "info")
+            return
+        if nz == pz:
+            self.view_z = None
+            if announce:
+                g.msg(f"Back to your floor ({_FL.floor_label(pz)}).", "info")
+        else:
+            self.view_z = nz
+            if announce:
+                which = "up" if nz > pz else "down"
+                g.msg(f"Looking {which} at {_FL.floor_label(nz).lower()} (you are on {_FL.floor_label(pz).lower()}). "
+                      "([ / ] storey, 0 or Esc return)", "info")
 
     def sprites(self):
         gfx = getattr(self.app, "gfx", None)
         return gfx is not None and gfx.sprites_on()
 
+    def counters(self):
+        gfx = getattr(self.app, "gfx", None)
+        return gfx is not None and hasattr(gfx, "counters_on") and gfx.counters_on()
+
     def render(self, con):
         g = self.game
         p = g.player
+        g.__dict__["_view_z"] = self.view_z_now()
         if g.__dict__.get("domain", "land") in ("air", "sea") and g.__dict__.get("skysea") is not None and \
                 not getattr(self, "_skysea_pushed", False):
             from .skyseaui import SkySeaState
@@ -305,17 +356,28 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         draw_log(con, g, self.log_scroll)
         if self.overlay is not None:
             self._finish_overlay()
+        from . import floors as _FL
+        from .play_target import TARGET_SORT_LABEL
+        _lo_z, _hi_z = _FL.storey_bounds(g.map) if g.__dict__.get("domain", "land") == "land" else (0, 0)
+        _has_z = (_lo_z != 0 or _hi_z != 0)
+        _pz = 0 if p.vehicle is not None else getattr(p, "z", 0)
+        _vz = self.view_z_now()
+        _sort_k = (getattr(self.app, "settings", None) or {}).get("target_sort", "threat")
+        _sort_lbl = TARGET_SORT_LABEL.get(_sort_k, _sort_k)
         if self.mode != "normal":
-            hint = {"target": "FIRE: cursor/Tab target, f/Enter fire, a aim, A aim&fire, F mode, % odds, Esc cancel",
+            _fl_tag = f" [{_FL.floor_label(_vz, short=True)}]" if _has_z else ""
+            _fl_key = ", [/] floor" if _has_z else ""
+            hint = {"target": f"FIRE{_fl_tag} (sort:{_sort_lbl} s): Tab next, f fire, S suppress, a/A aim, w watch, F mode{_fl_key}, % odds, Esc",
                     "throw": (("RIFLE GRENADE: pick the spot, t/Enter fire, Esc cancel"
                                if ((self.pending or {}).get("item") is not None
                                    and (self.pending or {}).get("item").t.get("launch")) else
                                f"THROW: pick the spot, t/Enter throw, c cook ({self.cook}s), Esc cancel")),
-                    "look": "LOOK: move cursor, 1-5 mark, Enter walk, Esc done",
+                    "look": f"LOOK{_fl_tag}: move cursor{_fl_key}, 1-5 mark, Enter walk, Esc done",
                     "nearby": "AROUND YOU: everything you can see and hear, nearest first (the list is on the right)",
                     "order_target": self._order_hint_line(),
                     "radio_target": "FIRE MISSION: pick the target, Enter confirm, Esc cancel",
                     "flare_target": "FLARE: pick where to fire it, Enter confirm",
+                    "overwatch_target": "OVERWATCH: aim the lane to watch, Enter/w/* confirm, Esc cancel",
                     "place": "PLACE: choose an adjacent tile (direction key)",
                     "peek": "PEEK: lean out which way? (direction key, Esc cancel)",
                     "travel_pick": ""}.get(self.mode, "")
@@ -323,6 +385,12 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 top.print(0, 0, f" {hint} ", fg=(20, 20, 20), bg=(220, 200, 120))
                 if self.overlay is not None:
                     self.overlay.rgba["bg"][: len(hint) + 2, 0, 3] = 255
+        elif _vz != _pz:
+            which = "UP" if _vz > _pz else "DOWN"
+            hint = f"LOOKING {which}: {_FL.floor_label(_vz)} (you are on {_FL.floor_label(_pz)}) — [ / ] floor, 0 / Home / Esc return"
+            top.print(0, 0, f" {hint} ", fg=(20, 20, 20), bg=(235, 205, 120))
+            if self.overlay is not None:
+                self.overlay.rgba["bg"][: len(hint) + 2, 0, 3] = 255
         elif self.__dict__.get("wait") is not None and self.auto_wait > 0 and not self.wait.get("quick"):
             hint = self.wait_banner()
             top.print(0, 0, f" {hint} ", fg=(20, 20, 20), bg=(170, 200, 230))
@@ -499,7 +567,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 ch, col = ("·", (120, 190, 255)) if a.side == p.side else ("x", (255, 90, 70))
                 con.print(cx, cy, ch, fg=col, bg=tuple(int(c) for c in cols[cx - x0, cy - y0]))
         for v in g.vehicles:
-            if v.dead or (p.vehicle is not v and not m.visible[v.x, v.y]):
+            if v.dead or (p.vehicle is not v and not vehicle_visible(g, v)):
                 continue
             cx, cy = x0 + v.x // bw, y0 + v.y // bh
             if x0 <= cx < x0 + W and y0 <= cy < y0 + H:
@@ -598,6 +666,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
 
     def recenter(self):
         self.view_center = None
+        self.view_z = None
         self._cam_locked = False
         self.cam_target = list(self._player_center(self.game))
 
@@ -623,6 +692,8 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         p = g.player
         cx, cy = self.cursor
         ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
+        from . import tactical_preview as _TP
+        preview = _TP.cursor_preview(g, self)
         if not sprites:
             mc = self._mapcon if getattr(self, "_mapcon", None) is not None else con
             pl = self.order_plan() if self.mode == "order_target" else None
@@ -630,10 +701,41 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 from . import planview
                 from .anim import now
                 planview.cells(mc, self.cam, pl, now())
-            elif self.mode in ("target", "throw", "flare_target", "radio_target", "order_target"):
-                draw_line(mc, g, self.cam, ox, oy, cx, cy)
+            elif self.mode in ("target", "throw", "flare_target", "radio_target", "order_target", "overwatch_target"):
+                eff_rng = None
+                if self.mode == "target":
+                    if p.vehicle is not None and p.vehicle.mount is not None:
+                        eff_rng = 36 if (self.pending or {}).get("mg") else p.vehicle.mount.rng
+                    elif p.weapon is not None and p.weapon.t.kind == "gun":
+                        eff_rng = p.weapon.t.rng
+                draw_line(mc, g, self.cam, ox, oy, cx, cy, max_rng=eff_rng)
+            if preview and preview.get("cells"):
+                _BG = {"blast": (78, 28, 18), "flame": (92, 46, 14), "smoke": (58, 64, 72),
+                       "backblast": (86, 44, 16), "danger": (145, 24, 20), "land": (98, 72, 20),
+                       "watch": (24, 58, 72)}
+                _FG = {"danger": (255, 110, 80), "land": (255, 220, 110), "watch": (145, 225, 245)}
+                for px_, py_, kind in preview["cells"]:
+                    if not self.cam.on_screen(px_, py_):
+                        continue
+                    sx, sy = self.cam.to_screen(px_, py_)
+                    if not (0 <= sx < mc.width and 0 <= sy < mc.height):
+                        continue
+                    bgc = _BG.get(kind)
+                    if bgc is not None:
+                        mc.rgb["bg"][sx, sy] = bgc
+                    if kind == "land":
+                        mc.rgb["ch"][sx, sy] = ord("×")
+                        mc.rgb["fg"][sx, sy] = _FG["land"]
+                    elif kind == "danger":
+                        mc.rgb["fg"][sx, sy] = _FG["danger"]
+                    elif kind == "watch" and mc.rgb["ch"][sx, sy] in (ord(" "), ord("."), ord(",")):
+                        mc.rgb["ch"][sx, sy] = ord("·")
+                        mc.rgb["fg"][sx, sy] = _FG["watch"]
             draw_cursor(mc, self.cam, cx, cy)
         lines, title = self.describe_tile(cx, cy, targeting=self.mode == "target")
+        if preview and preview.get("warnings") and self.popups == []:
+            for wline in reversed(preview["warnings"]):
+                lines.insert(0, wline)
         if self.mode == "nearby":
             e = self._nearby_entry()
             if e is not None and e.get("heard") is not None:
@@ -677,7 +779,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         p = g.player
         w = p.weapon
         e = self._target_at((cx, cy))
-        if not icons.on() or e is None or e is p or getattr(e, "vt", None) is not None or w is None or \
+        if not icons.on() or p.vehicle is not None or e is None or e is p or getattr(e, "vt", None) is not None or w is None or \
                 w.t.kind != "gun" or not g.map.visible[cx, cy] or not player_can_see_actor(g, e):
             return
         pr = estimate_hit(g, p, w, e)
@@ -714,7 +816,9 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             (getattr(self.app, "settings", None) or {}).get("tell_dwell", 1.1))
 
     ESSENTIAL = ("Here:", "LIVE", "A mine", "up on ", "hands raised", "down, wounded", "Your rounds",
-                 "in reach", "too far", "Bringing", "On the way", "behind good cover", "partly covered")
+                 "in reach", "too far", "Bringing", "On the way", "behind good cover", "partly covered",
+                 "WARNING:", "BACKBLAST:", "DANGER CLOSE", "Friendly in", "Wall in the way",
+                 "Past your reach", "Cooking", "In sight of", "Out of visible")
 
     def essential(self, lines, title):
         """What a look must say before the words are due: the name, and anything you'd be hurt for missing."""
@@ -802,9 +906,10 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         vis = m.visible[x, y]
         if not m.explored[x, y]:
             return [("You haven't seen that ground.", UI_DIM)], None
+        vz = self.view_z_now()
         tgt = self._target_at((x, y))
-        a = tgt if (tgt is not None and getattr(tgt, "vt", None) is None) else g.actor_at(x, y, p.z)
-        v = g.vehicle_at.get((x, y))
+        a = tgt if (tgt is not None and getattr(tgt, "vt", None) is None) else g.actor_at(x, y, vz)
+        v = g.vehicle_at.get((x, y)) if vz == 0 else None
         if v is None and m.t[x, y] == T.ID["wreck"]:
             v = next((w for w in g.vehicles if w.dead and (x, y) in (w.__dict__.get("_cells") or ())), None)
         ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
@@ -823,7 +928,13 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                     st = "hands raised"
                 elif a.downed:
                     st = "down, wounded"
-                where = m.describe(x, y)
+                az = getattr(a, "z", 0)
+                if az:
+                    from .floors import tile_at as _ftile
+                    ft = _ftile(m, x, y, az)
+                    where = ft.name if ft is not None else m.describe(x, y)
+                else:
+                    where = m.describe(x, y)
                 lines.append((f"{st} in {where}", col))
                 if a.weapon is not None and (d < 25 or g.player_binoculars):
                     lines.append((f"armed with {'a ' if not a.weapon.t.name[0] in 'AEIOU' else 'an '}{a.weapon.t.name}", UI_TEXT))
@@ -860,7 +971,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                     cond.append("soaked")
                 if cond and d < 30:
                     lines.append((", ".join(cond), (190, 200, 220)))
-                if targeting and not friend and p.weapon is not None and p.weapon.t.kind == "gun":
+                if targeting and not friend and p.vehicle is None and p.weapon is not None and p.weapon.t.kind == "gun":
                     pr = estimate_hit(g, p, p.weapon, a)
                     word, wcol = describe_chance(pr)
                     lines.append((f"{yards(d)}: {word}", wcol))
@@ -880,13 +991,39 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                         factors.append(f"high ground {dz}F")
                     if p.weapon.t.cat in ("lmg", "hmg") and p.stance != 2 and not p.deployed:
                         factors.append("hip-fire")
+                    from .combat import weapon_rested
+                    rested, rwhy = weapon_rested(g, p, x, y)
+                    if rested:
+                        lines.append((f"Rested: {rwhy} (steady aim & recoil)", (155, 225, 145)))
                     if cov >= 70:
                         factors.append(f"heavy cover ({int(cov)}%)" if self.app.show_numbers else "behind good cover")
                     elif cov >= 35:
                         factors.append(f"partial cover ({int(cov)}%)" if self.app.show_numbers else "partly covered")
                     if factors:
                         lines.append((" · ".join(factors), (225, 195, 115)))
-                    lines.append(("F: mode  n: %", UI_DIM))
+                    lines.append(("S: suppress  F: mode  %: odds", UI_DIM))
+                elif targeting and not friend and p.vehicle is not None and p.vehicle.player_crewed:
+                    pv = p.vehicle
+                    mg_mode = bool((self.pending or {}).get("mg"))
+                    if mg_mode:
+                        lines.append((f"{yards(d)}: [MG] {pv.mg_ammo} rounds", (215, 225, 165)))
+                    elif pv.mount is not None and pv.mount.flame:
+                        lines.append((f"{yards(d)}: [FLAME] {pv.ai.get('flame_fuel', 80)} bursts", (245, 175, 95)))
+                    elif pv.mount is not None:
+                        shell = pv.ammo_choice.upper()
+                        lines.append((f"{yards(d)}: [{shell}] AP {pv.ap} / HE {pv.he} (F: switch)", (225, 210, 145)))
+                    from . import vdamage as VD
+                    want_o = octant(x - pv.x, y - pv.y)
+                    tr = VD.traverse(pv)
+                    if not pv.vt.turret or tr == "jammed":
+                        ref = pv.turret if tr == "jammed" else pv.facing
+                        if (want_o - ref) % 8 not in (0, 1, 7):
+                            lines.append(("Hull will pivot to bear" if tr != "jammed" else "Turret jammed — hull must pivot", (240, 180, 100)))
+                    elif tr == "hand":
+                        diff = (want_o - pv.turret) % 8
+                        if diff not in (0, 1, 7):
+                            steps = min(diff, 8 - diff)
+                            lines.append((f"Turret hand-crank ({steps} step{'s' if steps > 1 else ''})", (240, 180, 100)))
         elif v is not None and (vis or p.vehicle is v):
             friend = v.side == p.side
             far = d > 70 and not g.player_binoculars and p.vehicle is not v
@@ -917,9 +1054,13 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             if targeting and not friend:
                 rel = (__import__("fow.gamemap", fromlist=["octant"]).octant(ox - v.x, oy - v.y) - v.facing) % 8
                 face = "its front" if rel in (0, 1, 7) else "its side" if rel in (2, 6) else "its rear"
-                from . import vdamage as VD
+                from . import vdamage as VD, vlayout as VL
                 hd = VD.is_hull_down(g, v, ox, oy)
-                lines.append((f"{yards(d)}, looking at {face}" + (" (HULL-DOWN)" if hd else ""), UI_TEXT))
+                z_key = ("turret_front" if hd else "hull_upper") if rel in (0, 1, 7) else (
+                    "hull_side" if rel in (2, 6) else "hull_rear")
+                arm_mm = int(round(VL.plate(v.vt, z_key)))
+                arm_s = f" (~{arm_mm}mm)" if (self.app.show_numbers and arm_mm > 0) else ""
+                lines.append((f"{yards(d)}, looking at {face}{arm_s}" + (" (HULL-DOWN)" if hd else ""), UI_TEXT))
                 w = p.weapon
                 if p.vehicle is not None and p.vehicle.mount is not None:
                     pv = p.vehicle
@@ -927,43 +1068,62 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                     shell = pv.ammo_choice if not (self.pending or {}).get("mg") else "mg"
                     if shell == "ap" and pv.ap > 0:
                         pen = mt.ap_pen * max(0.6, 1 - d / (mt.rng * 3))
+                        pen_s = f" {int(round(pen))}mm pen —" if self.app.show_numbers else ""
                         ap_rec = VD.aim_point(v, ox, oy, pen, d)
                         if not VD.can_hurt(v, ox, oy, pen, d):
-                            lines.append((f"[AP] Likely bounce on {face} — flank or switch to HE (F)", (245, 130, 80)))
+                            lines.append((f"[AP]{pen_s} Likely bounce on {face} — flank or switch to HE (F)", (245, 130, 80)))
                         else:
                             hint_w = {"centre": "Clean penetration likely", "hull": "Hull penetration likely",
                                       "turret": "Turret penetration only", "tracks": "Tracks only — immobilise"}.get(ap_rec, "Can penetrate")
-                            lines.append((f"[AP] {hint_w} (F: AP/HE)", (170, 235, 150) if ap_rec in ("centre", "hull") else (235, 205, 110)))
+                            lines.append((f"[AP]{pen_s} {hint_w} (F: AP/HE)", (170, 235, 150) if ap_rec in ("centre", "hull") else (235, 205, 110)))
                     elif shell == "he" and pv.he > 0:
                         lines.append((f"[HE] High explosive ({mt.he_power} blast) — F: switch to AP", (235, 205, 120)))
-                    blocker = VD.hull_in_lane(g, pv, v)
+                    blocker = VD.lane_blocker(g, pv, v.x, v.y, v)
                     if blocker is not None:
                         lines.append((f"LANE BLOCKED by {blocker.vt.name}!", (255, 100, 80)))
+                    want_o = octant(v.x - pv.x, v.y - pv.y)
+                    tr = VD.traverse(pv)
+                    if not pv.vt.turret or tr == "jammed":
+                        ref = pv.turret if tr == "jammed" else pv.facing
+                        if (want_o - ref) % 8 not in (0, 1, 7):
+                            lines.append(("Hull must pivot to bear" if tr != "jammed" else "Turret jammed — pivot hull", (240, 180, 100)))
+                    elif tr == "hand":
+                        diff = (want_o - pv.turret) % 8
+                        if diff not in (0, 1, 7):
+                            steps = min(diff, 8 - diff)
+                            lines.append((f"Turret hand-crank ({steps} step{'s' if steps > 1 else ''})", (240, 180, 100)))
                 elif p.vehicle is None and w is not None and w.t.kind == "gun":
                     from .ai import can_hurt_vehicle
+                    from .combat import weapon_rested
+                    rested, rwhy = weapon_rested(g, p, x, y)
+                    if rested:
+                        lines.append((f"Rested: {rwhy} (steady aim & recoil)", (155, 225, 145)))
+                    if d > w.t.rng:
+                        lines.append(("Beyond effective range — accuracy drops sharply.", (240, 165, 85)))
                     if not can_hurt_vehicle(p, v):
                         lines.append(("Your rounds will just bounce off.", (240, 140, 80)))
                     elif w.t.cat in ("at_launcher", "at_disposable", "at_rifle"):
-                        ap_rec = VD.aim_point(v, ox, oy, w.t.pen, d, "heat" if w.t.cat != "at_rifle" else "ap")
-                        ok_pen = VD.can_hurt(v, ox, oy, w.t.pen, d, "heat" if w.t.cat != "at_rifle" else "ap")
-                        lines.append(("Will penetrate armour." if ok_pen else "Marginal vs this aspect — seek flank/rear.",
+                        kind_p = "heat" if w.t.cat != "at_rifle" else "ap"
+                        ok_pen = VD.can_hurt(v, ox, oy, w.t.pen, d, kind_p)
+                        pen_s = f" ({int(round(w.t.pen))}mm {kind_p.upper()})" if self.app.show_numbers else ""
+                        lines.append((f"Will penetrate armour{pen_s}." if ok_pen else f"Marginal vs this aspect{pen_s} — seek flank/rear.",
                                       (170, 235, 150) if ok_pen else (240, 160, 85)))
                     elif max(v.vt.armor) <= 12:
                         lines.append(("Thin skin: your rounds will go through it.", (200, 220, 150)))
         else:
             title = None
-            here_b = m.building_at(p.x, p.y) if p.z else None
-            there_b = m.building_at(x, y) if p.z else None
-            up = None
-            if here_b is not None and there_b is not None and here_b[0] == there_b[0]:
-                from .floors import tile_at
-                up = tile_at(m, x, y, p.z)
+            from .floors import tile_at as _ftile, floor_label as _flabel
+            up = _ftile(m, x, y, vz) if vz != 0 else None
             if up is not None:
                 tile = up
-                desc = tile.name + (": " + tile.desc if tile.desc else "")
+                desc = f"{tile.name} ({_flabel(vz, short=True)})" + (": " + tile.desc if tile.desc else "")
             else:
                 tile = m.tile(x, y) if vis else T.DEFS[int(m.memory()[x, y])]      # (remembered: as it was)
                 desc = m.describe(x, y) if vis else tile.name + " (remembered)"
+                if vz > 0:
+                    desc = f"open air ({_flabel(vz, short=True)}) above {desc}"
+                elif vz < 0:
+                    desc = f"solid earth (cellar level) below {desc}"
             if tile.key.startswith("ac_"):
                 from .parked import describe as ac_describe
                 desc = ac_describe(m, x, y) or desc
@@ -1003,6 +1163,33 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         if m.explored[x, y]:
             from . import marks as MK
             lines += MK.look_lines(g, x, y)
+            if not vis and g.__dict__.get("domain", "land") == "land":
+                from . import tactical_preview as _TP
+                gh = _TP.ghost_at(g, x, y, vz)
+                if gh is not None:
+                    lines.insert(0, (f"Last seen here {gh['age']}s ago: {gh['label']}", (235, 135, 105)))
+        if targeting and not (a is not None and vis and player_can_see_actor(g, a)) and not (v is not None and vis):
+            lines.append(("No target in sight — f fires blind, S lays suppressing fire", (215, 195, 130)))
+            if p.vehicle is None and p.weapon is not None and p.weapon.t.kind == "gun":
+                from .combat import weapon_rested
+                rested, rwhy = weapon_rested(g, p, x, y)
+                if rested:
+                    lines.append((f"Rested: {rwhy}", (155, 225, 145)))
+                if d > p.weapon.t.rng:
+                    lines.append((f"{yards(d)} — beyond effective range", (235, 165, 85)))
+                else:
+                    lines.append((f"{yards(d)}", UI_DIM))
+        if not targeting and not brief and vis and a is None and v is None and g.__dict__.get("domain", "land") == "land":
+            from . import tactical_preview as _TP
+            ti = _TP.tile_threat_info(g, x, y, vz)
+            if ti is not None:
+                n_los, worst_cov, _ = ti
+                if n_los == 0:
+                    lines.append(("Out of visible enemy sight.", (150, 215, 145)))
+                else:
+                    en_w = "enemy" if n_los == 1 else "enemies"
+                    c_col = (165, 220, 145) if worst_cov >= 55 else (240, 195, 100) if worst_cov >= 25 else (245, 115, 80)
+                    lines.append((f"In sight of {n_los} {en_w} (cover {worst_cov}%).", c_col))
         if targeting and (x, y) != (ox, oy):
             import tcod.los as _los
             ff_who = None
@@ -1036,8 +1223,8 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         if not vis or not icons.on() or kitstrip.plain(getattr(self.app, "settings", None)) or \
                 not m.in_bounds(x, y):
             return ()
-        a = g.soldier_at.get((x, y))
-        if a is not None and a is not g.player and player_can_see_actor(g, a):
+        a = self._target_at((x, y))
+        if a is not None and getattr(a, "vt", None) is None and a is not g.player and player_can_see_actor(g, a):
             return ()                            # (a man standing there: the look is at him)
         out = []
         for it in m.items_at(x, y):
@@ -1069,7 +1256,11 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         m = g.map
         if not vis or not icons.on() or not m.in_bounds(x, y):
             return ()
-        a = g.soldier_at.get((x, y))
+        a = g.actor_at(x, y, g.player.z)
+        if a is None:
+            cand = self._target_at((x, y))
+            if cand is not None and getattr(cand, "vt", None) is None:
+                a = cand
         if a is not None and player_can_see_actor(g, a):
             from . import looks
             p = g.player
@@ -1318,10 +1509,10 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 g.world_turn()
                 g.player_fov()
                 self.check_over()
-                if p.ai.get("sleeping") is None or g.game_over or self.popups or not self._fast_quiet() or \
-                        time.perf_counter() >= deadline:
+                if g.player is not p or g.__dict__.get("succession_pending") or p.ai.get("sleeping") is None or \
+                        g.game_over or self.popups or not self._fast_quiet() or time.perf_counter() >= deadline:
                     break
-            if p.ai.get("sleeping") is None:
+            if g.player is not p or p.ai.get("sleeping") is None:
                 self.__dict__["sleeping_auto"] = False
             if g.effects:
                 self._start_anim()
@@ -1330,6 +1521,11 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         if g.__dict__.get("autopilot") and not g.game_over:
             if self._autopilot_must_stop():
                 self._autopilot_stop(self._autopilot_must_stop())
+            elif g.__dict__.get("domain") == "aboard" and (g.__dict__.get("aboard") or {}).get("kind") == "ship":
+                from . import shipboard as SB
+                SB.autopilot_step(self)
+                self.anim_next = now + 0.04
+                return
             else:
                 # your soldier acts on his own, as every other man does - second by second; with nobody in
                 # sight, as many seconds a frame as the machine can simulate (Options: quiet time goes quickly)
@@ -1350,7 +1546,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 return
         if not p.body.conscious and not g.game_over:
             for _ in range(5):
-                if p.body.conscious or g.game_over:
+                if g.player is not p or g.__dict__.get("succession_pending") or p.body.conscious or g.game_over:
                     break
                 g.world_turn()
             g.player_fov()
@@ -1429,7 +1625,14 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 if following != execution_signature(g):
                     self.stop_auto("Your orders have changed. Enter follows the current instruction.")
                     return
-            if self.interrupted():
+            if self.__dict__.get("_seeking_cover"):
+                # diving into cover: don't stop halfway across open ground for suppression or spotted enemies,
+                # only stop if actually hit or knocked out
+                st_i = self.interrupt_state or {}
+                if not p.alive or not p.body.conscious or sum(p.body.hp.values()) < st_i.get("hp", 0) or p.hit_turn > st_i.get("hit", -99):
+                    self.stop_auto("You stop.")
+                    return
+            elif self.interrupted():
                 self.stop_auto("You stop.")
                 return
             m = g.map
@@ -1505,7 +1708,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             return False
         if any(a.side != p.side and not a.ai.get("civilian") and a.alive and player_can_see_actor(g, a) for a in g.actors):
             return False
-        return not any(v.side != p.side and v.active and g.map.in_bounds(v.x, v.y) and g.map.visible[v.x, v.y]
+        return not any(v.side != p.side and v.active and vehicle_visible(g, v)
                        for v in g.vehicles)
 
     def _skip_replay(self):
@@ -1694,7 +1897,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         g = self.game
         p = g.player
         seen = {a.id for a in g.actors if a.side != p.side and not a.ai.get("civilian") and a.alive and player_can_see_actor(g, a)}
-        seen |= {v.id for v in g.vehicles if v.side != p.side and v.active and g.map.visible[v.x, v.y]}
+        seen |= {v.id for v in g.vehicles if v.side != p.side and v.active and vehicle_visible(g, v)}
         self.interrupt_state = dict(seen=seen, hit=p.hit_turn, sup=p.suppression, msgs=g.msg_total,
                                     blood=p.body.blood)
 
@@ -1703,9 +1906,11 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         p = g.player
         st = self.interrupt_state or {}
         seen = {a.id for a in g.actors if a.side != p.side and not a.ai.get("civilian") and a.alive and player_can_see_actor(g, a)}
-        seen |= {v.id for v in g.vehicles if v.side != p.side and v.active and g.map.visible[v.x, v.y]}
+        seen |= {v.id for v in g.vehicles if v.side != p.side and v.active and vehicle_visible(g, v)}
         if seen - st.get("seen", set()):
             g.msg("You spot movement!" if len(seen) else "", "warn")
+            return True
+        if g.__dict__.get("_overwatch_fired") == g.turn:
             return True
         if p.hit_turn > st.get("hit", -99):
             return True
@@ -1721,6 +1926,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
 
     def stop_auto(self, msg=None):
         self.objective_auto = False
+        self._seeking_cover = False
         self._following_order = None
         self.travel_path = None
         self.travel_dest = None
@@ -1743,7 +1949,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         p = g.player
         if cost is None or cost <= 0:
             return False
-        if g.__dict__.get("autopilot"):
+        if g.__dict__.get("autopilot") and not self.__dict__.get("_auto_act"):
             g.msg("Your soldier's on autopilot. (A to take over)", "info")
             return False
         self.flash_red = False
@@ -1768,7 +1974,8 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         g.player_binoculars = False
         from .streaming import refresh_play
         refresh_play(self)
-        self.check_over()
+        if self.check_over() or g.game_over:
+            return True
         self._maybe_autosave()
         from .identity import present as papers_check
         papers_check(self)
@@ -1793,22 +2000,27 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         except Exception:
             pass
 
-    def check_over(self):
+    def check_over(self) -> bool:
         g = self.game
         pw = getattr(g, "pow", None)
+        sts = getattr(self.app, "states", None)
+        top = sts[-1] if sts else None
         if pw is not None and pw.get("stage") == "camp" and not g.game_over and g.player.alive:
             from .ui import POWState
-            if not isinstance(self.app.states[-1], POWState):
+            if not isinstance(top, POWState):
                 self.stop_auto()
                 self.popups = []
                 self.app.push(POWState(self.app, g, self))
-            return
+            return True
         if g.game_over:
             self.stop_auto()
             self.popups = []
             self.mode = "normal"
             from .ui import GameOverState
-            self.app.replace(GameOverState(self.app, g))
+            if not isinstance(top, GameOverState):
+                self.app.replace(GameOverState(self.app, g))
+            return True
+        return False
 
     def cmd_search(self):
         from .ui import search_choices
@@ -1833,6 +2045,10 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             ("r", "Reload", "Load your current weapon."),
             ("B", "Bandage", "Treat an injury."),
             ("x", "Look / inspect", "Examine the battlefield."),
+            ("]", "Look up a floor", "Inspect upper storeys of buildings from anywhere."),
+            ("[", "Look down a floor", "Inspect lower floors or cellars from anywhere."),
+            ("\\", "Move to best cover", "Find and move into the best nearby cover against current threats."),
+            ("*", "Overwatch / watch lane", "Brace on a firing lane and snap-fire if an enemy enters it."),
             ("@", "Soldier record", "Skills, service, wounds and character."),
             ("P", "Message log", "Read and search earlier reports."),
             ("W", "Movement pace", "Creep, walk, run or sprint."),
@@ -1867,20 +2083,12 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 sleep.wake(g, p, "order")
                 self.__dict__["sleeping_auto"] = False
                 return
-            if key.char not in ("/", "?", "m", "M", "x", ";", "T", "@", "P", "+", "-", "="):
+            if key.char not in ("/", "?", "m", "M", "x", ";", "T", "@", "P", "+", "-", "=", "[", "]", "0"):
                 from . import sleep
                 sleep.wake(g, p, "order")          # (any other key: you're up, and it does what it does)
                 self.__dict__["sleeping_auto"] = False
-        if key.sym == E.KeySym.F7 and not self.popups and self.inv_screen is None:
-            return self.cmd_objective_travel()
         if key.sym == E.KeySym.F6 and not self.popups and self.inv_screen is None:
             return self.cmd_realtime()
-        if key.sym == E.KeySym.F9 and not self.popups and self.inv_screen is None:
-            return self.cmd_follow_me()
-        if key.sym == E.KeySym.F10 and not self.popups and self.inv_screen is None:
-            return self.cmd_cover_me()
-        if key.sym == E.KeySym.F11 and not self.popups and self.inv_screen is None:
-            return self.cmd_withdraw_with_me()
         if key.sym == E.KeySym.F8 and self.inv_screen is None:
             self.command_view = not self.command_view
             if getattr(self.app, "settings", None) is not None:
@@ -1905,7 +2113,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         if g.__dict__.get("succession_pending") and self.popups:
             return self.popup_key(key)             # (who carries on: the dead man can still choose)
         if self.realtime_busy() and key.sym != E.KeySym.ESCAPE and key.char != "A":   # (A costs no time)
-            inspecting = not self.popups and self.inv_screen is None and (key.char in ("/", "?", "m", "M", "x", ";", "T", "@", "P", "+", "-", "=") or \
+            inspecting = not self.popups and self.inv_screen is None and (key.char in ("/", "?", "m", "M", "x", ";", "T", "@", "P", "+", "-", "=", "[", "]", "0") or \
                 key.sym in (E.KeySym.F1, E.KeySym.HOME, E.KeySym.F5) or \
                 (self.mode in ("look", "target") and key.move() is not None))
             if not inspecting:
@@ -1921,7 +2129,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             # on autopilot: A or Esc takes him back; looking, the map, the books and the help still work
             if key.char == "A" or key.sym == E.KeySym.ESCAPE:
                 return self.cmd_autopilot()
-            if key.char not in ("/", "?", "m", "M", "x", ";", "T", "@", "P", "V", "J", "K", "+", "-", "=") and \
+            if key.char not in ("/", "?", "m", "M", "x", ";", "T", "@", "P", "V", "J", "K", "+", "-", "=", "[", "]", "0") and \
                     key.sym not in (E.KeySym.F1, E.KeySym.F2, E.KeySym.F3, E.KeySym.F4, E.KeySym.F5, E.KeySym.F6, E.KeySym.HOME):
                 g.msg("Your soldier's on autopilot. (A to take over)", "info")
                 return
@@ -1938,6 +2146,14 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         if key.sym == E.KeySym.F5:
             self.minimap = not self.minimap
             return
+        if key.sym == E.KeySym.F7:
+            return self.cmd_objective_travel()
+        if key.sym == E.KeySym.F9:
+            return self.cmd_follow_me()
+        if key.sym == E.KeySym.F10:
+            return self.cmd_cover_me()
+        if key.sym == E.KeySym.F11:
+            return self.cmd_withdraw_with_me()
         if key.sym == E.KeySym.F1:
             return self.cmd_help()
         if key.sym in (E.KeySym.RETURN, E.KeySym.KP_ENTER):
@@ -1952,9 +2168,10 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             # the stairs, or the cellar trapdoor
             c = A.climb(g, p, 1 if key.char == "<" else -1)
             if c is None:
-                g.msg("There are no stairs here." if m_tile(g, p) not in ("stairs", "trapdoor") else
+                g.msg("No stairs here to climb — use ] / [ to look up or down a floor." if m_tile(g, p) not in ("stairs", "trapdoor") else
                       "That's as far as these go.", "info")
                 return
+            self.view_z = None
             g.player_fov()
             return self.act(c)
         if getattr(key, "ctrl", False) and key.move():
@@ -1973,6 +2190,9 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         if key.sym in WAIT_KEYS or key.char == ".":
             return self.act(100)
         if key.sym == E.KeySym.ESCAPE:
+            if self.__dict__.get("view_z") is not None and self.view_z != (0 if p.vehicle is not None else p.z):
+                self.reset_view_z(announce=True)
+                return
             from .ui import EscMenuState
             self.app.push(EscMenuState(self.app, self))
             return
@@ -1997,7 +2217,9 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             "B": self.cmd_bandage, "x": self.cmd_look, ";": self.cmd_look, "m": self.cmd_overmap,
             "P": self.cmd_log, "?": self.cmd_help, "e": self.cmd_vehicle, "o": self.cmd_door,
             "O": self.cmd_orders, "D": self.cmd_dig, "R": self.cmd_radio, "z": self.cmd_rest,
-            "C": self.cmd_command, "q": self.cmd_peek,
+            "C": self.cmd_command, "q": self.cmd_peek, "\\": self.cmd_seek_cover, "*": self.cmd_overwatch,
+            "]": lambda: self.shift_view_z(1), "[": lambda: self.shift_view_z(-1),
+            "0": lambda: self.reset_view_z(announce=True),
             "Z": self.cmd_wait, "S": self.cmd_resupply, "@": self.cmd_charsheet, "Y": self.cmd_yell,
             "v": self.cmd_vehicle_mg, "s": lambda: self.act(100), "V": self.cmd_nearby,
             "+": lambda: self.zoom(1), "=": lambda: self.zoom(1), "-": lambda: self.zoom(-1),
@@ -2045,7 +2267,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             if mp != self.hover:
                 self.hover_t = time.monotonic()
             self.hover = mp
-            if self.mode in ("target", "throw", "look", "order_target", "radio_target", "flare_target"):
+            if self.mode in ("target", "throw", "look", "order_target", "radio_target", "flare_target", "overwatch_target"):
                 m = self.game.map
                 if (mp[0], mp[1]) != (self.cursor or (None, None)):
                     self.look_t = time.monotonic()
@@ -2077,6 +2299,18 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             bx, by, bw = button_rect
             if by == ty and bx <= tx < bx + bw:
                 return self.cmd_objective_travel()
+        floor_btns = g.__dict__.get("_floor_buttons")
+        if button == 1 and floor_btns and not self.popups and self.inv_screen is None:
+            up_r, mid_r, dn_r = floor_btns
+            if ty == up_r[1] and up_r[0] <= tx < up_r[0] + up_r[2]:
+                self.shift_view_z(1, announce=(self.mode == "normal"))
+                return
+            if ty == mid_r[1] and mid_r[0] <= tx < mid_r[0] + mid_r[2]:
+                self.reset_view_z(announce=(self.mode == "normal"))
+                return
+            if ty == dn_r[1] and dn_r[0] <= tx < dn_r[0] + dn_r[2]:
+                self.shift_view_z(-1, announce=(self.mode == "normal"))
+                return
         if self.__dict__.get("objective_auto"):
             self.stop_auto()
         if g.__dict__.get("succession_pending") and self.popups:
@@ -2166,13 +2400,15 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 return
             self.zoom(1 if dy > 0 else -1)      # wheel over the battlefield zooms, toward the mouse
         elif my >= vh_c:
-            max_scroll = max(0, len(self.game.log) - 1)
+            max_scroll = max(0, len(self.game.messages) * 2 - 1)
             self.log_scroll = max(0, min(max_scroll, self.log_scroll + dy))
 
     # ================================================================== movement
     def do_move(self, dx, dy, auto=False):
+        self.view_z = None
         g = self.game
         p = g.player
+        p.ai.pop("overwatch", None)
         m = g.map
         if p.vehicle is not None:
             return self.drive(dx, dy)
@@ -2200,40 +2436,48 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 return False                  # walking up to a man at his post is talking to him
         if not auto and self.safe_mode_blocks((dx, dy)):
             return False
-        v = g.vehicle_at.get((nx, ny))
-        if v is not None:
-            if not auto:
-                g.msg(f"{cap(g.name_of_vehicle(v))} is in the way." if v.side == p.side or v.dead
-                      else f"You'd need something heavier than your boots for that {v.vt.name}.", "info")
-            return False
-        if m.tile(nx, ny).key == "wire" and p.has_tool("wirecutters") and not auto:
-            return self.act(A.cut_wire(g, p, nx, ny))
-        if not m.walk[nx, ny] and not T.DOOR[m.t[nx, ny]]:
-            if not auto:
-                d = m.tile(nx, ny)
-                if d.window:
-                    if self.__dict__.get("_window_bump") == (nx, ny, g.turn):
-                        m.set(nx, ny, "window_broken", refresh=True)
-                        g.emit_sound(nx, ny, 55, "glass", "breaking glass", p.side, p)
-                        g.msg("You smash the window out with your rifle butt and knock the glass from the frame.",
-                              "info")
-                        self._window_bump = None
-                        return self.act(250)
-                    self._window_bump = (nx, ny, g.turn)
-                    g.msg("A window. Push again to smash it out and climb through (it'll be heard).", "info")
-                elif d.water >= 2:
-                    pass
-                else:
-                    g.msg(f"There's {d.name} in the way.", "info")
-            return False
-        mn = m.mines.get((nx, ny))
-        if mn is not None and p.side in mn.known and not auto:
-            g.msg("There's a mine there. You know - you watched them bury it.", "warn")
-            return False
+        if p.z != 0:
+            from . import floors as _FL
+            if not _FL.walkable(m, nx, ny, p.z):
+                if not auto:
+                    fd = _FL.tile_at(m, nx, ny, p.z)
+                    g.msg(f"There's {fd.name} in the way." if fd is not None else "There's nothing under your feet there.", "info")
+                return False
+        else:
+            v = g.vehicle_at.get((nx, ny))
+            if v is not None:
+                if not auto:
+                    g.msg(f"{cap(g.name_of_vehicle(v))} is in the way." if v.side == p.side or v.dead
+                          else f"You'd need something heavier than your boots for that {v.vt.name}.", "info")
+                return False
+            if m.tile(nx, ny).key == "wire" and p.has_tool("wirecutters") and not auto:
+                return self.act(A.cut_wire(g, p, nx, ny))
+            if not m.walk[nx, ny] and not T.DOOR[m.t[nx, ny]]:
+                if not auto:
+                    d = m.tile(nx, ny)
+                    if d.window:
+                        if self.__dict__.get("_window_bump") == (nx, ny, g.turn):
+                            m.set(nx, ny, "window_broken", refresh=True)
+                            g.emit_sound(nx, ny, 55, "glass", "breaking glass", p.side, p)
+                            g.msg("You smash the window out with your rifle butt and knock the glass from the frame.",
+                                  "info")
+                            self._window_bump = None
+                            return self.act(250)
+                        self._window_bump = (nx, ny, g.turn)
+                        g.msg("A window. Push again to smash it out and climb through (it'll be heard).", "info")
+                    elif d.water >= 2:
+                        pass
+                    else:
+                        g.msg(f"There's {d.name} in the way.", "info")
+                return False
+            mn = m.mines.get((nx, ny))
+            if mn is not None and p.side in mn.known and not auto:
+                g.msg("There's a mine there. You know - you watched them bury it.", "warn")
+                return False
         cost = A.move(g, p, dx, dy)
         if cost is None:
             return False
-        if T.WATER[m.t[p.x, p.y]] >= 2 and p.carried_weight() > 15:
+        if p.z == 0 and T.WATER[m.t[p.x, p.y]] >= 2 and p.carried_weight() > 15:
             g.msg("You're in deep water with a full kit.", "warn")
         self.act(cost)
         # something here?
@@ -2345,7 +2589,12 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             return
         if seat == "commander":
             if tgt is None:
-                g.msg("Your gunner can't see anything there to lay on. (pick a target)", "info")
+                if not mg and v.vt.main and v.gun_ok and v.reload <= 0 and v.he > 0 and C.ai_manned(v, "gunner"):
+                    if vehicle_fire_main(g, v, x, y, None, "he", ordered=True):
+                        clock = C.clock_word(v, x, y)
+                        p.say(f"Gunner - HE, on that ground, {clock}! Fire!", g.turn, 3)
+                        return self.act(100)
+                g.msg("Your gunner can't see anything there to lay on. (pick a target, or wait for HE/gun to bear)", "info")
                 return
             v.ai["designated"] = tgt.id
             v.ai["designated_turn"] = g.turn
@@ -2455,7 +2704,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 then()
         return self.start_travel(best[1], best[2], then=arrive)
 
-    def start_travel(self, tx, ty, then=None, stop_short=0):
+    def start_travel(self, tx, ty, then=None, stop_short=0, allow_unsafe=False):
         """Walk there (click, or an order): `then` is done on arrival; `stop_short` stops beside it.
 
         The route is planned on what you know: ground you've seen as it is, ground you haven't as if you
@@ -2477,7 +2726,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             waypoint = landscape.waypoint(g,tx,ty)
             return self.start_travel(*waypoint, then=lambda: self.start_travel(
                 world_target[0]-landscape.origin[0],world_target[1]-landscape.origin[1],
-                then=then,stop_short=stop_short))
+                then=then,stop_short=stop_short,allow_unsafe=allow_unsafe), allow_unsafe=allow_unsafe)
         if p.vehicle is not None:
             return False
         if max(abs(tx - p.x), abs(ty - p.y)) <= stop_short:
@@ -2494,13 +2743,290 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             if then is not None:
                 then()
             return bool(then)
-        if self.safe_mode_blocks(("travel", tx, ty)):
+        if not allow_unsafe and self.safe_mode_blocks(("travel", tx, ty)):
             return False
         self.travel_replans = 0
         self._set_route(pts, tx, ty, stop_short)
         self.travel_then = then
         self.mark_interrupt()
         return True
+
+    def find_best_cover(self, radius: int = 12):
+        """Find the best nearby cover tile for the player given visible enemies, incoming fire,
+        shells, and current storey. Returns (x, y, score, current_score, reason) or None."""
+        g = self.game
+        p = g.player
+        m = g.map
+        from .senses import los_clear
+        from . import floors as _FL
+
+        # 1. Gather situational threats: (x, y, weight)
+        threats = []
+        for a in g.actors:
+            if a.side != p.side and not a.ai.get("civilian") and a.alive and a.state == "ok" and \
+                    not a.downed and a.vehicle is None and player_can_see_actor(g, a):
+                d = math.hypot(a.x - p.x, a.y - p.y)
+                w = 3.0
+                if a.weapon is not None and a.weapon.t.cat in ("hmg", "lmg", "sniper", "at_launcher", "flamethrower"):
+                    w += 1.6
+                if d < 25:
+                    w += 1.2
+                threats.append((a.x, a.y, w))
+        for v in g.vehicles:
+            if v.side != p.side and not v.dead and vehicle_visible(g, v):
+                threats.append((v.x, v.y, 4.5))
+        fo = p.ai.get("fired_on")
+        if fo and g.turn - fo[2] <= 25:
+            threats.append((fo[0], fo[1], 3.5))
+        if not threats:
+            for s in (getattr(g, "sound_marks", None) or ()):
+                if getattr(s, "side", None) != p.side and math.hypot(s.x - p.x, s.y - p.y) <= 35:
+                    threats.append((s.x, s.y, 1.5))
+                    if len(threats) >= 3:
+                        break
+        # Keep the 6 highest-weight / closest threats so evaluation stays snappy
+        threats.sort(key=lambda t: (-t[2], (t[0] - p.x) ** 2 + (t[1] - p.y) ** 2))
+        threats = threats[:6]
+
+        under_shells = any(g.turn - imp[2] <= 20 and math.hypot(imp[0] - p.x, imp[1] - p.y) <= 18
+                           for imp in (getattr(g, "impacts", None) or ()))
+        hurt_or_pinned = p.body.bleed_rate() > 0.25 or p.suppression > 65 or \
+            min(p.body.hp[k] / max(1.0, p.body.max[k]) for k in p.body.hp) < 0.65
+        dist_pen = 5.0 if hurt_or_pinned else 3.0
+
+        # If completely quiet, orient cover toward the enemy front line
+        front_pt = None
+        if not threats:
+            fr = g.front()
+            ls = g.__dict__.get("landscape")
+            wx, wy = ls.world_pos(p.x, p.y) if ls is not None else (p.x, p.y)
+            whose, _depth, (fx, fy) = fr.at(wx, wy)
+            if whose != p.side:
+                fx, fy = -fx, -fy
+            if fx or fy:
+                front_pt = (max(0, min(m.w - 1, int(p.x + fx * 20))),
+                            max(0, min(m.h - 1, int(p.y + fy * 20))))
+
+        w_sum = sum(t[2] for t in threats) or 1.0
+        pz = p.z
+
+        def _tile_score(x, y):
+            d = math.hypot(x - p.x, y - p.y)
+            if pz != 0:
+                ft = _FL.tile_at(m, x, y, pz)
+                if ft is None or ft.key in ("floor_hole", "floor_broken"):
+                    return None
+                base_cov = float(_FL.cover_at(m, x, y, pz))
+                if ft.key in ("loophole", "parapet"):
+                    base_cov += 22.0
+                elif ft.key in ("upper_window", "upper_window_broken"):
+                    base_cov += 14.0
+                if under_shells and pz < 0:
+                    base_cov += 40.0
+                elif under_shells and ft.key not in ("roof_slate", "parapet"):
+                    base_cov += 18.0
+                hidden = 0.0
+                if threats:
+                    for tx, ty, tw in threats:
+                        if not los_clear(g, tx, ty, x, y, z0=0, z1=pz):
+                            hidden += tw * 34.0
+                    hidden /= w_sum
+                return base_cov + hidden - d * dist_pen, ("cellar shelter" if pz < 0 else ft.name)
+
+            # Ground floor (pz == 0)
+            tile = m.tile(x, y)
+            if threats:
+                cov = 0.0
+                defilade = 0.0
+                for tx, ty, tw in threats:
+                    cov += m.cover_toward(x, y, tx, ty) * tw
+                    if not los_clear(g, tx, ty, x, y):
+                        defilade += tw
+                cov /= w_sum
+                defilade /= w_sum
+                # Breaking LOS is huge when bleeding/pinned, still strong normally
+                score = cov + defilade * (52.0 if hurt_or_pinned else 36.0)
+            elif front_pt is not None:
+                score = float(m.cover_toward(x, y, front_pt[0], front_pt[1])) * 0.75 + float(m.cover[x, y]) * 0.35
+            else:
+                score = float(m.cover[x, y])
+
+            # Overhead / shell cover
+            if under_shells:
+                if tile.key in ("trapdoor", "trench", "foxhole", "bunker_floor", "dugout") or tile.floor:
+                    score += 36.0
+                elif tile.key in ("crater", "shell_hole", "ditch", "scrape"):
+                    score += 22.0
+            else:
+                if tile.key in ("trench", "foxhole", "sandbags", "bunker_floor"):
+                    score += 12.0
+                elif tile.key == "scrape":
+                    score += 6.0
+
+            # Midpoint exposure penalty when moving across open ground under fire
+            if threats and d >= 2.5:
+                mx, my = (p.x + x) // 2, (p.y + y) // 2
+                if m.in_bounds(mx, my) and m.cover[mx, my] < 20:
+                    tx0, ty0, _ = threats[0]
+                    if los_clear(g, tx0, ty0, mx, my):
+                        score -= 10.0
+
+            # Keep a firing lane if healthy & facing an enemy (unless pinned/bleeding)
+            if threats and not hurt_or_pinned and cov >= 35:
+                tx0, ty0, _ = threats[0]
+                if los_clear(g, x, y, tx0, ty0):
+                    score += 8.0
+
+            # Avoid standing in shallow water / mud / fire
+            if m.water[x, y] >= 1:
+                score -= 18.0
+            if tile.key in ("mud", "swamp", "wire"):
+                score -= 14.0
+            return score - d * dist_pen, tile.name
+
+        cur_res = _tile_score(p.x, p.y)
+        cur_score = cur_res[0] if cur_res is not None else -999.0
+        cands = []
+        x0, x1 = max(0, p.x - radius), min(m.w - 1, p.x + radius)
+        y0, y1 = max(0, p.y - radius), min(m.h - 1, p.y + radius)
+        for x in range(x0, x1 + 1):
+            for y in range(y0, y1 + 1):
+                if (x, y) == (p.x, p.y):
+                    continue
+                if not m.explored[x, y]:
+                    continue
+                if m.fire[x, y] > 0 or m.water[x, y] >= 2:
+                    continue
+                if pz == 0:
+                    if not m.walk[x, y]:
+                        continue
+                    if (x, y) in g.vehicle_at:
+                        continue
+                    mn = m.mines.get((x, y))
+                    if mn is not None and p.side in mn.known:
+                        continue
+                else:
+                    if not _FL.walkable(m, x, y, pz):
+                        continue
+                if g.actor_at(x, y, pz) is not None:
+                    continue
+                res = _tile_score(x, y)
+                if res is not None and res[0] > cur_score + 4.0:
+                    cands.append((res[0], x, y, res[1]))
+        if not cands:
+            return (p.x, p.y, cur_score, cur_score, cur_res[1] if cur_res else "here")
+        cands.sort(reverse=True)
+        # Verify reachability on the top candidates
+        for sc, x, y, label in cands[:12]:
+            plan = self._plan_route(x, y, 0)
+            if plan is None:
+                continue
+            pts, dest = plan
+            if dest == (x, y) and len(pts) <= radius + 8:
+                # Re-score with actual path length so we don't take a huge detour around a wall
+                adj = sc - max(0, len(pts) - math.hypot(x - p.x, y - p.y)) * (dist_pen * 0.7)
+                if adj > cur_score + 3.0:
+                    return (x, y, adj, cur_score, label)
+        return (p.x, p.y, cur_score, cur_score, cur_res[1] if cur_res else "here")
+
+    def cmd_overwatch(self):
+        """Set or cancel tactical overwatch on a firing lane."""
+        g = self.game
+        p = g.player
+        from . import overwatch as _OW
+        if _OW.active(p) is not None:
+            _OW.clear(g, p, "You lower your sights — overwatch cancelled.")
+            return
+        if self.captive_blocks():
+            return
+        ok, why = _OW.can_watch(g, p)
+        if not ok:
+            g.msg(why, "info")
+            return
+        ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
+        ec = g.brains[p.side].enemy_center if g.brains.get(p.side) is not None else None
+        if ec is not None and g.map.in_bounds(int(ec[0]), int(ec[1])) and (int(ec[0]), int(ec[1])) != (ox, oy):
+            dx, dy = ec[0] - ox, ec[1] - oy
+            d = max(1.0, math.hypot(dx, dy))
+            cx = max(0, min(g.map.w - 1, int(round(ox + dx / d * min(12.0, d)))))
+            cy = max(0, min(g.map.h - 1, int(round(oy + dy / d * min(12.0, d)))))
+        else:
+            cx, cy = max(0, min(g.map.w - 1, ox)), max(0, min(g.map.h - 1, oy - 6))
+        self.enter_mode("overwatch_target", (cx, cy), {"mg": False})
+
+    def cmd_seek_cover(self):
+        """Find and automatically move into the best nearby cover for the current situation."""
+        g = self.game
+        p = g.player
+        m = g.map
+        if self.captive_blocks():
+            return
+        if p.vehicle is not None:
+            v = p.vehicle
+            from . import vdamage as _VD
+            from .senses import direction_word
+            threats = [(ev.x, ev.y) for ev in g.vehicles if ev.side != p.side and not ev.dead and vehicle_visible(g, ev)]
+            if not threats:
+                threats = [(a.x, a.y) for a in g.actors if a.side != p.side and a.alive and a.state == "ok"
+                           and not a.ai.get("civilian") and player_can_see_actor(g, a)]
+            tx, ty = threats[0] if threats else (v.x, v.y - 10)
+            if _VD.is_hull_down(g, v, tx, ty):
+                g.msg(f"Your {v.vt.name} is already hull-down here.", "good")
+                return
+            best = None
+            for dx in range(-12, 13):
+                for dy in range(-12, 13):
+                    if dx == 0 and dy == 0:
+                        continue
+                    nx, ny = v.x + dx, v.y + dy
+                    if not m.in_bounds(nx, ny) or not m.explored[nx, ny] or not m.walk[nx, ny] or m.water[nx, ny] >= 2:
+                        continue
+                    cov = m.cover_toward(nx, ny, tx, ty)
+                    if cov < 30:
+                        continue
+                    sc = cov - math.hypot(dx, dy) * 2.5
+                    if best is None or sc > best[0]:
+                        best = (sc, nx, ny)
+            if best is None:
+                g.msg("No better hull cover in sight for the vehicle.", "info")
+            else:
+                _, nx, ny = best
+                d = math.hypot(nx - v.x, ny - v.y)
+                g.msg(f"Best vehicle cover: {m.tile(nx, ny).name}, {yards(d)} {direction_word(nx - v.x, ny - v.y)}.", "info")
+            return
+        res = self.find_best_cover(radius=14)
+        if res is None:
+            g.msg("No cover within reach.", "info")
+            return
+        bx, by, bsc, csc, label = res
+        has_threat = bool(g.seen_enemies()) or (p.ai.get("fired_on") is not None and g.turn - p.ai["fired_on"][2] <= 25) or p.suppression > 20
+        if (bx, by) == (p.x, p.y):
+            if has_threat and p.stance == 0:
+                target_st = 2 if (p.suppression > 55 or m.cover[p.x, p.y] < 25) else 1
+                c = A.set_stance(g, p, target_st)
+                if c:
+                    g.msg(f"You're already in the best cover nearby — you drop {'prone' if target_st == 2 else 'low'}.", "good")
+                    return self.act(c)
+            g.msg("You're already in the best cover nearby.", "info")
+            return
+        from .senses import direction_word
+        d = math.hypot(bx - p.x, by - p.y)
+        dir_w = direction_word(bx - p.x, by - p.y)
+
+        def _duck_in_cover():
+            self._seeking_cover = False
+            if not p.alive or not p.body.conscious or p.vehicle is not None:
+                return
+            threat_now = bool(g.seen_enemies()) or (p.ai.get("fired_on") is not None and g.turn - p.ai["fired_on"][2] <= 25) or p.suppression > 20
+            if threat_now and p.stance == 0:
+                c = A.set_stance(g, p, 1)
+                if c:
+                    self.act(c)
+            g.msg(f"In cover ({label}).", "good")
+
+        if self.start_travel(bx, by, then=_duck_in_cover, allow_unsafe=True):
+            self._seeking_cover = True
+            g.msg(f"Taking cover: {label}, {yards(d)} {dir_w}. (any key stops)", "good")
 
     def _set_route(self, pts, tx, ty, stop_short):
         m = self.game.map
@@ -2562,12 +3088,12 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             if best is None:
                 return None
             tx, ty = best[1], best[2]
+        from . import fastpath as _FP
         try:
-            path = tcod.path.path2d(cost, start_points=[(p.x, p.y)], end_points=[(tx, ty)],
-                                    cardinal=2, diagonal=3)
+            path = _FP.path2d(cost, (p.x, p.y), (tx, ty), cardinal=2, diagonal=3)
         except Exception:
             return None
-        pts = [(int(x), int(y)) for x, y in path][1:]
+        pts = path[1:]
         if not pts and max(abs(tx - p.x), abs(ty - p.y)) > stop_short:
             return None
         if stop_short:
@@ -2638,7 +3164,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             if a.side != p.side and not a.ai.get("civilian") and a.alive and a.state == "ok" and not a.downed and player_can_see_actor(g, a):
                 out.append(("enemy", ("a", a.id), a, max(abs(a.x - px), abs(a.y - py))))
         for v in g.vehicles:
-            if v.side != p.side and v.active and g.map.in_bounds(v.x, v.y) and g.map.visible[v.x, v.y]:
+            if v.side != p.side and v.active and vehicle_visible(g, v):
                 out.append(("enemy", ("v", v.id), v, max(abs(v.x - px), abs(v.y - py))))
         t = g.turn
         if p.hit_turn >= t - 5:
@@ -2886,6 +3412,21 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         if foc and foc.startswith('contact:'):
             from .contacts import go
             return go(self, foc.split(':')[1])
+        if foc == "medical" and p.vehicle is not None:
+            from . import medical as MED, medevac as MV
+            if MED.can_help(g, p, p) and p.body.bleed_rate() > 0.8:
+                return ("dress your wounds first", lambda: self.act(A.treat(g, p, p) or 100))
+            pt = navigation(g)
+            if pt is not None:
+                v = p.vehicle
+                if pt[2].startswith("Call stretcher") and MV.can_call(g)[0]:
+                    return ("call stretcher-bearers on the vehicle radio", lambda: MV.call(self))
+                if v.near(pt[0], pt[1]) <= 5 or not v.mobile or p in v.passengers:
+                    return (f"climb out of the {v.vt.name} for medical attention",
+                            lambda: self._vehicle_choice(v, ("exit", None)))
+                from .service import drive_step
+                return (f"drive the {v.vt.name} to {pt[2].lower().replace('get to ', '')}",
+                        lambda: drive_step(self, pt[:2], arrival=4))
         if foc == "medical" and p.vehicle is None:
             from . import medical as MED, medevac as MV
             if MED.can_help(g, p, p) and p.body.bleed_rate() > 0.8:
@@ -3229,6 +3770,18 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             if h.tid == "shell_crate":
                 return "A crate of shells in your arms: right-click a tank beside you to hand it up. d drops it."
             return f"{h.name} in your hands: i to put it away, d to drop it."
+        # Stairs / cellar trapdoor vertical navigation hint
+        if p.z < 0 and m.tile(p.x, p.y).key == "trapdoor":
+            return "Cellar trapdoor: < climbs back up to the ground floor."
+        if p.z > 0:
+            from . import floors as _FL
+            fd = _FL.tile_at(m, p.x, p.y, p.z)
+            if fd is not None and fd.key == "stairwell":
+                return "Stairwell: > goes down; < climbs higher if there's another storey."
+        elif m.tile(p.x, p.y).key == "stairs":
+            return "Stairs: < climbs upstairs."
+        elif m.tile(p.x, p.y).key == "trapdoor":
+            return "Trapdoor: > drops down into the cellar."
         from .base import TALKERS
         from . import maintenance as MT
         for dx in (-1, 0, 1):
@@ -3236,23 +3789,24 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 if not dx and not dy:
                     continue
                 x, y = p.x + dx, p.y + dy
-                veh = g.vehicle_at.get((x, y))
-                if veh is not None and not veh.dead and (veh.side == p.side or veh.abandoned or veh.crew == 0):
-                    extra = []
-                    if veh.side == p.side and MT.repairs(veh):
-                        extra.append("help fix it")
-                    if MT.is_supply_truck(veh):
-                        extra.append("take shells")
-                    rider = not veh.vt.seats and p.role != "tank_crew" and veh.crew >= veh.vt.crew and not veh.abandoned
-                    return (f"The {veh.vt.name}: e {'climb on and ride' if rider else 'get in'}"
-                            + (f"; right-click: {', '.join(extra)}" if extra else "; right-click for more") + ".")
-                a = g.soldier_at.get((x, y))
+                if p.z == 0:
+                    veh = g.vehicle_at.get((x, y))
+                    if veh is not None and not veh.dead and (veh.side == p.side or veh.abandoned or veh.crew == 0):
+                        extra = []
+                        if veh.side == p.side and MT.repairs(veh):
+                            extra.append("help fix it")
+                        if MT.is_supply_truck(veh):
+                            extra.append("take shells")
+                        rider = not veh.vt.seats and p.role != "tank_crew" and veh.crew >= veh.vt.crew and not veh.abandoned
+                        return (f"The {veh.vt.name}: e {'climb on and ride' if rider else 'get in'}"
+                                + (f"; right-click: {', '.join(extra)}" if extra else "; right-click for more") + ".")
+                a = g.actor_at(x, y, p.z)
                 if a is not None and a is not p and a.side == p.side and a.state == "ok" and a.active:
                     if a.role in TALKERS or a.role in ("quartermaster", "intel"):
                         return f"The {a.role_name.lower()}: walk into {a.him} or right-click to talk."
                     if a.downed or a.body.bleed_rate() > 0.1:
                         return f"{g.name_of(a)} is hurt: right-click {a.him} to patch {a.him} up."
-                if m.in_bounds(x, y) and T.DOOR[m.t[x, y]]:
+                if p.z == 0 and m.in_bounds(x, y) and T.DOOR[m.t[x, y]]:
                     return "A door: walk through it to open it; o shuts an open door beside you."
         if m.items_at(p.x, p.y):
             return "Something here: g picks it up (i for the kit screen)."
@@ -3762,15 +4316,16 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 opts.append((f"Dress the {name} ({state})", ("dress", item, w.part), None, True))
             if w.arterial and p.medical("tourniquet") is not None:
                 opts.append((f"Tourniquet the {name}", ("tour", p.medical("tourniquet")), (240, 180, 160), True))
+        resplinted = set()
         for part, until in b.__dict__.get("splint_turn", {}).items():
             if g.turn > until and any(w.part == part and w.fracture for w in b.wounds) and \
                     p.find(lambda i: i.t.tool == "splint"):
                 opts.append((f"Re-splint the broken {PART_NAME[part]}", ("splint", part), None, True))
+                resplinted.add(part)
         for part in PART_NAME:
-            if any(w.part == part and w.fracture and not b.splinted_at(part) for w in b.wounds) and \
+            if part not in resplinted and any(w.part == part and w.fracture and not b.splinted_at(part) for w in b.wounds) and \
                     p.find(lambda i: i.t.tool == "splint"):
                 opts.append((f"Splint the broken {PART_NAME[part]}", ("splint", part), None, True))
-                break
         if b.infection() > 20:
             if p.medical("penicillin"):
                 opts.append(("Take a shot of penicillin", ("pen", p.medical("penicillin")), (235, 235, 180), True))
@@ -3997,6 +4552,8 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         g = self.game
         p = g.player
         if who is p:
+            if p.body.wounds or p.body.infection() > 15 or p.body.__dict__.get("shock", 0) > 40:
+                return self._self_treat_menu()
             return self._patch_up(p)
         s = MED.skill(p)
         opts = []
@@ -4337,8 +4894,10 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         rows.append(("t", where))
         # the mode you're in
         modes = {
-            "target": [("f|t|Enter", "fire"), ("Tab|Shift+Tab", "next / previous target"),
-                       ("a|A", "aim longer / aim fully and fire"), ("Esc", "stop aiming")],
+            "target": [("f|t|Enter", "fire"), ("S", "suppressing fire onto this spot"),
+                       ("Tab|Shift+Tab", "next / previous target (or last-seen contact)"),
+                       ("a|A", "aim longer / aim fully and fire"), ("w", "overwatch this lane"), ("Esc", "stop aiming")],
+            "overwatch_target": [("move keys", "aim the lane"), ("Enter|w|*", "set overwatch"), ("Esc", "cancel")],
             "throw": [("t|f|Enter", "throw"), ("c", f"cook it (now {self.cook} s)"), ("Esc", "don't")],
             "look": [("move keys", "move the cursor"), ("1|2|3|4|5", "mark danger / rally / cover / cache / casualty"),
                      ("0", "rub out a mark"), ("x|Esc", "done")],
@@ -4440,13 +4999,17 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         enemies = g.seen_enemies()
         if enemies and v is None:
             rows.append(("h", "The enemy's in sight"))
-            rows += [("k", "f|Tab", "aim and fire"), ("k", "c|p", "get low - prone behind cover is best"),
+            rows += [("k", "f|Tab", "aim and fire (s cycles target sort)"), ("k", "\\", "move into the best nearby cover"),
+                     ("k", "c|p", "get low - prone behind cover is best"),
                      ("k", "q", "lean out of cover to shoot, and back"), ("k", "!|'", "safe mode off / ignore what you see")]
         if v is None and m is not None:
+            from . import floors as _FL
             t = m_tile(g, p) if p.z else m.tile(p.x, p.y).key
-            if t == "stairs" or t == "trapdoor" or getattr(p, "z", 0):
+            lo_z, hi_z = _FL.storey_bounds(m)
+            if t == "stairs" or t == "trapdoor" or getattr(p, "z", 0) or lo_z != 0 or hi_z != 0:
                 from .actions import floor_word
-                rows.append(("h", f"On {floor_word(g, p)}" if getattr(p, "z", 0) else "Stairs"))
+                rows.append(("h", f"On {floor_word(g, p)}" if getattr(p, "z", 0) else "Floors & stairs"))
+                rows.append(("k", "[|]", "look down / up a floor from anywhere (0 or Esc returns)"))
                 if t == "stairs":
                     rows.append(("k", "<|>", "up a floor (see and shoot over the hedges) / down again"))
                 if t == "trapdoor":
@@ -4731,8 +5294,12 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                          ("aim", None), None, True))
         if seat is not None and v.smoke > 0:
             opts.append((f"Pop smoke dischargers ({v.smoke} left)", ("smoke", None), (200, 215, 225), True))
+        from .maintenance import riders_capacity
+        free_spots = max(0, riders_capacity(v) - len(v.passengers))
+        if free_spots > 0 and not v.vt.static and v.side == p.side:
+            opts.append((f"Yell 'Hop on!' to nearby infantry ({free_spots} spot{'s' if free_spots != 1 else ''})",
+                         ("hop_on", None), (185, 235, 165), True))
         if seat == "commander" or self._can_command_vehicle(v):
-            from .maintenance import riders_capacity
             if len(v.passengers) < riders_capacity(v):
                 opts.append(("Order nearby men to mount up / ride", ("mount_riders", None), (220, 210, 150), True))
             if v.crew < v.vt.crew:
@@ -4785,6 +5352,8 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             return self.open_popup(Popup(f"{v.vt.name}: damage report", [("Close", None, None, True)],
                                          self._screen_anchor(), lines=vpanel.report(g, v, 70), width=74),
                                    lambda ch: None)
+        if what == "hop_on":
+            return self._yell_hop_on(v)
         if what in ("mount_riders", "mount_crew", "dismount_riders", "dismount_crew"):
             return self._vehicle_command_action(v, what)
         if what == "smoke":
@@ -4932,22 +5501,112 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         g = self.game
         p = g.player
         from .constants import other_side as _os
+        from . import sitrep as _SR
         enemy = _os(p.side)
         seen = [a for a in g.actors if a.side == enemy and a.alive and a.state == "ok" and
                 max(abs(a.x - p.x), abs(a.y - p.y)) <= 12 and player_can_see_actor(g, a)]
         from .prisoners import HANDS_UP
         words = HANDS_UP.get(g.side_nation(enemy), "Hands up!")
-        opts = [("Medic!", "medic", None, True), ("Need ammunition!", "ammo", None, True),
-                ("Grenade!", "grenade", None, True),
-                ("Covering fire!", "cover", None, True),
-                (f"'{words}' (demand their surrender)", "demand", (200, 220, 150), bool(seen)),
-                ("Don't shoot! (surrender)" + ("" if seen else " - nobody to surrender to"), "surrender",
-                 (240, 120, 80), bool(seen))]
+        req = _SR.active_request(g)
+        heard, via_radio = _SR.listeners(g)
+        info = _SR.gather_news(g)
+        fresh_n = len(info["new_vehicles"]) + len(info["new_enemies"]) + len(info["new_wounded"])
+        can_rep = bool(heard or via_radio)
+        if req is not None:
+            rep_lbl = f"Give situation report ({req['name']} asked!)"
+            rep_col = (255, 225, 115)
+        elif fresh_n > 0 and can_rep:
+            rep_lbl = f"Give situation report ({fresh_n} new sighting{'s' if fresh_n != 1 else ''} to share)"
+            rep_col = (180, 235, 155)
+        else:
+            rep_lbl = "Give situation report" + ("" if can_rep else " - nobody in earshot / no radio")
+            rep_col = (195, 215, 180) if can_rep else UI_DIM
+        from .maintenance import riders_capacity as _rcap
+        v_hop = p.vehicle if (p.vehicle is not None and not p.vehicle.dead and p.vehicle.side == p.side and
+                              not p.vehicle.vt.static) else next(
+            (v for v in g.vehicles if not v.dead and v.side == p.side and not v.vt.static and v.near(p.x, p.y) <= 1),
+            None)
+        opts = []
+        if req is not None:
+            opts.append((rep_lbl, "report", rep_col, can_rep))
+        if v_hop is not None:
+            free = max(0, _rcap(v_hop) - len(v_hop.passengers))
+            if free > 0:
+                opts.append((f"Hop on! Climb aboard! ({free} spot{'s' if free != 1 else ''} on the {v_hop.vt.name})",
+                             ("hop_on", v_hop.id), (185, 235, 165), True))
+            if any(a is not p for a in v_hop.passengers):
+                opts.append((f"Off the deck! (tell riders to jump off the {v_hop.vt.name})",
+                             ("hop_off", v_hop.id), (225, 200, 145), True))
+        if req is None:
+            opts.append((rep_lbl, "report", rep_col, can_rep))
+        opts.extend([
+            ("Medic!", "medic", None, True), ("Need ammunition!", "ammo", None, True),
+            ("Grenade!", "grenade", None, True),
+            ("Covering fire!", "cover", None, True),
+            (f"'{words}' (demand their surrender)", "demand", (200, 220, 150), bool(seen)),
+            ("Don't shoot! (surrender)" + ("" if seen else " - nobody to surrender to"), "surrender",
+             (240, 120, 80), bool(seen)),
+        ])
         self.open_popup(Popup("Shout", opts, self._screen_anchor()), self._yell)
+
+    def _yell_hop_on(self, v, actor=None):
+        """Yell 'Hop on!' to invite nearby friendly infantry onto `v` — they decide intelligently."""
+        g = self.game
+        p = g.player
+        if v is None or v.dead:
+            return
+        res = A.invite_riders(g, p, v, actor=actor)
+        boarded, coming = res["boarded"], res["coming"]
+        if boarded or coming:
+            bits = []
+            if boarded:
+                bits.append(f"{boarded} climbed aboard")
+            if coming:
+                bits.append(f"{coming} running over")
+            g.msg(f"You yell 'Hop on!' from the {v.vt.name} ({', '.join(bits)}).", "good")
+            self.act(50)
+            return
+        if res["declined"]:
+            who, why = res["declined"][0]
+            line = A.RIDE_DECLINE_WORDS.get(why, "We've got our own job here!")
+            g.msg(f"You yell 'Hop on!' — {who.rank_short} {who.last_name} shakes {who.his} head: '{line}'", "info")
+            self.act(50)
+            return
+        g.msg("You yell 'Hop on!', but there's nobody nearby on foot (or no room left).", "info")
+        self.act(50)
 
     def _yell(self, what):
         g = self.game
         p = g.player
+        if isinstance(what, tuple) and what[0] == "hop_on":
+            v = next((v for v in g.vehicles if v.id == what[1] and not v.dead), None)
+            return self._yell_hop_on(v)
+        if isinstance(what, tuple) and what[0] == "hop_off":
+            v = next((v for v in g.vehicles if v.id == what[1] and not v.dead), None)
+            if v is None:
+                return
+            keep = p if p.vehicle is v else None
+            # Dismount volunteer riders (and subordinates if you command the vehicle)
+            can_cmd = self._can_command_vehicle(v)
+            moved = 0
+            for a in list(v.passengers):
+                if a is keep or not a.alive:
+                    continue
+                if can_cmd or a.ai.get("vol_ride") is not None:
+                    if A.exit_vehicle(g, a) is not None:
+                        moved += 1
+            if moved:
+                p.say("Off the deck! Jump clear!", g.turn, 2)
+                g.msg(f"You yell for the riders to clear the {v.vt.name} ({moved} hopped off).", "info")
+                return self.act(50)
+            g.msg("No riders to wave off.", "info")
+            return
+        if what == "report":
+            from . import sitrep as _SR
+            ok, cost = _SR.give_report(g)
+            if ok and cost:
+                return self.act(cost)
+            return
         if what == "demand":
             from .prisoners import demand_surrender
             n = demand_surrender(g, p)
@@ -5019,7 +5678,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         p = g.player
         out = []
         for dx, dy in DIRS8:
-            a = g.soldier_at.get((p.x + dx, p.y + dy))
+            a = g.actor_at(p.x + dx, p.y + dy, p.z)
             if a is not None and a.side == p.side and a.alive:
                 out.append(a)
         return out
@@ -5038,7 +5697,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         if act == "reload":
             if it is p.weapon:
                 return self.cmd_reload()
-            c = A.reload(g, p, gun=it)
+            c = A.reload(g, p, weapon=it)
             if c is None:
                 g.msg("You have no ammunition that fits it.", "info")
                 return
@@ -5318,6 +5977,10 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         if tool == "radio":
             return self.cmd_radio()
         if tool == "camera":
+            ms = g.__dict__.get("mission") or {}
+            if p.role == "agent" or ms.get("kind") == "agent" or ms.get("stage") == "photo":
+                from . import agents as AG
+                return AG.use_tool(self, it)
             if not p.consume_use(it):
                 g.msg("You're out of exposures.", "warn")
                 return
@@ -5325,7 +5988,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             text = diary.photo(g, "for the book")
             g.msg(f"You take a photograph. {text}", "info")
             return self.act(200)
-        if tool in ("wireless", "sphone", "torch", "camera", "time_pencil", "code", "film", "money", "cover_papers",
+        if tool in ("wireless", "sphone", "torch", "time_pencil", "code", "film", "money", "cover_papers",
                     "papers", "trade"):
             from . import agents as AG
             return AG.use_tool(self, it)
@@ -5340,14 +6003,6 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         if tool == "watch":
             g.msg(f"It's {g.now().strftime('%H:%M')} on {g.now().strftime('%d %B %Y')}.", "info")
             return self.act(20)
-        if tool == "camera":
-            if not p.consume_use(it):
-                g.msg("You're out of exposures.", "warn")
-                return
-            from . import diary
-            text = diary.photo(g, "for the book")
-            g.msg(f"You take a photograph. {text}", "info")
-            return self.act(200)
         if tool == "map":
             return self.cmd_overmap()
         if tool == "orders":
@@ -5554,7 +6209,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             opts.append(("Sort through everything within reach (kit screen)", ("kit", None), UI_DIM, True))
         self.open_popup(Popup("Here", opts, self._screen_anchor()), self._pickup)
 
-    def _pickup(self, it):
+    def _pickup(self, it, x=None, y=None):
         g = self.game
         p = g.player
         if isinstance(it, tuple):
@@ -5585,9 +6240,9 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                                                                f"{'...' if len(left) > 3 else ''}." if left else ""),
                   "info")
             return self.act(min(600, total))
-        c = A.pickup(g, p, it)
+        c = A.pickup(g, p, it, x=x, y=y)
         if c is None:
-            return self._no_room(it)
+            return self._no_room(it, x=x, y=y)
         if not (it.data and it.data.get("live") is not None):
             g.msg(f"You pick up the {it.name}" + (" - flat on your belly, it takes a while." if p.stance == 2 else "."),
                   "info")

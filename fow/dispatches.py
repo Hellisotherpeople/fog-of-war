@@ -131,7 +131,7 @@ def act(game, a, visible):
     dest = next((b for b in game.actors if b.id == job.get('recipient') and recipient(b)), None)
     if dest is None or game.turn - job['data']['posted'] >= 1800:
         job['returning'] = True
-    if job.get('returning'):
+    if job.get('returning') or dest is None:
         point = job['origin']
         if distance(a.pos, point) <= 2:
             a.ai.pop('situation_dispatch', None)

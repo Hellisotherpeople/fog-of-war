@@ -157,5 +157,5 @@ def fire_tick(game):
             elif not damage(game, it, 18, x, y):
                 m.remove_item(x, y, it)
     for a in game.actors:
-        if a.alive and a.vehicle is None and (m.fire[a.x, a.y] > 0 or a.body.burning):
-            _inventory(game, a.invent, 10, a.x, a.y)
+        if a.alive and a.vehicle is None and ((getattr(a, "z", 0) == 0 and m.fire[a.x, a.y] > 0) or a.body.burning):
+            _inventory(game, a.invent, 10, a.x, a.y, actor=a)

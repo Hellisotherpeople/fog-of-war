@@ -273,12 +273,14 @@ def reachable(game):
         return c[1]
     walk = m.walk
     cost = np.where(walk, 1, 0).astype(np.int32)
-    dist = tcod.path.maxarray(walk.shape, dtype=np.int32)
+    from . import fastpath
+    from .constants import BIG
+    dist = np.full(walk.shape, BIG, dtype=np.int32)
     edge = np.zeros(walk.shape, bool)
     edge[0, :] = edge[-1, :] = edge[:, 0] = edge[:, -1] = True
     dist[edge & walk] = 0
-    tcod.path.dijkstra2d(dist, cost, 2, 3, out=dist)
-    mask = dist < np.iinfo(np.int32).max
+    fastpath.dijkstra2d(dist, cost, 2, 3)
+    mask = dist < BIG
     if mask.sum() < walk.sum() * 0.3:
         mask = None                                # (an island, a sealed map: don't second-guess it)
     m._reach = (key, mask)
@@ -1251,7 +1253,8 @@ def create_player(game, nation: str, role: str | None = None) -> tuple[Actor, li
             "officer": "hq", "sniper": "sniper", "engineer": "engineer", "mortarman": "mortar",
             "hmg_gunner": "mg", "hmg_assistant": "mg", "flamethrower": "engineer",
             "volkssturm": "volkssturm", "surgeon": "aid", "platoon_sergeant": "rifle", "first_sergeant": "hq",
-            "sergeant_major": "hq"}.get(role, "hq" if role in COMMAND_ROLES else "rifle")
+            "sergeant_major": "hq", "commando": "commando", "saboteur": "commando", "scout": "recon",
+            "paratrooper": "rifle"}.get(role, "hq" if role in COMMAND_ROLES else "rifle")
     mine = [sq for sq in game.squads if sq.side == side and sq.members]
     ours = [sq for sq in mine if getattr(sq, "nation", None) == nation]
     mine = ours or mine                              # (a US soldier in a US section, not a British one)

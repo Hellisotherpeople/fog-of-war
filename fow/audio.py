@@ -639,9 +639,13 @@ class Audio:
     def set_pack(self, name):
         """Switch packs; the recordings load on a thread and take over when they're ready."""
         import threading
+        gen = self.__dict__.get("_pack_gen", 0) + 1
+        self._pack_gen = gen
 
         def load():
             bank = self._pack_bank(name)
+            if self.__dict__.get("_pack_gen", 0) != gen:
+                return
             self.bank = bank
             self._loop_levels = {}             # (the loops come from the new bank; a fresh dict, not one being read)
         threading.Thread(target=load, daemon=True).start()
@@ -701,6 +705,8 @@ class Audio:
     # ---------------------------------------------------------------- game integration
     def update(self, game):
         if not self.enabled:
+            if game is not None and getattr(game, "audio_events", None):
+                game.audio_events = []
             return
         if game is None:
             self._loops(None, 0.0)
@@ -764,7 +770,8 @@ class Audio:
                 self.last_engine = time.time()
             if kind in ("gunfire", "explosion", "cannon", "naval_gun", "depth_charge"):
                 self.recent.append(time.time())
-            self.play(snd, gl * amp, gr * amp, delay, cat="weapons" if kind in self.WEAPONS else "effects")
+            cat = "voices" if kind == "death" else ("weapons" if kind in self.WEAPONS else "effects")
+            self.play(snd, gl * amp, gr * amp, delay, cat=cat)
 
     # ---------------------------------------------------------------- voices
     def _warm(self, game):
@@ -866,7 +873,7 @@ class Audio:
                 else:
                     unvoiced(game, info, turn)    # (stale by now: not played late, and the bubble shows it)
                 continue
-            if d > 22 or deaf or p.vehicle is not None:
+            if d > 22 or deaf or (p.vehicle is not None and not own and style != "radio"):
                 clip = _filter(clip, hi=1100 if not deaf else 500)
             if own or style == "radio":
                 gl = gr = 0.707
@@ -918,6 +925,19 @@ class Audio:
             if power >= 130:
                 return b.get("expl_med" + suffix)
             return b.get("expl_small" + suffix)
+        if kind == "death":
+            # Theatrical death scream (e.g. Wilhelm scream) only when the active sound pack supplies it
+            rec = getattr(b, "rec", None)
+            if not rec or not (rec.get("death_scream") or rec.get("wilhelm")):
+                return None
+            now_s = time.time()
+            if now_s - self.__dict__.get("_last_death_scream", 0.0) < 7.0:
+                return None
+            chance = 0.60 if extra in ("blast", "fall", "fire") else 0.24
+            if random.random() > chance:
+                return None
+            self._last_death_scream = now_s
+            return b.get("death_scream" + suffix)
         if kind == "cannon":
             return b.get("cannon" + suffix)
         simple = {"mortar": "mortar" + suffix, "rocket": "rocket" + suffix, "flamer": "flamer" + suffix,
@@ -991,7 +1011,7 @@ class Audio:
                 self._loop_sent[k] = round(g, 4)
                 loop = self.bank.loops.get(k)
                 if loop is not None:
-                    self.mixer.loop(k, loop, g, 1.6 if k not in ("battle", "tinnitus") else 0.9)
+                    self.mixer.loop(k, loop, g, 1.0)
 
     @property
     def _loop_sent(self):

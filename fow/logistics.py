@@ -109,14 +109,15 @@ def rank_ok(player, t) -> tuple[bool, str]:
         if c in ("at_launcher", "at_rifle", "flamer", "mortar") and role not in ("at_soldier", "flamethrower",
                                                                                  "mortarman", "engineer") and g < 3:
             return False, "specialists only"
-        if c in ("smg", "assault") and g < 2 and role not in ("smg_gunner", "tank_crew"):
+        if c in ("smg", "assault") and g < 2 and role not in ("smg_gunner", "tank_crew", "commando", "paratrooper",
+                                                              "scout", "saboteur"):
             return False, "NCOs first"
         if c == "sniper" and role != "sniper" and g < 8:
             return False, "snipers only"
     if t.kind == "tool":
-        if t.tool in ("radio",) and role not in ("radioman",) and g < 8 and not player.ai.get("hq_equipment"):
+        if t.tool in ("radio",) and role not in ("radioman", "saboteur") and g < 8 and not player.ai.get("hq_equipment"):
             return False, "officers and signallers"
-        if t.tool == "binoculars" and g < 3 and not player.ai.get("hq_equipment"):
+        if t.tool == "binoculars" and role not in ("scout", "sniper", "commando") and g < 3 and not player.ai.get("hq_equipment"):
             return False, "NCOs and officers"
     return True, ""
 

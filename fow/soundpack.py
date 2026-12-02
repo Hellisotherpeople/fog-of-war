@@ -18,6 +18,22 @@ from .audio import SR, _filter, _norm, _reverb
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "sounds")
 
+
+def user_root() -> str:
+    """User-customisable sound packs folder (~/.fogofwar/sounds or $FOW_HOME/sounds)."""
+    base = os.environ.get("FOW_HOME") or os.path.join(os.path.expanduser("~"), ".fogofwar")
+    return os.path.join(base, "sounds")
+
+
+def _pack_dirs(name: str) -> list[str]:
+    """Built-in folder first, then user override folder (so personal clips override matching slots)."""
+    dirs = []
+    for root in (ROOT, user_root()):
+        d = os.path.join(root, name)
+        if os.path.isdir(d):
+            dirs.append(d)
+    return dirs
+
 # a weapon's own recording first, then its family's
 WEAPON_SLOTS = {
     "mg42": ("mg42",), "mg42_tripod": ("mg42",), "mg34": ("mg34", "mg42"), "mg34_tripod": ("mg34", "mg42"),
@@ -56,16 +72,27 @@ SYNTH_SLOTS = {
     "splash": ("splash",), "thunder": ("thunder",), "sonar": ("sonar_ping",), "depth_charge": ("depth_charge",),
     "klaxon": ("dive_klaxon",), "flak": ("flak",), "stuka": ("stuka_siren",), "torpedo": ("torpedo",),
     "naval_gun": ("naval_gun", "tank_cannon"), "bazooka": ("rocket_launch",), "telephone": ("field_telephone",),
+    "death_scream": ("death_scream", "wilhelm"),
 }
 LOOP_SLOTS = {"battle": "amb_distant_battle", "wind": "amb_wind", "rain": "amb_rain"}
 
 
 def packs():
-    """The recorded packs there are."""
-    try:
-        return sorted(d for d in os.listdir(ROOT) if os.path.exists(os.path.join(ROOT, d, "pack.json")))
-    except OSError:
-        return []
+    """The recorded/installed sound packs (both bundled assets/sounds and ~/.fogofwar/sounds)."""
+    found = set()
+    for root in (ROOT, user_root()):
+        try:
+            for d in os.listdir(root):
+                p = os.path.join(root, d)
+                if not os.path.isdir(p):
+                    continue
+                if os.path.exists(os.path.join(p, "pack.json")) or any(
+                    f.lower().endswith((".ogg", ".wav", ".flac")) for f in os.listdir(p)
+                ):
+                    found.add(d)
+        except OSError:
+            continue
+    return sorted(found)
 
 
 def _far(x):
@@ -76,6 +103,7 @@ class PackBank:
     """The synthesised bank with the pack's recordings laid over it."""
 
     def __init__(self, name, synth):
+        import re
         import soundfile as sf
         self.name = name
         self.synth = synth
@@ -84,25 +112,63 @@ class PackBank:
         self.gain: dict[str, float] = {}
         self._far: dict = {}
         self._bursts: dict = {}
-        folder = os.path.join(ROOT, name)
-        with open(os.path.join(folder, "pack.json"), encoding="utf-8") as f:
-            spec = json.load(f)
-        for slot, entries in spec.get("slots", {}).items():
-            for e in entries:
+
+        def _read_clip(path: str, gain: float = 1.0):
+            x, sr = sf.read(path, dtype="float32", always_2d=True)
+            x = x.mean(axis=1)
+            if sr != SR:
+                n = int(round(len(x) * SR / sr))
+                x = np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
+            if not len(x):
+                return None, sr
+            return (x * float(gain)).astype(np.float32), sr
+
+        for idx_dir, folder in enumerate(_pack_dirs(name)):
+            manifest = os.path.join(folder, "pack.json")
+            if os.path.exists(manifest):
+                with open(manifest, encoding="utf-8") as f:
+                    spec = json.load(f)
+                for slot, entries in spec.get("slots", {}).items():
+                    loaded = []
+                    for e in entries:
+                        try:
+                            x, sr = _read_clip(os.path.join(folder, e["file"]), float(e.get("gain", 1.0)))
+                        except Exception:
+                            continue
+                        if x is None:
+                            continue
+                        ons = [int(o * SR / sr) for o in e["onsets"]] if e.get("onsets") else None
+                        loaded.append((x, ons))
+                    if loaded:
+                        # A user override folder replaces the built-in slot clips cleanly
+                        if idx_dir > 0:
+                            self.rec[slot] = [x for x, _ in loaded]
+                            self.onsets[slot] = [ons for _, ons in loaded]
+                        else:
+                            for x, ons in loaded:
+                                self.rec.setdefault(slot, []).append(x)
+                                self.onsets.setdefault(slot, []).append(ons)
+            elif idx_dir > 0 or not os.path.exists(manifest):
+                # Loose drop-in clips in ~/.fogofwar/sounds/<pack>/ (e.g. death_scream.wav, wilhelm_1.ogg)
+                loose: dict[str, list[np.ndarray]] = {}
                 try:
-                    x, sr = sf.read(os.path.join(folder, e["file"]), dtype="float32", always_2d=True)
-                except Exception:
-                    continue
-                x = x.mean(axis=1)
-                if sr != SR:
-                    n = int(round(len(x) * SR / sr))
-                    x = np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
-                if not len(x):
-                    continue
-                x = (x * float(e.get("gain", 1.0))).astype(np.float32)
-                self.rec.setdefault(slot, []).append(x)
-                self.onsets.setdefault(slot, []).append(
-                    [int(o * SR / sr) for o in e["onsets"]] if e.get("onsets") else None)
+                    files = sorted(os.listdir(folder))
+                except OSError:
+                    files = []
+                for fname in files:
+                    if not fname.lower().endswith((".ogg", ".wav", ".flac")):
+                        continue
+                    stem = os.path.splitext(fname)[0]
+                    slot = re.sub(r"_\d+$", "", stem)
+                    try:
+                        x, _sr = _read_clip(os.path.join(folder, fname))
+                    except Exception:
+                        continue
+                    if x is not None:
+                        loose.setdefault(slot, []).append(x)
+                for slot, clips in loose.items():
+                    self.rec[slot] = clips
+                    self.onsets[slot] = [None] * len(clips)
         self.loops = dict(synth.loops)
         for k, slot in LOOP_SLOTS.items():
             if self.rec.get(slot):

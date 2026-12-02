@@ -1,10 +1,16 @@
 """The local battlefield: terrain layers, derived lookup arrays, items, mines, effects."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
+from numpy.typing import NDArray
 
 from . import tiles as T
 from .constants import OCTANT_VEC
+
+if TYPE_CHECKING:
+    from .entities import Item
 
 
 class Mine:
@@ -17,6 +23,8 @@ class Mine:
 
 
 class Objective:
+    _world_pos: tuple[int, int] | None
+
     def __init__(self, name: str, x: int, y: int, radius: int = 6, kind: str = "point"):
         self.name = name
         self.x = x
@@ -35,6 +43,44 @@ class Objective:
 
 
 class GameMap:
+    # Optional / lazy map metadata attached during generation or streaming
+    weather_ground: dict[str, Any]
+    gen_positions: list[dict[str, Any]]
+    parked: list[dict[str, Any]]
+    storeys: dict[tuple[int, int, int, int], int]
+    storey_plan: dict[tuple[int, int, int, int], dict[int, NDArray[np.int32]]]
+    cam_bonus: dict[tuple[int, int], int]
+    works: list[dict[str, object]]
+    elev: NDArray[np.float32] | None
+    mem: NDArray[np.int32]
+    loaded: bool
+    _stream_exact: bool
+    t: NDArray[np.int32]
+    hp: NDArray[np.int32]
+    var: NDArray[np.int32]
+    fire: NDArray[np.int16]
+    smoke: NDArray[np.float32]
+    blood: NDArray[np.uint8]
+    scorch: NDArray[np.uint8]
+    explored: NDArray[np.bool_]
+    visible: NDArray[np.bool_]
+    walk: NDArray[np.bool_]
+    see: NDArray[np.bool_]
+    see_base: NDArray[np.bool_]
+    see_high: NDArray[np.bool_]
+    see_high_base: NDArray[np.bool_]
+    cover: NDArray[np.int32]
+    tall: NDArray[np.bool_]
+    pos_cover: NDArray[np.int32]
+    conceal: NDArray[np.int32]
+    water: NDArray[np.bool_]
+    flam: NDArray[np.bool_]
+    cost_foot: NDArray[np.int32]
+    vcost: NDArray[np.int32]
+    crush: NDArray[np.int32]
+    cover_dir: NDArray[np.float32]
+    items: dict[tuple[int, int], list[Item]]
+
     def __init__(self, w: int, h: int, seed: int = 0, *, layers=None, defer_refresh=False):
         self.w = w
         self.h = h

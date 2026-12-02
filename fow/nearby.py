@@ -100,7 +100,7 @@ def gather(game):
     for v in game.vehicles:
         if v.dead and not v.burning:
             continue
-        if not m.in_bounds(v.x, v.y) or not (m.visible[v.x, v.y] or p.vehicle is v) or p.vehicle is v:
+        if p.vehicle is v or not any(m.in_bounds(cx, cy) and m.visible[cx, cy] for cx, cy in v.cells()):
             continue
         d = math.hypot(v.x - ox, v.y - oy)
         friend = v.side == p.side
@@ -195,13 +195,16 @@ def heard_lines(e):
 
 def draw(con, ps):
     """The list, over the right-hand panel."""
+    from .render import _view
     st = ps.nearby
     g = ps.game
-    x0 = SCREEN_W - PANEL_W
-    w = PANEL_W
-    con.draw_rect(x0, 0, w, SCREEN_H, ord(" "), bg=UI_BG)
+    vw, _ = _view(con)
+    sh = con.height
+    x0 = vw
+    w = con.width - x0
+    con.draw_rect(x0, 0, w, sh, ord(" "), bg=UI_BG)
     from . import icons
-    icons.erase(x0, 0, w, SCREEN_H)               # (the panel's pictures: the list is over them)
+    icons.erase(x0, 0, w, sh)                     # (the panel's pictures: the list is over them)
     tab = TABS[st["tab"]]
     entries = st["lists"][tab]
     head = "  ".join(f"[{t}]" if t == tab else t for t in TABS)
@@ -214,7 +217,7 @@ def draw(con, ps):
         con.print(x0 + 1, 1, ("binoculars up" if g.player_binoculars else "by eye")[:w - 2], fg=UI_DIM, bg=UI_BG)
     if not entries:
         con.print(x0 + 1, 3, "Nothing." if tab == "Items" else "Nobody in sight.", fg=UI_DIM, bg=UI_BG)
-    rows = SCREEN_H - 8
+    rows = sh - 8
     sel = st["sel"]
     from . import kitstrip
     show = tab == "Items" and icons.on() and not kitstrip.plain(getattr(ps.app, "settings", None))
@@ -223,13 +226,13 @@ def draw(con, ps):
     last_group = None
     for i in range(top, len(entries)):
         e = entries[i]
-        if y >= SCREEN_H - 4:
+        if y >= sh - 4:
             break
         if e["group"] != last_group:
             con.print(x0 + 1, y, e["group"][:w - 2], fg=UI_DIM, bg=UI_BG)
             last_group = e["group"]
             y += 1
-            if y >= SCREEN_H - 4:
+            if y >= sh - 4:
                 break
         right = e["right"]
         ind = 3 if show else 0                   # (the thing itself before its name)
@@ -243,9 +246,9 @@ def draw(con, ps):
         con.print(x0 + w - 1 - len(right), y, right, fg=UI_TEXT if i == sel else UI_DIM, bg=bg)
         y += 1
     if entries and len(entries) > rows:
-        con.print(x0 + 1, SCREEN_H - 4, f"{sel + 1} of {len(entries)}", fg=UI_DIM, bg=UI_BG)
+        con.print(x0 + 1, sh - 4, f"{sel + 1} of {len(entries)}", fg=UI_DIM, bg=UI_BG)
     keys = ["↑↓ pick   Tab " + TABS[1 - st["tab"]].lower()]
     keys.append("f/Enter fire, or go to" if tab == "Soldiers" else "Enter go and pick up")
     keys.append("/ find  x look it over  b binocs  Esc")
     for i, k in enumerate(keys):
-        con.print(x0 + 1, SCREEN_H - 3 + i, k[:w - 2], fg=UI_DIM, bg=UI_BG)
+        con.print(x0 + 1, sh - 3 + i, k[:w - 2], fg=UI_DIM, bg=UI_BG)

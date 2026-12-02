@@ -132,7 +132,8 @@ ROLE_TRIALS = {
                lambda d, g, ps: g.stats.get("drill_bandages", 0) >= 1, "casualties"),
               ("He's stable. Pick him up and carry him back to the bags: E beside him, then Carry him.",
                lambda d, g, ps: g.player.carrying is not None, None),
-              ("Put him down behind the bags (B), and dress the second man.", _dressed, None)],
+              ("Put him down behind the bags (B), and dress the second man.",
+               lambda d, g, ps: _dressed(g), None)],
     "engineer": [("There's wire round the marker and a bunker beyond it. You have cutters: walk into the wire.",
                   lambda d, g, ps: _wire_cut(g, d), "wire"),
                  ("The gap's open. Put a charge on the bunker: a on the satchel, then on the bunker.",
@@ -140,7 +141,7 @@ ROLE_TRIALS = {
     "motor_sergeant": [("The half-track by the marker has thrown a track. Go to it and get it back on - stand "
                         "beside the hull with the tools.", lambda d, g, ps: _repaired(g, d), "track_job")],
     "tank_crew": [("There's a carrier at the marker. Get in (e), take the gun, and put five rounds into the dummies.",
-                   _inside, "carrier")],
+                   lambda d, g, ps: _inside(g, d), "carrier")],
     "radioman": [("The set is yours. Take it to the marker and raise battalion on it: R.",
                   lambda d, g, ps: _radioed(g, d), "radio")],
     "officer": [("Find the dummies through your glasses: V opens the nearby list, b raises the glasses.",
@@ -257,7 +258,6 @@ class Drill:
                 a.side = p.side
                 spot = free_tile_near(g, mx + i * 2 - 1, my, 2) or (mx, my)
                 place(g, a, spot[0], spot[1], 1)
-                a.ai["drill_target"] = True
                 a.ai["drill_casualty"] = True
                 a.body.damage(g.rng, "l_leg", 12, "cut")
                 a.body.hp["l_leg"] = 0
@@ -270,6 +270,7 @@ class Drill:
                 x, y = mx + dx, my + dy
                 if g.map.in_bounds(x, y):
                     g.map.t[x, y] = T.ID["wire"]
+            g.map.refresh()
             self.__dict__["wire0"] = _wire_count(g, self)
             give("wirecutters")
         elif stage == "charge":
@@ -314,7 +315,9 @@ class Drill:
             key = "nebel39" if g.player.nation == "germany" else next(
                 (k for k, t in ITEMS.items() if t.gtype == "smoke" and g.player.nation in t.nations), "m18_smoke")
             for _ in range(2):
-                g.player.invent.add(Item(key), prefer="pockets")
+                it = Item(key)
+                if g.player.invent.add(it, prefer="pockets") is None:
+                    g.map.add_item(g.player.x, g.player.y, it)
 
     def skip(self, play):
         """F10: no more lessons, but leave the range as it is."""

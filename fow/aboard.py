@@ -69,7 +69,7 @@ def _load(game, name):
     game.pending_explosions, game.effects, game.sound_marks = [], [], []
     game._arr_turn = -1
     game._enemy_arr = {}
-    if game.support is not None and not d.weather:
+    if game.support is not None and not (d.weather or d.name in ("bridge", "island")):
         game.support.clear_air()
     game.brains = {s: SideBrain(game, s) for s in ("allies", "axis")}
     # men hit on this deck while you were elsewhere are lying where they fell
@@ -105,7 +105,10 @@ def change_deck(game, name, x, y):
     if p.squad is not None and p in p.squad.members and p.squad in game.squads and len(p.squad.members) == 1:
         game.squads.remove(p.squad)
     _load(game, name)
-    place(game, p, x, y, 3)
+    if not place(game, p, x, y, 3):
+        if not place(game, p, x, y, 3, avoid_water=False):
+            p.x, p.y, p.z = x, y, 0
+            game.add_actor(p)
     if p.squad is not None and p.squad not in game.squads:
         game.squads.append(p.squad)
     game.map.explored[:, :] |= _known(game)
@@ -444,6 +447,8 @@ def on_hit(game, s, dmg, flood, what, fire, deck_=False):
     here = name == ab["deck"]
     if here:
         game.schedule_shell(x, y, 1, power, radius, frags, 26, None, what, whistle=False, fire=f)
+        if game.shells:
+            game.shells[-1]["_aboard"] = True
     else:
         _hit_elsewhere(game, d, x, y, power, radius, f)
         from .shipyard import DECK_NAME
@@ -606,7 +611,7 @@ def _aircraft_about(game, ship):
 def _blasts_on_her(game, ship):
     """What lands on her does her harm: bombs, rockets and crashing aircraft that burst on the deck plating
     (and near misses that open her seams)."""
-    wd = deck(game)
+    wd = (weather_deck(game) if on_open_deck(game) else None) or deck(game)
     hull = wd.cells
     ss = game.skysea
     for sh in game.shells:
@@ -837,6 +842,9 @@ def aa_targets(game, v):
 
 def fire_aa(game, p, v, ac):
     """A burst from your mount at a diving aircraft: lead him, and hope."""
+    if getattr(v, "he", 0) <= 0:
+        game.msg("Click! The ready rack is empty — bring up more ammunition from the locker.", "warn")
+        return 0
     rng = game.rng
     d = math.hypot(ac.x - v.x, ac.y - v.y)
     heavy = v.vt.main in ("40mm_bofors",)

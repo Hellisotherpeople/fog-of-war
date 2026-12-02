@@ -51,7 +51,7 @@ def _radio_near(game, p) -> bool:
     if p.vehicle is not None and vehicle_has_radio(game, p.vehicle):
         return True
     return any(a is not p and a.side == p.side and a.active and not a.downed and has_radio(a) and
-               max(abs(a.x - p.x), abs(a.y - p.y)) <= 3 for a in game.actors)
+               a.z == p.z and max(abs(a.x - p.x), abs(a.y - p.y)) <= 3 for a in game.actors)
 
 
 def _safe(game, p) -> tuple[bool, str]:
@@ -301,7 +301,16 @@ def bearer_act(game, a) -> int | None:
     if carrier is not None and carrier.carrying is p and (carrier.downed or not carrier.active):
         A.put_down(game, carrier)
     if p.ai.get("carried_by") is None and a.carrying is None:
-        if max(abs(a.x - p.x), abs(a.y - p.y)) <= 1:
+        if a.z != p.z:
+            b = game.map.building_at(p.x, p.y, p.z)
+            if b is not None:
+                from .floors import _stairs_in, _way_up
+                st_pt = _way_up(game, a) if a.z < 0 else _stairs_in(game.map, b[0])
+                if st_pt is not None:
+                    if (a.x, a.y) == st_pt:
+                        return A.climb(game, a, 1 if p.z > a.z else -1) or 100
+                    return path_step(game, a, st_pt[0], st_pt[1], margin=30) or 100
+        if a.z == p.z and max(abs(a.x - p.x), abs(a.y - p.y)) <= 1:
             c = A.pick_up(game, a, p)
             if c:
                 if carrier is not a and (carrier is None or not carrier.active or carrier.downed):
@@ -310,6 +319,16 @@ def bearer_act(game, a) -> int | None:
                 return c
         return path_step(game, a, p.x, p.y) or 100
     if a.carrying is p:
+        if a.z != 0:
+            # Descend stairs (or climb out of cellar) with the stretcher before heading to the aid station
+            b = game.map.building_at(a.x, a.y, a.z)
+            if b is not None:
+                from .floors import _stairs_in, _way_up
+                st_pt = _way_up(game, a) if a.z < 0 else _stairs_in(game.map, b[0])
+                if st_pt is not None:
+                    if (a.x, a.y) == st_pt:
+                        return A.climb(game, a, 1 if a.z < 0 else -1) or 100
+                    return path_step(game, a, st_pt[0], st_pt[1], margin=30) or 100
         dest = st["src"]
         seamless = game.__dict__.get('landscape') is not None
         if max(abs(a.x-dest[0]),abs(a.y-dest[1])) <= 3 and (seamless or st['where'] != 'the rear'):
@@ -355,8 +374,9 @@ def hospital(game) -> int | None:
     carrier = next((o for o in game.actors if o.id == p.ai.get("carried_by")), None)
     if carrier is not None:
         A.put_down(game, carrier)
-    for a in _bearers(game, st):
-        game.exit_map(a, "withdrew")
+    if st is not None:
+        for a in _bearers(game, st):
+            game.exit_map(a, "withdrew")
     game.__dict__["medevac"] = None
     from .base import excused
     excused(game, "hospital")
@@ -379,6 +399,16 @@ def hospital(game) -> int | None:
     laid_up(p, days)                       # (weeks on his back: his wind and his hands go a little)
     _back_to_duty(game, days)
     return None
+
+
+def evacuate_from_aid(game) -> None:
+    """Queue a direct ambulance evacuation from the aid station to the rear hospital chain."""
+    p = game.player
+    if p is None or not p.alive or _state(game) is not None:
+        return
+    game.__dict__["medevac"] = dict(stage="arrived", bearers=[], called=game.turn,
+                                    src=(p.x, p.y), where="the aid post", squad=None)
+    game.msg("The aid station hasn't the theatre for this. They load you into an ambulance for the hospital.", "info")
 
 
 def _pass_days(game, days):
@@ -453,19 +483,28 @@ def _back_to_duty(game, days):
     place(game, p, x, y, 8)
     game.add_actor(p) if p not in game.actors else None
     p.squad = None
-    # a replacement goes where he's put: the nearest squad of his kind that's short of men
+    # a replacement goes where he's put: tank crew back to armour when tanks are here, else the nearest matching squad
     kind = {"lmg_gunner": "rifle", "lmg_assistant": "rifle", "rifleman": "rifle", "smg_gunner": "rifle",
             "medic": "rifle", "mortarman": "mortar", "hmg_gunner": "mg", "hmg_assistant": "mg",
-            "at_soldier": "at", "engineer": "engineer", "radioman": "hq", "officer": "hq", "sniper": "sniper"}.get(
-        p.role, "rifle")
-    sqs = [q for q in game.squads if q.side == side and q.members and not q.player_led and q.kind == kind] or \
-          [q for q in game.squads if q.side == side and q.members and not q.player_led and q.kind == "rifle"]
+            "at_soldier": "at", "engineer": "engineer", "radioman": "hq", "officer": "hq", "sniper": "sniper",
+            "commando": "commando", "saboteur": "commando", "scout": "recon", "paratrooper": "rifle",
+            "tank_crew": "tank"}.get(p.role, "rifle")
+    sqs = [q for q in game.squads if q.side == side and q.members and not q.player_led and q.kind == kind]
+    if not sqs and kind == "tank":
+        sqs = [q for q in game.squads if q.side == side and q.vehicles and not q.player_led and
+               q.kind in ("tank", "ltank", "td", "spg", "armcar")]
+    if not sqs:
+        sqs = [q for q in game.squads if q.side == side and q.members and not q.player_led and q.kind == "rifle"]
     if sqs:
         sq = min(sqs, key=lambda q: (len(q.members) >= getattr(q, "initial", 10),
                                      abs((q.anchor() or (x, y))[0] - x) + abs((q.anchor() or (x, y))[1] - y)))
         sq.members.append(p)
         p.squad = sq
         p.unit = sq.members[0].unit if sq.members and getattr(sq.members[0], "unit", None) else p.unit
+        if p.role == "tank_crew":
+            tv = next((v for v in getattr(sq, "vehicles", ()) if not v.dead and not v.abandoned), None)
+            if tv is not None:
+                p.ai["return_vehicle"] = tv.id
         from . import bonds
         bonds.new_man(game, p, sq, why="back from hospital", green=False)
     game.command.organise(game)

@@ -138,7 +138,7 @@ def storeys_of(m, rect):
     return (m.__dict__.get("storeys") or {}).get(tuple(rect), 1)
 
 
-def build(m, rect, style, ruin, rng, storeys=None, furn=""):
+def build(m, rect, style, ruin, rng, storeys=None, furn="", mask=None, inner_mask=None):
     """Lay out the upper floors and the cellar of a building from its ground plan."""
     x0, y0, bw, bh = rect
     if not (0 <= x0 and 0 <= y0 and x0 + bw <= m.w and y0 + bh <= m.h):
@@ -159,16 +159,34 @@ def build(m, rect, style, ruin, rng, storeys=None, furn=""):
         for lx in range(bw):
             for ly in range(bh):
                 g = m.tile(x0 + lx, y0 + ly)
-                if g.key in ("stairs", "trapdoor", "door", "door_open", "doorway"):
-                    arr[lx, ly] = T.ID["floorboards"] if wall_key == "wood" else T.ID[fkey]
-                elif g.window:
-                    arr[lx, ly] = T.ID["upper_window" if z < storeys - 1 else "upper_window_broken"]
-                elif g.floor:
-                    arr[lx, ly] = T.ID[fkey]
-                elif g.key in ("wall_brick", "wall_stone", "wall_wood", "wall_log", "wall_concrete",
-                               "wall_factory", "wall_white", "wall_thatch", "wall_mud", "wall_gabion"):
-                    arr[lx, ly] = T.ID[wkey]
-                # else: outline outside the building's shape stays air
+                if mask is not None and inner_mask is not None:
+                    if not mask[lx, ly]:
+                        continue
+                    if inner_mask[lx, ly]:
+                        if g.key in ("wall_brick", "wall_stone", "wall_wood", "wall_log", "wall_concrete",
+                                     "wall_factory", "wall_white", "wall_thatch", "wall_mud", "wall_gabion"):
+                            arr[lx, ly] = T.ID[wkey]
+                        else:
+                            arr[lx, ly] = T.ID["floorboards"] if wall_key == "wood" else T.ID[fkey]
+                    else:
+                        if g.window:
+                            arr[lx, ly] = T.ID["upper_window" if z < storeys - 1 else "upper_window_broken"]
+                        else:
+                            arr[lx, ly] = T.ID[wkey]
+                else:
+                    is_perim = lx in (0, bw - 1) or ly in (0, bh - 1)
+                    if g.key in ("stairs", "trapdoor"):
+                        arr[lx, ly] = T.ID["floorboards"] if wall_key == "wood" else T.ID[fkey]
+                    elif g.key in ("door", "door_open", "doorway"):
+                        arr[lx, ly] = T.ID[wkey] if is_perim else (T.ID["floorboards"] if wall_key == "wood" else T.ID[fkey])
+                    elif g.window:
+                        arr[lx, ly] = T.ID["upper_window" if z < storeys - 1 else "upper_window_broken"]
+                    elif g.floor:
+                        arr[lx, ly] = T.ID[fkey]
+                    elif g.key in ("wall_brick", "wall_stone", "wall_wood", "wall_log", "wall_concrete",
+                                   "wall_factory", "wall_white", "wall_thatch", "wall_mud", "wall_gabion"):
+                        arr[lx, ly] = T.ID[wkey]
+                    # else: outline outside the building's shape stays air
         if stair is not None:
             lx, ly = stair[0] - x0, stair[1] - y0
             arr[lx, ly] = T.ID["stairwell"]
@@ -204,18 +222,22 @@ def build(m, rect, style, ruin, rng, storeys=None, furn=""):
     has_door = any(m.tile(x0 + lx, y0 + ly).key == "trapdoor" for lx in range(bw) for ly in range(bh))
     if has_door or rng.random() < (0.55 if style in ("townhouse", "chateau", "abbey", "house") else 0.2):
         cell = np.zeros((bw, bh), np.uint16)
-        for lx in range(1, bw - 1):
-            for ly in range(1, bh - 1):
-                if m.tile(x0 + lx, y0 + ly).floor:
-                    cell[lx, ly] = T.ID["floor_stone"]
-        for lx in range(bw):
-            for ly in (0, bh - 1):
-                if m.tile(x0 + lx, y0 + ly).key.startswith("wall"):
-                    cell[lx, ly] = T.ID["wall_stone"]
-        for ly in range(bh):
-            for lx in (0, bw - 1):
-                if m.tile(x0 + lx, y0 + ly).key.startswith("wall"):
-                    cell[lx, ly] = T.ID["wall_stone"]
+        if mask is not None and inner_mask is not None:
+            cell[inner_mask] = T.ID["floor_stone"]
+            cell[mask & ~inner_mask] = T.ID["wall_stone"]
+        else:
+            for lx in range(1, bw - 1):
+                for ly in range(1, bh - 1):
+                    if m.tile(x0 + lx, y0 + ly).floor:
+                        cell[lx, ly] = T.ID["floor_stone"]
+            for lx in range(bw):
+                for ly in (0, bh - 1):
+                    if m.tile(x0 + lx, y0 + ly).key.startswith("wall"):
+                        cell[lx, ly] = T.ID["wall_stone"]
+            for ly in range(bh):
+                for lx in (0, bw - 1):
+                    if m.tile(x0 + lx, y0 + ly).key.startswith("wall"):
+                        cell[lx, ly] = T.ID["wall_stone"]
         door = next(((lx, ly) for lx in range(bw) for ly in range(bh)
                      if m.tile(x0 + lx, y0 + ly).key == "trapdoor"), None)
         if door is not None:
@@ -339,17 +361,18 @@ def route_cells(game, a, tx, ty):
         return None
     x0, y0, bw, bh = b[0]
     if not (x0 <= tx < x0 + bw and y0 <= ty < y0 + bh):
-        st = _stairs_in(m, b[0])
+        st = _way_up(game, a) if a.z < 0 else _stairs_in(m, b[0])
         if st is None:
             return None
-        tx, ty = st                          # (the way out is the stairs; then the ground route is yours)
+        tx, ty = st                          # (the way out is the trapdoor/stairs; then the ground route is yours)
+    from collections import deque
     z = a.z
-    prev = {(a.x, a.y): None}
-    q = [(a.x, a.y)]
+    prev: dict[tuple[int, int], tuple[int, int] | None] = {(a.x, a.y): None}
+    q: deque[tuple[int, int]] = deque([(a.x, a.y)])
     for _ in range(1200):
         if not q:
             break
-        cx, cy = q.pop(0)
+        cx, cy = q.popleft()
         if (cx, cy) == (tx, ty):
             break
         for dx in (-1, 0, 1):
@@ -358,6 +381,8 @@ def route_cells(game, a, tx, ty):
                     continue
                 nx, ny = cx + dx, cy + dy
                 if (nx, ny) in prev or not (x0 <= nx < x0 + bw and y0 <= ny < y0 + bh):
+                    continue
+                if not floor_under(m, nx, ny, z) and (nx, ny) != (tx, ty):
                     continue
                 if not walkable(m, nx, ny, z):
                     continue
@@ -383,14 +408,15 @@ def step_path(game, a, tx, ty):
     x0, y0, bw, bh = rect
     if not (x0 <= tx < x0 + bw and y0 <= ty < y0 + bh):
         tx, ty = min(max(tx, x0 + 1), x0 + bw - 2), min(max(ty, y0 + 1), y0 + bh - 2)
+    from collections import deque
     z = a.z
-    seen = {(a.x, a.y): None}
-    q = [(a.x, a.y)]
+    seen: dict[tuple[int, int], tuple[int, int] | None] = {(a.x, a.y): None}
+    q: deque[tuple[int, int]] = deque([(a.x, a.y)])
     goal = None
     for _ in range(600):
         if not q:
             break
-        cx, cy = q.pop(0)
+        cx, cy = q.popleft()
         if (cx, cy) == (tx, ty):
             goal = (cx, cy)
             break
@@ -401,6 +427,8 @@ def step_path(game, a, tx, ty):
                 nx, ny = cx + dx, cy + dy
                 if (nx, ny) in seen or not (x0 <= nx < x0 + bw and y0 <= ny < y0 + bh):
                     continue
+                if not floor_under(m, nx, ny, z):
+                    continue
                 if not walkable(m, nx, ny, z):
                     continue
                 o = game.actor_at(nx, ny, z)
@@ -409,8 +437,8 @@ def step_path(game, a, tx, ty):
                 seen[(nx, ny)] = (cx, cy)
                 q.append((nx, ny))
     if goal is None:
-        # unreachable: try the stairs on this floor, or a hole to drop through
-        st = _stair_near(m, rect, a.x, a.y)
+        # unreachable: try the trapdoor (cellar) or stairs on this floor
+        st = _way_up(game, a) if z < 0 else _stair_near(m, rect, a.x, a.y)
         if st is not None and st != (a.x, a.y) and st in seen:
             goal = st                             # (only stairs the search reached: there is a way to walk there)
         else:
@@ -510,16 +538,26 @@ def los_clear(game, v, t) -> bool:
             return False
         return max(abs(v.x - st[0]), abs(v.y - st[1])) <= 2 and \
             max(abs(t.x - st[0]), abs(t.y - st[1])) <= 2
-    # from height: over the ground clutter, but not through another building's walls
+    # from height: over the ground clutter, checking upper-storey walls inside the elevated building and smoke
     own_v = open_top(game, v) if v.z > 0 else None
     own_t = open_top(game, t) if t.z > 0 else None
+    hi_z = max(v.z, t.z)
+    hi_b = bv[0] if (v.z >= t.z and bv is not None) else (bt[0] if bt is not None else None)
     dx, dy = t.x - v.x, t.y - v.y
     n = max(abs(dx), abs(dy))
     for i in range(1, n):
         x = round(v.x + dx * i / n)
         y = round(v.y + dy * i / n)
+        if not m.in_bounds(x, y):
+            return False
+        if m.smoke[x, y] >= 1.5:
+            return False
         if (own_v is not None and inside(own_v, x, y)) or (own_t is not None and inside(own_t, x, y)):
             continue                              # over the battlements: open-top walls don't block sight either way
+        if hi_b is not None and hi_z > 0 and inside(hi_b, x, y):
+            if not see_through(m, x, y, hi_z):
+                return False
+            continue
         d = m.tile(x, y)
         if v.z > t.z:
             if d.key.startswith("wall") or (not d.see and d.tall) or (d.tall and d.cover >= 90):
@@ -731,31 +769,80 @@ def ai_act(game, a, vis, sq):
 
 
 # ---------------------------------------------------------------- render
+def storey_bounds(m) -> tuple[int, int]:
+    """Lowest and highest z-level present on the map (always includes 0)."""
+    if m is None:
+        return (0, 0)
+    pl = m.__dict__.get("storey_plan")
+    if not pl:
+        return (0, 0)
+    lo = 0
+    hi = 0
+    for by_z in pl.values():
+        for z in by_z:
+            if z < lo:
+                lo = z
+            if z > hi:
+                hi = z
+    return (lo, hi)
+
+
+def floor_label(z: int, short: bool = False) -> str:
+    """Plain label for a storey: Ground / 1st floor / 2nd floor / Cellar (or G / 1F / B)."""
+    if z == 0:
+        return "G" if short else "Ground"
+    if z < 0:
+        return "B" if short else "Cellar"
+    if short:
+        return f"{z}F"
+    suf = "th" if 11 <= (z % 100) <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(z % 10, "th")
+    return f"{z}{suf} floor"
+
+
 def overlay(game, arr_t, arr_glyph, arr_fg, arr_bg, x0, y0, w, h, z):
-    """Paint a storey over the ground window.  Cells outside the plan keep the ground, dimmed.
+    """Paint a storey over the ground window.  Cells outside any plan at z keep the ground, dimmed.
     (The arrays are the map's own way round: [x, y], as render.draw_map cuts them.)"""
     m = game.map
     p = game.player
-    if p is None:
+    if p is None or z == 0:
         return
-    for yy in range(h):
-        for xx in range(w):
-            x, y = x0 + xx, y0 + yy
-            if not m.explored[x, y]:
-                arr_glyph[xx, yy] = ord(" ")
-                arr_fg[xx, yy] = 0
-                arr_bg[xx, yy] = 0
-                continue
-            d = tile_at(m, x, y, z)
-            if d is None:
-                # keep a dim ghost of the ground/storey below so streets, walls and drops stay legible
-                arr_fg[xx, yy] = arr_fg[xx, yy] * 0.42 + np.array([10, 12, 16])
-                arr_bg[xx, yy] = arr_bg[xx, yy] * 0.40
-                continue
-            v = int(m.var[x, y]) % T.MAXV
-            arr_glyph[xx, yy] = T.GLYPHS[d.id, v]
-            arr_fg[xx, yy] = T.FG[d.id]
-            arr_bg[xx, yy] = T.BG[d.id]
-            # your own storey: lit normally.  Below and above you: faint.
-            if z != 0 and not m.visible[x, y]:
-                arr_fg[xx, yy] = arr_fg[xx, yy] * 0.5 + 30
+    in_storey = np.zeros((w, h), dtype=bool)
+    exp = m.explored[x0:x0 + w, y0:y0 + h]
+    vis = m.visible[x0:x0 + w, y0:y0 + h]
+    var = m.var[x0:x0 + w, y0:y0 + h] % T.MAXV
+    for (rx0, ry0, bw, bh), by_z in (m.__dict__.get("storey_plan") or {}).items():
+        arr = by_z.get(z)
+        if arr is None:
+            continue
+        gx0 = max(x0, rx0)
+        gx1 = min(x0 + w, rx0 + bw)
+        gy0 = max(y0, ry0)
+        gy1 = min(y0 + h, ry0 + bh)
+        if gx0 >= gx1 or gy0 >= gy1:
+            continue
+        sub = arr[gx0 - rx0:gx1 - rx0, gy0 - ry0:gy1 - ry0]
+        sx0, sx1 = gx0 - x0, gx1 - x0
+        sy0, sy1 = gy0 - y0, gy1 - y0
+        mask = (sub != 0) & exp[sx0:sx1, sy0:sy1]
+        if not np.any(mask):
+            continue
+        in_storey[sx0:sx1, sy0:sy1] |= mask
+        ids = sub[mask]
+        arr_glyph[sx0:sx1, sy0:sy1][mask] = T.GLYPHS[ids, var[sx0:sx1, sy0:sy1][mask]]
+        fg_sub = T.FG[ids].astype(np.float32)
+        bg_sub = T.BG[ids].astype(np.float32)
+        dim = ~vis[sx0:sx1, sy0:sy1][mask]
+        if np.any(dim):
+            fg_sub[dim] = fg_sub[dim] * 0.5 + 30.0
+        arr_fg[sx0:sx1, sy0:sy1][mask] = fg_sub
+        arr_bg[sx0:sx1, sy0:sy1][mask] = bg_sub
+    outside = (~in_storey) & exp
+    if np.any(outside):
+        # keep a dim ghost of the ground/storey below so streets, walls and drops stay legible
+        arr_fg[outside] = arr_fg[outside] * 0.42 + np.array([10.0, 12.0, 16.0], np.float32)
+        arr_bg[outside] = arr_bg[outside] * 0.40
+    unk = ~exp
+    if np.any(unk):
+        arr_glyph[unk] = ord(" ")
+        arr_fg[unk] = 0
+        arr_bg[unk] = 0

@@ -20,25 +20,25 @@ def _in(gen, x, y, pad=1):
     return pad <= x < gen.w - pad and pad <= y < gen.h - pad
 
 
-def _put(gen, x, y, key):
-    if _in(gen, x, y) and not T.WATER[gen.m.t[x, y]]:
+def _put(gen, x, y, key, keep_water=True):
+    if _in(gen, x, y) and (not keep_water or not T.WATER[gen.m.t[x, y]]):
         gen.m.t[x, y] = T.ID[key]
 
 
-def _line(gen, x0, y0, x1, y1, key, w=1):
+def _line(gen, x0, y0, x1, y1, key, w=1, keep_water=True):
     n = max(abs(x1 - x0), abs(y1 - y0))
     for i in range(n + 1):
         x = round(x0 + (x1 - x0) * i / max(1, n))
         y = round(y0 + (y1 - y0) * i / max(1, n))
         for dx in range(w):
             for dy in range(w):
-                _put(gen, x + dx, y + dy, key)
+                _put(gen, x + dx, y + dy, key, keep_water=keep_water)
 
 
-def _band(gen, x0, y0, w, h, key):
+def _band(gen, x0, y0, w, h, key, keep_water=True):
     for x in range(x0, x0 + w):
         for y in range(y0, y0 + h):
-            _put(gen, x, y, key)
+            _put(gen, x, y, key, keep_water=keep_water)
 
 
 # ============================================================================ the ordinary
@@ -52,10 +52,9 @@ def railway(gen):
     horizontal = gen.rng.random() < 0.5
     if horizontal:
         y = y0 + 7
-        _band(gen, x0, y, 22, 1, "rail")
         _band(gen, x0, y - 1, 22, 3, "rail_ballast")
+        _band(gen, x0, y, 22, 1, "rail")
         for x in range(x0, x0 + 22, 3):
-            _put(gen, x, y, "rail")
             _put(gen, x, y - 5, "telegraph_pole")
         # siding
         sy = y + 3
@@ -64,14 +63,13 @@ def railway(gen):
         for _ in range(4):
             _put(gen, x0 + gen.rng.randint(9, 13), sy + 1, gen.rng.choice(("sleeper_stack", "crates", "sacks")))
         _put(gen, x0 + 3, y, "level_crossing")
-        _put(gen, x0 + 3, y, "culvert")
+        _put(gen, x0 + 18, y + 1, "culvert")
         L.poi(gen, "the railway", x0 + 11, y, 9)
     else:
         x = x0 + 7
-        _band(gen, x, y0, 1, 22, "rail")
         _band(gen, x - 1, y0, 3, 22, "rail_ballast")
+        _band(gen, x, y0, 1, 22, "rail")
         for y in range(y0, y0 + 22, 3):
-            _put(gen, x, y, "rail")
             _put(gen, x - 5, y, "telegraph_pole")
         sx = x + 3
         _band(gen, sx, y0 + 5, 1, 9, "rail")
@@ -79,7 +77,7 @@ def railway(gen):
         for _ in range(4):
             _put(gen, sx + 1, y0 + gen.rng.randint(9, 13), gen.rng.choice(("sleeper_stack", "crates", "sacks")))
         _put(gen, x, y0 + 3, "level_crossing")
-        _put(gen, x, y0 + 3, "culvert")
+        _put(gen, x + 1, y0 + 18, "culvert")
         L.poi(gen, "the railway", x, y0 + 11, 9)
     L.protect(gen, x0, y0, 22, 14)
     return True
@@ -96,18 +94,18 @@ def canal(gen):
         y = y0 + 6
         _band(gen, x0, y, 20, 2, "shallow")
         _band(gen, x0, y + 2, 20, 1, "dirt")
-        _put(gen, x0 + 4, y, "lock_gate")
-        _put(gen, x0 + 14, y, "barge")
-        _put(gen, x0 + 14, y + 1, "barge")
-        _put(gen, x0 + 16, y, "culvert")
+        _put(gen, x0 + 4, y, "lock_gate", keep_water=False)
+        _put(gen, x0 + 14, y, "barge", keep_water=False)
+        _put(gen, x0 + 14, y + 1, "barge", keep_water=False)
+        _put(gen, x0 + 16, y, "culvert", keep_water=False)
     else:
         x = x0 + 6
         _band(gen, x, y0, 2, 20, "shallow")
         _band(gen, x + 2, y0, 1, 20, "dirt")
-        _put(gen, x, y0 + 4, "lock_gate")
-        _put(gen, x, y0 + 14, "barge")
-        _put(gen, x + 1, y0 + 14, "barge")
-        _put(gen, x, y0 + 16, "culvert")
+        _put(gen, x, y0 + 4, "lock_gate", keep_water=False)
+        _put(gen, x, y0 + 14, "barge", keep_water=False)
+        _put(gen, x + 1, y0 + 14, "barge", keep_water=False)
+        _put(gen, x, y0 + 16, "culvert", keep_water=False)
     L.poi(gen, "the canal", x0 + 10, y0 + 6, 9)
     L.protect(gen, x0, y0, 20, 13)
     return True
@@ -220,7 +218,7 @@ def drainage(gen):
             if gen.rng.random() < 0.5:
                 _put(gen, x, y - 1, "waterlogged")
         for x in range(x0 + 2, x0 + 16, 5):
-            _put(gen, x, y, "dirt")
+            _put(gen, x, y, "dirt", keep_water=False)
     for _ in range(3):
         _put(gen, gen.rng.randint(x0 + 1, x0 + 14), gen.rng.randint(y0 + 1, y0 + 11), "reeds")
     L.protect(gen, x0, y0, 16, 12)
@@ -362,8 +360,8 @@ def pow_cage(gen):
     x0, y0 = at
     L.clear(gen, x0, y0, 12, 10, "mud")
     L.ring(gen, x0 + 1, y0 + 1, 9, 8, "wire", gate="S", gaps=0.1)
-    for x, y in ((x0 + 2, y0 + 2), (x0 + 6, y0 + 2), (x0 + 2, y0 + 6), (x0 + 6, y0 + 6)):
-        gen.building(x, y, 2, 2, "hut", rooms=False)
+    for x, y in ((x0 + 2, y0 + 2), (x0 + 6, y0 + 2), (x0 + 2, y0 + 5), (x0 + 6, y0 + 5)):
+        gen.building(x, y, 3, 3, "hut", rooms=False)
     _put(gen, x0 + 1, y0 + 1, "lookout_post")
     _put(gen, x0 + 5, y0 + 4, "sign")
     L.poi(gen, "the prisoner cage", x0 + 5, y0 + 5, 7)
@@ -497,7 +495,7 @@ def labour_camp(gen):
     L.clear(gen, x0, y0, 20, 14, "mud")
     L.ring(gen, x0 + 1, y0 + 1, 18, 12, "wire", gate="S", gaps=0.06)
     for k in range(3):
-        gen.building(x0 + 3, y0 + 2 + k * 4, 10, 2, "hut", rooms=False)
+        gen.building(x0 + 3, y0 + 2 + k * 3, 10, 3, "hut", rooms=False)
     _put(gen, x0 + 1, y0 + 1, "lookout_post")
     _put(gen, x0 + 16, y0 + 3, "marker")
     _put(gen, x0 + 15, y0 + 6, "well")
@@ -512,21 +510,36 @@ def labour_camp(gen):
 
 # ============================================================================ rare set pieces
 def overrun_airstrip(gen):
+    from . import parked as PK
     L = _L()
-    at = L.spot(gen, 30, 20, dense_ok=0.9, roads_ok=True)
+    at = L.spot(gen, 34, 24, dense_ok=0.9, roads_ok=True)
     if at is None:
         return False
     x0, y0 = at
-    _band(gen, x0, y0 + 8, 30, 5, "runway")
-    for _ in range(4):
-        _put(gen, gen.rng.randint(x0 + 2, x0 + 27), y0 + gen.rng.choice((6, 14)), "plane_parked")
+    L.clear(gen, x0, y0, 34, 24, "dirt")
+    _band(gen, x0, y0 + 9, 34, 5, "runway")
+    # Place real-size multi-tile aircraft along the dispersal edges (never 1x1 toy sprites)
+    side = gen.spec.get("defender_side") or ("axis" if gen.rng.random() < 0.5 else "allies")
+    nat, year = gen.side_nation(side)
+    sch = PK.scheme(nat, year, gen.m.climate)
+    pac = gen.m.climate == "tropical" or gen.spec.get("lang") in ("ja", "mel")
+    px = x0 + 2
+    for _ in range(3):
+        model = PK.pick(nat, year, ("fighter", "fighterbomber", "divebomber"), gen.rng, pacific=pac) or "bf109"
+        bw, bh = PK.box(model, 0)
+        py = y0 + 15 if (y0 + 15 + bh < y0 + 23) else (y0 + 1)
+        if px + bw < x0 + 33 and PK.fits(gen.m, model, px, py, 0):
+            PK.place(gen.m, model, px, py, 0 if py >= y0 + 14 else 2, nat, scheme=sch)
+            px += bw + 3
+        else:
+            px += 7
     for _ in range(5):
-        _put(gen, gen.rng.randint(x0 + 1, x0 + 28), y0 + gen.rng.randint(1, 18),
+        _put(gen, gen.rng.randint(x0 + 1, x0 + 32), y0 + gen.rng.randint(1, 22),
              gen.rng.choice(("fuel_drums", "avgas", "crates", "canvas", "wreck")))
     for _ in range(6):
-        _put(gen, gen.rng.randint(x0, x0 + 29), y0 + gen.rng.randint(0, 19), "crater")
-    L.poi(gen, "the overrun strip", x0 + 15, y0 + 10, 12)
-    L.protect(gen, x0, y0, 30, 20)
+        _put(gen, gen.rng.randint(x0, x0 + 33), y0 + gen.rng.randint(0, 23), "crater")
+    L.poi(gen, "the overrun strip", x0 + 17, y0 + 11, 12)
+    L.protect(gen, x0, y0, 34, 24)
     return True
 
 
@@ -560,16 +573,16 @@ def flooded_crossing(gen):
         return False
     x0, y0 = at
     _band(gen, x0, y0 + 7, 22, 3, "shallow")
-    _band(gen, x0, y0 + 8, 22, 1, "deep")
-    _put(gen, x0 + 11, y0 + 7, "bridge")
-    _put(gen, x0 + 11, y0 + 8, "bridge")
-    _put(gen, x0 + 10, y0 + 7, "culvert")
-    _put(gen, x0 + 10, y0 + 8, "culvert")
+    _band(gen, x0, y0 + 8, 22, 1, "deep", keep_water=False)
+    _put(gen, x0 + 11, y0 + 7, "bridge", keep_water=False)
+    _put(gen, x0 + 11, y0 + 8, "bridge", keep_water=False)
+    _put(gen, x0 + 10, y0 + 7, "culvert", keep_water=False)
+    _put(gen, x0 + 10, y0 + 8, "culvert", keep_water=False)
     _band(gen, x0, y0 + 6, 22, 1, "wet_sand")
     for _ in range(8):
         _put(gen, gen.rng.randint(x0, x0 + 21), gen.rng.randint(y0, y0 + 15), "reeds")
     for _ in range(3):
-        _put(gen, gen.rng.randint(x0, x0 + 21), y0 + 7, "barge")
+        _put(gen, gen.rng.randint(x0, x0 + 21), y0 + 7, "barge", keep_water=False)
     L.poi(gen, "the crossing", x0 + 11, y0 + 7, 11)
     L.protect(gen, x0, y0, 22, 16)
     return True
@@ -633,7 +646,7 @@ def rare(gen):
             opts += [(1.4, burning_forest)]
     if b in ("marsh", "farmland", "farmland_light", "village") or gen.spec.get("river"):
         opts += [(0.8, flooded_crossing)]
-    if b == "tropical":
+    if cl == "tropical" or b == "jungle":
         opts += [(0.9, paddy_terraces), (0.7, coconut_grove), (0.5, flooded_crossing)]
     if b in ("desert", "steppe"):
         opts += [(0.8, tank_traps), (0.6, mine_strip)]

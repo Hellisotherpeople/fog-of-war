@@ -972,7 +972,7 @@ class CommandState:
             from . import marks as MK
             MK.place(game, target[0], target[1], "rally", p)
         from . import doctrine
-        ring = doctrine.ring_points(target, squads) if drill == "motti" and target is not None else None
+        ring = doctrine.ring_points(target, squads, game.map) if drill == "motti" and target is not None else None
         for i, sq in enumerate(squads):
             ok, why = self.authority(game, sq)
             if not ok:

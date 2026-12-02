@@ -24,15 +24,23 @@ def _cal(vt):
 
 
 def vehicle_size(vt) -> tuple[int, int]:
-    """(length, width) in tiles."""
+    """(length, width) in tiles (about 2 m per tile)."""
     k = vt.vtype
     if getattr(vt, "size", None):
         return vt.size               # (said outright: a tank lighter is not the size of a Higgins boat)
+    # Explicit real-world footprint overrides for outliers (2 m / tile)
+    vid = vt.id
+    if vid in ("motorcycle", "type92_bg"):
+        return (1, 1)
+    if vid in ("carrier", "panje_wagon", "tacam", "nebelwerfer"):
+        return (2, 1)
+    if vid in ("m24",):
+        return (3, 1)
     front = vt.armor[0] if vt.armor else 0
     if k in ("tank", "td", "spg"):
         return (4, 2) if front >= 150 else (3, 2)
     if k == "ltank":
-        return (2, 1) if front < 40 else (3, 1)
+        return (2, 1)
     if k == "tankette":
         return (2, 1)
     if k in ("halftrack", "truck"):

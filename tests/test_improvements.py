@@ -609,6 +609,871 @@ def test_round4_skysea_strategic_needs_body_maneuver_kitstrip_and_going():
     A.exit_vehicle(g, p)
 
 
+def test_round5_combat_ux_floors_medical_morale_and_native_parity():
+    import numpy as np
+    from fow import actions as A, ai, combat, crew, doctrine, fires, floors, medical as MED, native, senses, vdamage as VD
+    from fow.body import Wound
+    from fow.entities import Item
+    from fow.play import PlayState
+    from fow.settings import Settings
+
+    class _FakeApp:
+        def __init__(self):
+            self.settings = Settings()
+            self.show_numbers = True
+            self.audio = None
+            self.gfx = None
+            self.states = []
+
+        def push(self, st):
+            self.states.append(st)
+
+        def pop(self):
+            if self.states:
+                self.states.pop()
+
+    g = field(64, 48)
+    p = g.player
+    ps = PlayState(_FakeApp(), g)
+
+    # 1. Tank-vs-tank targeting and lane blocker never crash and report blocker name
+    pv = tank(g, 20, 20, vid="m4")
+    ev = tank(g, 36, 20, vid="tiger", side="axis")
+    mid = tank(g, 28, 20, vid="m4")
+    assert VD.lane_blocker(g, pv, ev.x, ev.y, ev) is mid
+    p.x, p.y = 20, 22
+    g.set_actor_at(p)
+    assert A.enter_vehicle(g, p, pv, force_crew=True) is not None
+    g.map.visible[ev.x, ev.y] = True
+    ps.mode = "target"
+    ps.pending = {"mg": False}
+    lines, title = ps.describe_tile(ev.x, ev.y, targeting=True)
+    assert any("LANE BLOCKED" in txt for txt, _ in lines)
+    A.exit_vehicle(g, p)
+    ps.mode = "normal"
+
+    # 2. Multi-storey _target_at uses player_can_see_actor (no AttributeError)
+    up_e = enemy(g, 10, 10)
+    g.pop_actor_at(up_e, up_e.x, up_e.y, 0)
+    up_e.z = 1
+    g.set_actor_at(up_e, 10, 10, 1)
+    g.map.visible[10, 10] = True
+    ps._target_at((10, 10))
+
+    # 3. Repeat hit on OUT fuel tank never repairs it back to DAMAGED
+    v_fuel = tank(g, 14, 30, vid="m4")
+    v_fuel.parts["fuel"] = VD.OUT
+    VD.break_part(g, v_fuel, "fuel", VD.DAMAGED, rehit=True)
+    assert v_fuel.parts["fuel"] == VD.OUT
+
+    # 4. Killing the last named crew_actor abandons the vehicle and awards credit
+    v_named = tank(g, 14, 36, vid="m4", side="axis")
+    v_named.crew = 1
+    v_named.crew_actors = []
+    nm = enemy(g, 14, 38)
+    g.remove_from_map(nm)
+    nm.vehicle = v_named
+    v_named.crew_actors.append(nm)
+    v_named.ai["seat_out"] = {}
+    seat = next(iter(crew.manned(v_named)))
+    nm.body.hp["head"] = 1
+    VD.crew_hit(g, v_named, seat, p, "test", True, severity="killed")
+    if not nm.alive:
+        assert v_named.abandoned
+
+    # 5. Squad.add_morale persists across squad_update recomputation
+    sq = p.squad
+    if sq is not None:
+        sq.rep.pop("morale_mod", None)
+        ai.squad_update(g, sq)
+        base_m = sq.morale
+        sq.add_morale(10.0)
+        ai.squad_update(g, sq)
+        assert sq.morale > base_m + 5.0
+
+    # 6. Medical recover heals infections/clears recovering even at full HP/blood, and finish_surgery clears amputated wounds
+    pt = man(g, 25, 25)
+    pt.body.hp["l_leg"] = 0
+    w_amp = Wound("l_leg", 5.0, "bullet")
+    w_amp.tourniquet = True
+    w_amp.fracture = True
+    pt.body.wounds = [w_amp]
+    MED.finish_surgery(g, None, pt)
+    assert "l_leg" in pt.body.amputated
+    assert not any(w.tourniquet or w.fracture for w in pt.body.wounds)
+    pt.ai["recovering"] = g.turn
+    for part in pt.body.hp:
+        if part != "l_leg":
+            pt.body.hp[part] = pt.body.max[part]
+    pt.body.blood = 5000.0
+    MED.recover(g, pt, 30)
+    assert pt.ai.get("recovering") is None
+
+    # 7. fires.start records mission['side'] so observer fire adjustment can run
+    if g.fires and g.fires.batteries:
+        b = g.fires.batteries[0]
+        g.fires.start(g, b, ("map", (g.sector.x, g.sector.y), (20, 20)), rounds=4, silent=True)
+        assert b.mission["side"] == b.side
+        b.mission = None
+
+    # 8. Rust native smoke drift zero-pads edges (no toroidal wrap) and SpatialIndex ignores upstairs actors on ground floor
+    if native.core is not None:
+        sm = np.zeros((10, 10), np.float32)
+        sm[9, 5] = 5.0
+        out = native.core.diffuse(sm, 1, 0, True, False)
+        assert float(out[0, 5]) == 0.0
+        pos = np.array([[5.0, 5.0], [6.0, 5.0]], np.float32)
+        sides = np.array([0, 1], np.int8)
+        flags = np.array([0, 0], np.int8)
+        zs = np.array([0, 1], np.int8)
+        idx = native.core.SpatialIndex(pos, sides, flags, zs)
+        occ, _mates = idx.context_cached(5.0, 5.0, 0, 0, False)
+        # (6, 5) is offset (1, 0) -> index (1+1)*3 + (0+1) = 7; upstairs enemy at z=1 must NOT block ground floor
+        assert occ[7] == 0
+
+
+def test_round6_zview_cover_target_sort_counters_sitrep_warfilm_and_fixes():
+    from fow import ammo, audio, difficulty, floors, footprint, parked, sitrep, skills, soundpack, sprites, vlayout
+    from fow.data.items import ITEMS
+    from fow.data.vehicles import VEHICLES
+    from fow.entities import Item
+    from fow.play import Key, PlayState
+    from fow.settings import Settings
+
+    class _FakeApp:
+        def __init__(self):
+            self.settings = Settings()
+            self.show_numbers = True
+            self.audio = None
+            self.gfx = None
+            self.states = []
+
+        def push(self, st):
+            self.states.append(st)
+
+        def pop(self):
+            if self.states:
+                self.states.pop()
+
+    g = field(64, 48)
+    p = g.player
+    ps = PlayState(_FakeApp(), g)
+
+    # 1. Z-level looking from the ground ([ / ] / 0 / Esc) on multi-storey buildings
+    rect = (12, 12, 6, 6)
+    for x in range(12, 18):
+        for y in range(12, 18):
+            g.map.set(x, y, "wall_brick" if (x in (12, 17) or y in (12, 17)) else "floor_wood")
+    g.map.set(14, 12, "window")
+    g.map.set(13, 13, "stairs")
+    g.map.set(15, 13, "trapdoor")
+    g.map.buildings.append(rect)
+    g.map.__dict__.setdefault("storeys", {})[rect] = 2
+    g.map.refresh()
+    floors.build(g.map, rect, "house", 0.0, g.rng, storeys=2)
+    assert floors.storey_bounds(g.map) == (-1, 1)
+    assert ps.view_z_now() == 0
+    ps.on_key(Key(char="]"))
+    assert ps.view_z_now() == 1
+    ps.on_key(Key(char="["))
+    assert ps.view_z_now() == 0
+    ps.on_key(Key(char="["))
+    assert ps.view_z_now() == -1
+    ps.on_key(Key(char="0"))
+    assert ps.view_z_now() == 0
+
+    # 2. Automatic situational cover finder chooses directional cover away from enemy
+    p.x, p.y = 30, 24
+    g.set_actor_at(p)
+    foe = enemy(g, 42, 24)
+    g.map.set(32, 24, "wall_stone")
+    g.map.set(31, 24, "foxhole")
+    g.map.refresh()
+    g.map.explored[:, :] = True
+    g.map.visible[:, :] = True
+    res = ps.find_best_cover(radius=10)
+    assert res is not None and (res[0], res[1]) != (p.x, p.y) and res[2] > res[3]
+    ps.cmd_seek_cover()
+    assert ps.travel_path and ps.__dict__.get("_seeking_cover")
+
+    # 3. Configurable target sorting (closest / threat / officers / vehicles)
+    ps.stop_auto()
+    off = enemy(g, 38, 24, role="officer")
+    off.rank = 10
+    ev = tank(g, 44, 24, vid="tiger", side="axis")
+    g.map.visible[:, :] = True
+    ps.app.settings["target_sort"] = "closest"
+    assert ps.visible_targets()[0] is off
+    ps.app.settings["target_sort"] = "vehicles"
+    assert ps.visible_targets()[0] is ev
+    ps.app.settings["target_sort"] = "officers"
+    assert ps.visible_targets()[0] is off
+
+    # 4. Situation report passes new enemy/vehicle intel to side Brain and rewards player
+    mate = man(g, p.x + 2, p.y, role="nco")
+    mate.rank = 4
+    g.brains[p.side].contacts.clear()
+    rep0 = g.duty.rep
+    ok, cost = sitrep.give_report(g)
+    assert ok and cost > 0
+    assert ev.id in g.brains[p.side].contacts and foe.id in g.brains[p.side].contacts
+    assert g.duty.rep > rep0
+
+    # 5. War Film sound pack loads all cinema slots including Wilhelm death_scream and MG42 bursts
+    assert "warfilm" in soundpack.packs()
+    pb = soundpack.PackBank("warfilm", audio.Bank())
+    assert pb.get("death_scream") is not None and pb.get("sonar") is not None and pb.get("ping") is not None
+    assert pb.gun("mg42", ITEMS["mg42"], False, 8) is not None
+
+    # 6. Wargame counters paint cleanly for infantry and vehicles
+    c_inf = sprites.paint_counter("germany", "mg", border="enemy", echelon=2, status="pin")
+    c_tnk = sprites.paint_counter("usa", "tank", border="player", echelon=3, facing=0, turret=2)
+    assert c_inf.shape == (64, 64, 4) and c_tnk.shape == (64, 64, 4)
+
+    # 7. Scale fixes (vehicle footprints + parked aircraft) & core audit fixes
+    assert footprint.vehicle_size(VEHICLES["motorcycle"]) == (1, 1)
+    assert footprint.vehicle_size(VEHICLES["carrier"]) == (2, 1)
+    assert footprint.vehicle_size(VEHICLES["nebelwerfer"]) == (2, 1)
+    assert parked.box("bf109", 0)[0] >= 5 and parked.box("b17", 0)[0] >= 15
+    assert vlayout.bearing(0, 10, 10, 10, 5) > 0          # East-facing hit from North = Left (+90 deg)
+    g.setup["difficulty"] = "recruit"
+    g.__dict__.pop("difficulty", None)
+    assert difficulty.assist(g, "lives", 0) == 3
+    flamer = Item("m2_flamer")
+    p.add_item(Item(ammo.ammo_id(flamer.t.cal), 5))
+    assert ammo.best_source(p, flamer) is not None
+    p.body.morphine = 40.0
+    _, head_mult, _, _ = skills._wear(p)
+    assert head_mult > 0.85                               # single syrette does not saturate 100% penalty
+
+
+def test_round7_tactical_preview_overwatch_inventory_and_reman_squad():
+    import tcod.console
+    from fow import actions as A, ai, invui, overwatch, render, tactical_preview as TP
+    from fow.entities import Item
+    from fow.play import Key, PlayState
+    from fow.settings import Settings
+
+    class _FakeApp:
+        def __init__(self):
+            self.settings = Settings()
+            self.show_numbers = True
+            self.audio = None
+            self.gfx = None
+            self.states = []
+
+        def push(self, st):
+            self.states.append(st)
+
+        def pop(self):
+            if self.states:
+                self.states.pop()
+
+    g = field(64, 48)
+    p = g.player
+    p.x, p.y = 20, 24
+    g.set_actor_at(p)
+    ps = PlayState(_FakeApp(), g)
+    g.map.explored[:, :] = True
+    g.map.visible[:, :] = True
+
+    # 1. Wall-aware blast preview, short-fall clamping, friendly-in-blast, backblast & danger-close
+    gren = Item("mk2")
+    p.add_item(gren)
+    g.map.set(24, 24, "wall_brick")
+    g.map.refresh()
+    mate = man(g, 22, 24)
+    ps.enter_mode("throw", (23, 24), {"item": gren})
+    prev = TP.cursor_preview(g, ps)
+    assert prev is not None and prev["cells"]
+    coords = {(x, y) for x, y, _k in prev["cells"]}
+    assert (25, 24) not in coords                         # wall at (24,24) blocks blast behind it
+    assert any("Friendly in blast" in w for w, _ in prev["warnings"])
+    # Aiming way past throw range clamps landing tile
+    ps.cursor = (60, 24)
+    prev_far = TP.cursor_preview(g, ps)
+    assert prev_far["land"] is not None and prev_far["land"][0] < 60
+    # AT launcher backblast warns on comrade behind tube and enclosed room
+    baz = Item("bazooka")
+    baz.loaded = 1
+    p.add_item(baz)
+    p.weapon = baz
+    g.map.set(p.x, p.y, "floor_wood")
+    g.map.refresh()
+    behind = man(g, p.x - 1, p.y)
+    ps.enter_mode("target", (p.x + 12, p.y), {"mg": False})
+    prev_bb = TP.cursor_preview(g, ps)
+    assert prev_bb is not None
+    assert any("BACKBLAST" in w and behind.last_name in w for w, _ in prev_bb["warnings"])
+    assert any("enclosed" in w for w, _ in prev_bb["warnings"])
+    g.map.set(p.x, p.y, "grass")
+    g.map.refresh()
+    # Radio fire mission warns DANGER CLOSE near player/friendlies
+    ps.enter_mode("radio_target", (p.x + 3, p.y), {"cb": ps._fire_mission})
+    prev_rad = TP.cursor_preview(g, ps)
+    assert any("DANGER CLOSE" in w for w, _ in prev_rad["warnings"])
+
+    # 2. Enemy sightline intel and directional cover shields
+    ps.mode, ps.cursor, ps.pending = "normal", None, None
+    foe = enemy(g, 34, 24)
+    g.map.set(21, 24, "sandbags")
+    g.map.refresh()
+    sides = TP.player_cover_sides(g)
+    assert any(dx == 1 and dy == 0 and st in ("solid", "partial") for dx, dy, st in sides)
+    # Tile behind brick wall is out of foe's LOS; open tile is in foe's LOS
+    g.map.set(30, 24, "wall_brick")
+    g.map.set(30, 23, "wall_brick")
+    g.map.set(30, 25, "wall_brick")
+    g.map.refresh()
+    ti_hidden = TP.tile_threat_info(g, 29, 24, 0)
+    ti_open = TP.tile_threat_info(g, 32, 24, 0)
+    assert ti_hidden is not None and ti_hidden[0] == 0
+    assert ti_open is not None and ti_open[0] >= 1
+
+    # 3. Tactical Overwatch: sets via target-mode 'w' or '*', snap-fires when enemy enters lane, clears on move
+    g.map.set(30, 24, "grass")
+    g.map.set(30, 23, "grass")
+    g.map.set(30, 25, "grass")
+    g.map.set(24, 24, "grass")
+    g.map.refresh()
+    rifle = Item("m1_garand")
+    rifle.loaded = 8
+    p.add_item(rifle)
+    p.weapon = rifle
+    # Move friendlies out of the line of fire
+    g.remove_from_map(mate)
+    mate.x, mate.y = 10, 10
+    g.set_actor_at(mate)
+    g.remove_from_map(behind)
+    behind.x, behind.y = 10, 11
+    g.set_actor_at(behind)
+    # Set overwatch watching east via target mode 'w'
+    ps.enter_mode("target", (34, 24), {"mg": False})
+    ammo_before = rifle.loaded
+    assert overwatch.set_watch(g, p, 34, 24)
+    assert overwatch.active(p) is not None
+    # Rendering ASCII with active overwatch and cover shields works cleanly
+    con = tcod.console.Console(120, 50, order="F")
+    ps.mode = "normal"
+    ps.render(con)
+    # Trigger check: foe is in the east lane with clear LOS -> snap-fires!
+    assert overwatch.check(g) is True
+    assert rifle.loaded < ammo_before
+    assert overwatch.active(p) is None
+    assert g.__dict__.get("_overwatch_fired") == g.turn
+    # Moving cancels active overwatch
+    assert overwatch.set_watch(g, p, 34, 24)
+    ps.do_move(0, 1)
+    assert overwatch.active(p) is None
+
+    # 4. Inventory ergonomics: 't' tops up partial magazines from loose ammo; 'p' tidies/repacks kit without item loss
+    g.remove_actor(foe)
+    from fow import ammo
+    from fow.data.items import ITEMS
+    mag_gun = next(t for t in ITEMS.values() if t.kind == "gun" and t.get("magtype") and t.mag >= 20)
+    mag_id = mag_gun.magtype
+    ammo_id = ammo.ammo_id(mag_gun.cal)
+    m1 = Item(mag_id)
+    m1.loaded = 5
+    m2 = Item(mag_id)
+    m2.loaded = 10
+    loose1 = Item(ammo_id, 10)
+    loose2 = Item(ammo_id, 10)
+    assert p.add_item(m1) is not None
+    assert p.add_item(m2) is not None
+    assert p.add_item(loose1) is not None
+    assert p.add_item(loose2) is not None
+    scr = invui.InventoryScreen(ps, [])
+    scr.top_up_mags()
+    assert m1.loaded + m2.loaded == 35                    # +20 loose rounds packed into the two mags
+    items_before = set(id(i) for i in p.invent.items() if i.t.stack <= 1)
+    scr.tidy_kit()
+    items_after = set(id(i) for i in p.invent.items() if i.t.stack <= 1)
+    assert items_before == items_after
+
+    # 5. Remanning an abandoned vehicle whose squad was marked gone revives the squad (no invariant violation)
+    v = tank(g, 15, 36, vid="m4")
+    vsq = v.squad
+    v.crew = 0
+    v.abandoned = True
+    v.crew_actors.clear()
+    vsq.members.clear()
+    vsq.vehicles.clear()
+    ai.squad_update(g, vsq)
+    assert vsq.gone is True
+    crewman = man(g, 15, 38, role="tank_crew")
+    assert A.enter_vehicle(g, crewman, v, force_crew=True) is not None
+    assert vsq.gone is False and v in vsq.vehicles
+
+
+def test_autopilot_tank_commander_aid_dropoff_treatment_and_return():
+    """Wounded tank commander on autopilot (A): driver takes them to the aid station, drops them off,
+    returns to the line, commander heals on a cot until fit, then walks back and reclaims their tank."""
+    from fow import actions as A, medical as MED, medevac as MV
+    from fow.ai import Order
+    from fow.body import Wound
+    from fow.succession import set_autopilot
+    from scene import post
+
+    g = field(64, 48)
+    p = g.player
+    p.role = "tank_crew"
+    p.inv.clear()
+    # Friendly aid post at (12, 24) with a medic
+    post(g, "aid", 12, 24)
+    man(g, 12, 24, role="medic")
+    # Player's tank starts at (34, 24), ordered to hold (34, 24)
+    v = tank(g, 34, 24, side=p.side)
+    v.crew = max(3, v.vt.crew)
+    v.squad.order = Order("hold", target=(34, 24), radius=4, issued=0)
+    g.pop_actor_at(p)
+    p.x, p.y = v.x - 1, v.y
+    g.set_actor_at(p)
+    assert A.enter_vehicle(g, p, v, force_crew=True) is not None
+    v.player_station = "commander"
+    assert p.vehicle is v
+
+    # Wound the commander badly enough that medical attention is the governing objective
+    p.body.hp["torso"] = int(p.body.max["torso"] * 0.45)
+    p.body.wounds.append(Wound("torso", 0.4, "shrapnel"))
+    assert MV.needs_medical_attention(g)
+
+    set_autopilot(g, True)
+    # 1. Tank drives commander to the aid station and drops them off
+    dropped = False
+    for _ in range(180):
+        g.world_turn()
+        if p.vehicle is None and p.ai.get("return_vehicle") == v.id:
+            dropped = True
+            break
+    assert dropped, "Commander should be driven to the aid station and dropped off"
+    assert v.near(12, 24) <= 14, "Tank should have driven close to the aid post before dropping off"
+    assert v.ai.get("auto_dest") is None, "Tank should clear auto_dest after drop-off so crew returns to the line"
+
+    # 2. Commander enters the aid station and gets treated on a cot
+    reached_aid = False
+    for _ in range(60):
+        g.world_turn()
+        if MED.at_aid_post(g, p):
+            reached_aid = True
+            break
+    assert reached_aid, "Dropped-off commander should walk into the aid station"
+
+    # 3. Commander heals at the aid post, gets discharged fit, and walks back to reclaim their tank
+    for _ in range(80):
+        MED.recover(g, p, 90)
+        if MED.fit_for_duty(p) and not MV.needs_medical_attention(g):
+            break
+    assert MED.fit_for_duty(p) and not MV.needs_medical_attention(g)
+
+    returned = False
+    for _ in range(240):
+        g.world_turn()
+        if p.vehicle is v:
+            returned = True
+            break
+    assert returned, "Recovered commander on autopilot should walk back and reclaim their tank"
+    assert p.ai.get("return_vehicle") is None
+    set_autopilot(g, False)
+    assert v.player_station == "commander"
+
+
+def test_hop_on_tank_riding_intelligent_decisions_and_dismount():
+    """Yelling 'Hop on!' invites non-subordinate friendly infantry, who decide intelligently based on
+    heading, orders, suppression, and danger, and hop off cleanly on close contact."""
+    from fow import actions as A, ai
+    from fow.ai import Order, Squad
+
+    g = field(64, 48)
+    p = g.player
+    # Tank facing East (2), advancing toward (55, 24); player is just a passenger (does not command anyone!)
+    v = tank(g, 20, 24, side=p.side)
+    v.facing = 2
+    v.squad.order = Order("attack", target=(55, 24), radius=4, issued=0)
+    g.pop_actor_at(p)
+    p.x, p.y = 19, 24
+    g.set_actor_at(p)
+    assert A.enter_vehicle(g, p, v, ride_only=True) is not None
+
+    # 1. Non-subordinate rifleman marching East toward (56, 24): should accept!
+    sq_fwd = Squad(p.side, p.nation, "rifle", "2nd Section")
+    sq_fwd.order = Order("attack", target=(56, 24), radius=4, issued=0)
+    g.squads.append(sq_fwd)
+    eager = man(g, 22, 24, squad=sq_fwd, role="rifleman")
+    eager.fatigue = 35.0
+    ok, why = A.evaluate_ride_invite(g, p, v, eager)
+    assert ok and why == "yes"
+
+    # 2. Non-subordinate rifleman dug in and holding ground right here: should decline ("holding_ground")!
+    sq_hold = Squad(p.side, p.nation, "rifle", "3rd Section")
+    sq_hold.order = Order("defend", target=(22, 26), radius=4, issued=0)
+    sq_hold.arrived = True
+    g.squads.append(sq_hold)
+    holder = man(g, 22, 26, squad=sq_hold, role="rifleman")
+    ok_h, why_h = A.evaluate_ride_invite(g, p, v, holder)
+    assert not ok_h and why_h == "holding_ground"
+
+    # 3. Non-subordinate rifleman heading West (opposite direction): should decline ("wrong_way")!
+    sq_west = Squad(p.side, p.nation, "rifle", "4th Section")
+    sq_west.order = Order("move", target=(2, 24), radius=4, issued=0)
+    g.squads.append(sq_west)
+    west = man(g, 18, 25, squad=sq_west, role="rifleman")
+    ok_w, why_w = A.evaluate_ride_invite(g, p, v, west)
+    assert not ok_w and why_w == "wrong_way"
+
+    # 4. Pinned soldier under heavy suppression: should decline ("too_hot")!
+    pinned = man(g, 21, 22, squad=sq_fwd, role="rifleman")
+    pinned.suppression = 75.0
+    ok_p, why_p = A.evaluate_ride_invite(g, p, v, pinned)
+    assert not ok_p and why_p == "too_hot"
+
+    # 5. Calling invite_riders boards eager soldier and leaves the decliners behind
+    res = A.invite_riders(g, p, v)
+    assert eager in res["accepted"]
+    assert all(a not in res["accepted"] for a in (holder, west, pinned))
+    if eager.vehicle is not v:
+        assert A.enter_vehicle(g, eager, v, ride_only=True) is not None
+    assert eager in v.passengers
+
+    # 6. Close enemy contact makes volunteer hull rider jump clear into cover
+    en = enemy(g, v.x + 8, v.y)
+    ai._volunteer_riders_tick(g, v, [en])
+    assert eager.vehicle is None and eager not in v.passengers
+
+
+def test_auto_fuel_trucks_refuel_tanks_and_return_unused_stores():
+    """Auto fuel trucks dispatch independently of ammo trucks, pump fuel into dry tanks (and flame tanks),
+    and return unused fuel to sector stores on departure."""
+    from fow import maintenance as MT, sustain
+
+    g = field(64, 48)
+    p = g.player
+    sustain.stores(g.sector, p.side)["fuel"] = 120.0
+    sustain.stores(g.sector, p.side)["ammo"] = 120.0
+
+    v = tank(g, 30, 24, side=p.side)
+    v.ai["fuel"] = 10.0
+    v.ap = 0
+    v.he = 0
+    assert MT.low_on_fuel(v) and MT.low_on_ammo(v)
+
+    # Both an ammo truck and a fuel truck can be dispatched simultaneously without blocking each other
+    r_ammo = MT.call_truck(g, p.side, target=(v.x, v.y), why="test")
+    r_fuel = MT.call_fuel_truck(g, p.side, target=(v.x, v.y), why="test")
+    assert r_ammo and "ammunition truck" in r_ammo.lower()
+    assert r_fuel and "fuel truck" in r_fuel.lower()
+
+    ftruck = next(t for t in g.vehicles if MT.is_fuel_truck(t))
+    # Move fuel truck next to the dry tank and pump fuel
+    g.lift_vehicle(ftruck)
+    ftruck.x, ftruck.y = v.x - 3, v.y
+    g.place_vehicle(ftruck)
+    fuel_before = v.ai["fuel"]
+    cargo_before = ftruck.ai["fuel_cargo"]
+    for _ in range(15):
+        MT._refuel(g, v)
+    assert v.ai["fuel"] > fuel_before + 30.0
+    assert ftruck.ai["fuel_cargo"] < cargo_before
+
+    # When the fuel truck leaves the map, leftover fuel is returned to sector stores
+    leftover = ftruck.ai["fuel_cargo"]
+    pool_before = sustain.stores(g.sector, p.side)["fuel"]
+    MT._gone(g, ftruck)
+    assert ftruck.dead
+    assert sustain.stores(g.sector, p.side)["fuel"] >= pool_before + leftover / 5.0 - 0.01
+
+
+def test_special_forces_roles_kits_skills_units_and_creator():
+    """Special forces roles (commando, scout, paratrooper, saboteur) exist with full kits, skills,
+    fieldcraft, special-unit assignments, and character-creator availability."""
+    import random
+    from fow import skills, stealth
+    from fow.data.items import ITEMS
+    from fow.data.roles import ROLES, ROLE_GRADES, SPECIAL_ROLE_LIST, build_kit, squad_template
+    from fow.data.special import SPECIAL
+    from fow.settings import Settings
+    from fow.ui import CreatorState
+
+    assert set(SPECIAL_ROLE_LIST) == {"commando", "scout", "paratrooper", "saboteur"}
+    rng = random.Random(42)
+    for role in SPECIAL_ROLE_LIST:
+        assert role in ROLES and role in ROLE_GRADES
+        assert role in skills.ROLE_SKILLS
+        assert role in stealth.FIELDCRAFT
+        for nat in ("usa", "uk", "germany", "ussr"):
+            kit = build_kit(rng, nat, 1944.5, role)
+            assert kit["wield"] in ITEMS, f"{role} ({nat}) missing valid wielded weapon"
+            for iid, _cnt in kit["items"]:
+                assert iid in ITEMS, f"{role} ({nat}) referenced unknown item {iid}"
+
+    # Special forces units now map to genuine special forces roles
+    assert SPECIAL["sas"]["role"] == "commando"
+    assert SPECIAL["commando"]["role"] == "commando"
+    assert SPECIAL["rangers"]["role"] == "commando"
+    assert SPECIAL["lrdg"]["role"] == "scout"
+    assert SPECIAL["sissi"]["role"] == "scout"
+    assert SPECIAL["fallschirmjager"]["role"] == "paratrooper"
+    assert SPECIAL["brandenburger"]["role"] == "saboteur"
+
+    # Commando & recon squad templates actually field the new roles
+    assert "commando" in squad_template(rng, "uk", 1944.5, "commando")
+    assert "scout" in squad_template(rng, "uk", 1944.5, "recon")
+
+    # Character creator exposes all special forces roles for selection
+    class _App:
+        settings = Settings()
+        audio = None
+        gfx = None
+        states = []
+
+    cr = CreatorState(_App())
+    role_ids = {opt[1] for opt in cr.options("role")}
+    for role in SPECIAL_ROLE_LIST:
+        assert role in role_ids, f"Creator missing special forces role {role}"
+
+
+def test_autopilot_obeys_squad_commander_orders_and_stays_out_of_trouble():
+    """Autopilot ('A') prioritizes squad-commander tasks before survival/lull chores, handles
+    digging on nearby earth and coming back to the leader, dresses bleeding mates beside you
+    before neglect triggers, and stays with the commander instead of straggling into desertion."""
+    from fow import ai, jobs, tiles as T
+    from fow.body import Wound
+    from fow.entities import Item
+
+    g = field(64, 48)
+    p = g.player
+    sq = p.squad
+    assert sq is not None
+    # Put an NPC sergeant in command of the player's squad (well inside the map)
+    g.pop_actor_at(p, p.x, p.y, p.z)
+    p.x, p.y = 30, 24
+    g.set_actor_at(p, p.x, p.y, p.z)
+    sgt = man(g, p.x + 2, p.y, squad=sq, role="squad_leader")
+    sgt.rank = p.rank + 3
+    sq.leader = sgt
+    sq.player_led = False
+    sq.order.target = (sgt.x, sgt.y)
+    g.__dict__["autopilot"] = True
+
+    # 1. Even when hungry/thirsty, commander's 'down' order runs first and drops player prone immediately
+    p.stance = 0
+    p.ai.setdefault("needs", {})["hunger"] = 80.0
+    p.ai["needs"]["thirst"] = 80.0
+    p.add_item(Item("ration"))
+    g.duty.give(g, "down", sgt)
+    c = jobs.act(g, p, [], sq, "hold", 999)
+    assert c is not None and p.stance == 2
+    g.duty.update(g)
+    assert not g.duty._tasks() and g.duty.strikes == 0
+
+    # 2. Commander's 'dig' order while standing on non-diggable paved road steps onto adjacent earth and digs
+    g.map.t[p.x, p.y] = T.ID["paved"]
+    g.map.t[p.x + 1, p.y] = T.ID["grass"]
+    g.map.refresh()
+    p.stance = 1
+    p.add_item(Item("shovel"))
+    g.duty.give(g, "dig", sgt, target=(p.x, p.y))
+    start_pos = (p.x, p.y)
+    for _ in range(3):
+        c = jobs.act(g, p, [], sq, "hold", 999)
+        if c is None:
+            break
+    assert (p.x, p.y) != start_pos and T.DIG[g.map.t[p.x, p.y]]
+    g.duty._tasks().clear()
+
+    # 3. Drifting far from squad commander makes autopilot hustle back to stay out of desertion trouble
+    g.pop_actor_at(p, p.x, p.y, p.z)
+    p.x, p.y = sgt.x - 16, sgt.y
+    g.set_actor_at(p, p.x, p.y, p.z)
+    sq.last_contact = g.turn
+    d0 = max(abs(p.x - sgt.x), abs(p.y - sgt.y))
+    for _ in range(4):
+        c = jobs.act(g, p, [], sq, "hold", 999)
+        assert c is not None
+    d1 = max(abs(p.x - sgt.x), abs(p.y - sgt.y))
+    assert d1 < d0 and g.duty.desert_warn == 0
+
+    # 4. Comrade bleeding heavily right beside player is dressed before duty._neglect triggers
+    mate = man(g, p.x + 1, p.y, squad=sq, role="rifleman")
+    mate.body.wounds.append(Wound(part="l_arm", kind="bullet", bleed=2.2))
+    p.add_item(Item("bandage"))
+    bleed0 = mate.body.bleed_rate()
+    c = jobs.act(g, p, [], sq, "hold", 999)
+    assert c is not None
+    assert mate.body.bleed_rate() < bleed0
+
+
+def test_weapon_bracing_ghosts_suppressive_fire_and_squad_smoke():
+    """Cover weapon resting cuts dispersion/recoil/aim time; last-seen contacts render as honest
+    fading ghosts that clear on direct sight and snap target cursor; 'S' lays suppressing fire
+    that pins enemies behind cover; squad leaders can order 'Pop smoke'."""
+    from fow import actions as A, ai, combat, sitrep, sprites, tactical_preview as TP, tiles as T
+    from fow.entities import Item
+    from fow.play import PlayState
+    from fow.settings import Settings
+
+    class _FakeApp:
+        def __init__(self):
+            self.settings = Settings()
+            self.show_numbers = True
+            self.audio = None
+            self.gfx = None
+            self.states = []
+
+        def push(self, st):
+            self.states.append(st)
+
+        def pop(self):
+            if self.states:
+                self.states.pop()
+
+    g = field(64, 48)
+    p = g.player
+    ps = PlayState(_FakeApp(), g)
+    g.turn = 20
+    p.moved_turn = 10
+    p.stance = 1
+    rifle = Item("m1_garand")
+    rifle.loaded = rifle.t.mag
+    p.invent.hands = rifle
+
+    # 1. Weapon resting on adjacent sandbags cuts dispersion, recoil, and aim time
+    tx, ty = p.x + 12, p.y
+    assert combat.weapon_rested(g, p, tx, ty) == (False, "")
+    d_open = combat.dispersion(g, p, rifle, tx, ty)
+    t_open = combat.aim_time(p, rifle.t, game=g, tx=tx, ty=ty)
+    r_open = combat.recoil_per_round(p, rifle.t, rested=False)
+
+    g.map.t[p.x + 1, p.y] = T.ID["sandbags"]
+    g.map.refresh()
+    rested, why = combat.weapon_rested(g, p, tx, ty)
+    assert rested and why == "sandbags"
+    assert combat.dispersion(g, p, rifle, tx, ty) < d_open
+    assert combat.aim_time(p, rifle.t, game=g, tx=tx, ty=ty) < t_open
+    assert combat.recoil_per_round(p, rifle.t, rested=True) < r_open
+
+    # 2. Last-seen enemy ghost: recorded when seen, shown when out of LOS, snapped by begin_target,
+    #    inspected in describe_tile, and cleared honestly when player sees the empty tile again
+    en = enemy(g, p.x + 10, p.y)
+    g.map.explored[:, :] = True
+    g.map.visible[:, :] = True
+    sitrep.record_sightings(g)
+    assert ("a", en.id) in p.ai.get("recon_log", {})
+
+    # Enemy ducks behind fog of war
+    g.turn += 5
+    g.map.visible[en.x, en.y] = False
+    ghosts = TP.last_seen_ghosts(g)
+    assert any(gh["id"] == en.id and (gh["x"], gh["y"]) == (en.x, en.y) for gh in ghosts)
+    lines, _ = ps.describe_tile(en.x, en.y, targeting=True)
+    assert any("Last seen here" in ln[0] for ln in lines)
+    assert any("suppressing fire" in ln[0].lower() for ln in lines)
+    ps.begin_target()
+    assert ps.mode == "target" and ps.cursor == (en.x, en.y)
+    ps.mode, ps.cursor, ps.pending = "normal", None, None
+
+    # Sprite rings for both infantry and vehicle ghosts render cleanly
+    assert sprites.paint_ring("ghost").shape == (64, 64, 4)
+    assert sprites.paint_ring("ghost_veh").shape == (64, 64, 4)
+
+    # Enemy moves away and player sees the old tile empty -> ghost clears honestly
+    old_ex, old_ey = en.x, en.y
+    g.pop_actor_at(en, en.x, en.y, en.z)
+    en.x, en.y = old_ex + 10, old_ey + 5
+    g.set_actor_at(en, en.x, en.y, en.z)
+    g.map.visible[old_ex, old_ey] = True
+    g.map.visible[en.x, en.y] = False
+    g.turn += 1
+    sitrep.record_sightings(g)
+    assert TP.ghost_at(g, old_ex, old_ey, 0) is None
+
+    # 3. Deliberate suppressing fire pins an enemy ducked behind cover
+    en2 = enemy(g, p.x + 9, p.y)
+    en2.suppression = 10.0
+    g.map.visible[en2.x, en2.y] = True
+    cost = A.suppress_fire(g, p, en2.x, en2.y)
+    assert cost and cost > 0
+    assert en2.suppression > 20.0
+
+    # 4. Squad leader 'Pop smoke' order assigns throw_smoke to nearest mate with a smoke grenade
+    sq = p.squad
+    sq.leader = p
+    sq.player_led = True
+    mate = man(g, p.x, p.y + 2, squad=sq, role="rifleman")
+    mate.add_item(Item("m18_smoke"))
+    ps._order_smoke((p.x + 8, p.y))
+    assert mate.ai.get("throw_smoke") is not None
+    assert mate.ai["throw_smoke"][:2] == (p.x + 8, p.y)
+
+
+def test_sprite_64px_death_skills_and_fastpath_regressions():
+    """Guard against 64px figure scaling crash, invalid skill keys on death, reload/squad crashes, and fastpath.path2d."""
+    import numpy as np
+    import tcod
+    from fow import anim as AN, comrades, fastpath, skills, sprites as SP, ui as UI
+    from tests.scene import enemy, field, man
+
+    g = field()
+    p = g.player
+    g.player_fov()
+
+    # 1. SpriteBank.build(64) must resize 96x96 figure masters instead of raising ValueError
+    an = AN.Animator()
+    fk = an.look(p, g, an.track(p, "walk"))
+    bank = SP.SpriteBank()
+    for sz in (32, 64, 96, 64):
+        bank.build(sz)
+        bank.figure(fk)
+
+    # 2. comrades.teach & skills.use only record valid SKILLS keys; legacy 'observe'/'fieldcraft' survive death
+    mate = man(g, p.x + 1, p.y)
+    comrades.teach(g, mate, p)
+    moved = p.__dict__.get("exp", {}).get("moved", {})
+    assert "fieldcraft" not in moved and "observe" not in moved
+    p.exp["moved"]["observe"] = [g.turn, "practice", 0.3, 0.3]
+    p.exp["moved"]["fieldcraft"] = [g.turn, "practice", 0.2, 0.2]
+    assert all(isinstance(r[0], str) for r in skills.lessons(p))
+    foe = enemy(g, p.x + 2, p.y)
+    g.kill(p, foe)
+    assert g.game_over
+
+    class _FakeApp:
+        def __init__(self):
+            self.settings = {"pictures": False, "widescreen_view": True, "display_mode": "sprites", "sprites": True}
+            self.states = []
+        def replace(self, st): self.states = [st]
+        def push(self, st): self.states.append(st)
+        def pop(self): self.states.pop()
+
+    gos = UI.GameOverState(_FakeApp(), g)
+    con = tcod.console.Console(110, 44)
+    for pg in range(5):
+        gos.page = pg
+        gos.render(con)
+
+    # 3. agents._collect_airman works when solo player has p.squad is None
+    from fow.agents import _collect_airman
+    g2 = field()
+    g2.player.squad = None
+    airman = man(g2, g2.player.x + 1, g2.player.y)
+    _collect_airman(g2, airman)
+    assert g2.player.squad is not None and airman in g2.player.squad.members
+
+    # 4. fastpath.path2d returns valid contiguous shortest path and handles unreachable/trivial endpoints
+    cost = np.ones((20, 20), np.int32)
+    cost[10, :18] = 0
+    pts = fastpath.path2d(cost, (2, 2), (17, 2))
+    assert pts[0] == (2, 2) and pts[-1] == (17, 2)
+    assert all(max(abs(x1 - x0), abs(y1 - y0)) == 1 and cost[x1, y1] > 0 for (x0, y0), (x1, y1) in zip(pts, pts[1:]))
+    cost[10, :] = 0
+    assert fastpath.path2d(cost, (2, 2), (17, 2)) == []
+    assert fastpath.path2d(cost, (2, 2), (2, 2)) == [(2, 2)]
+
+
+
+
+
+
 
 
 

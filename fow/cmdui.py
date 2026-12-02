@@ -62,7 +62,7 @@ def command_units(game):
         if pt is None:
             continue
         d = max(abs(pt[0] - p.x), abs(pt[1] - p.y))
-        if d <= vr or m.visible[pt[0], pt[1]] or (radio and squad_has_radio(game, sq)):
+        if d <= vr or (m.in_bounds(*pt) and m.visible[pt[0], pt[1]]) or (radio and squad_has_radio(game, sq)):
             others.append((d, sq))
     others.sort(key=lambda e: e[0])
     return chain, [sq for _, sq in others[:10]]
@@ -384,7 +384,7 @@ def unit_menu(ps, squads, title, formation=None):
 # ====================================================================== where: proposed targets
 TARGET_TITLE = {"move": "Advance to where?", "attack": "Attack what?", "assault": "Assault what?",
                 "flank": "Flank what?", "suppress": "Suppress what?", "defend": "Defend where?",
-                "ambush": "Ambush where?", "rally": "Rally on where?"}
+                "ambush": "Ambush where?", "rally": "Rally on where?", "smoke": "Pop smoke where?"}
 KIND_WORD = {"hmg": "heavy machine gun", "mg": "machine gun", "atgun": "anti-tank gun", "tank": "tank",
              "vehicle": "vehicle", "sniper": "sniper", "mortar": "mortar", "officer": "officer",
              "infantry": "enemy rifleman", "soldier": "enemy soldier"}

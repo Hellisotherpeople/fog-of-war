@@ -60,7 +60,7 @@ def needs(game, a, method) -> bool:
     if method == "cigarette":
         return p.find(lambda i: i.t.tool == "cigarettes" and i.uses > 0) is not None
     if method == "brew":
-        return p.find(lambda i: i.t.tool == "canteen" and i.uses > 0) is not None
+        return p.find(lambda i: i.t.tool == "canteen" and i.functional and i.uses > 0) is not None
     return True
 
 
@@ -98,9 +98,9 @@ def _consume(game, p, method):
         if it is not None:
             p.consume_use(it)
     elif method == "brew":
-        it = p.find(lambda i: i.t.tool == "canteen" and i.uses > 0)
+        it = p.find(lambda i: i.t.tool == "canteen" and i.functional and i.uses > 0)
         if it is not None:
-            p.consume_use(it)
+            it.uses = max(0, it.uses - 1)
 
 
 def _do(ps, a, method):

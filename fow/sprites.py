@@ -42,7 +42,7 @@ def lighten(c, amt):
 
 def vnoise(rng, cells=4, size=M):
     g = (rng.random((cells + 1, cells + 1)) * 255).astype(np.uint8)
-    img = Image.fromarray(g, "L").resize((size, size), Image.BICUBIC)
+    img = Image.fromarray(g, "L").resize((size, size), Image.Resampling.BICUBIC)
     return np.asarray(img, np.float32) / 255.0
 
 
@@ -132,7 +132,7 @@ class Canvas:
         undergrowth, crops, rubble - are painted flat, without either)."""
         a = np.asarray(thing.img)[..., 3]
         solid = Image.fromarray(np.where(a > 180, 255, 0).astype(np.uint8), "L")
-        cast = solid.transform((M, M), Image.AFFINE, (1, 0, -drop[0], 0, 1, -drop[1]))
+        cast = solid.transform((M, M), Image.Transform.AFFINE, (1, 0, -drop[0], 0, 1, -drop[1]))
         cast = cast.filter(ImageFilter.GaussianBlur(2)).point(lambda v: int(v * 0.5))
         sh = Image.new("RGBA", (M, M), (0, 0, 0, 255))
         sh.putalpha(cast)
@@ -343,6 +343,53 @@ def paint_ground(c: Canvas, key: str, tid: int):
         c.rect((10, 6, 54, 58), fill=(30, 32, 36, 255), outline=(170, 160, 110, 255), width=3)
         for yy in range(12, 56, 8):
             c.line([(14, yy), (50, yy)], fill=(190, 180, 130, 255), width=3)
+    elif key in ("stairs", "stairwell"):
+        c.texture((96, 74, 52), 0.06)
+        c.rect((6, 4, 58, 60), fill=(52, 40, 28, 255), outline=(150, 120, 82, 255), width=2)
+        for i, yy in enumerate(range(8, 56, 8)):
+            shade_f = 0.65 + 0.07 * i
+            col = shade((172, 138, 96), shade_f)
+            c.rect((9, yy, 55, yy + 6), fill=col + (255,))
+            c.line([(9, yy + 6), (55, yy + 6)], fill=(38, 28, 20, 255), width=2)
+        c.line([(11, 5), (11, 59)], fill=(190, 158, 112, 255), width=2)
+        c.line([(53, 5), (53, 59)], fill=(190, 158, 112, 255), width=2)
+    elif key == "trapdoor":
+        c.texture((110, 86, 58), 0.06)
+        c.rect((10, 10, 54, 54), fill=(92, 68, 44, 255), outline=(36, 26, 18, 255), width=3)
+        for yy in (21, 32, 43):
+            c.line([(12, yy), (52, yy)], fill=(62, 44, 28, 255), width=2)
+        c.rect((12, 14, 20, 19), fill=(48, 50, 54, 255))
+        c.rect((12, 45, 20, 50), fill=(48, 50, 54, 255))
+        c.ellipse((40, 28, 48, 36), outline=(185, 185, 190, 255), width=2)
+    elif key in ("floorboards", "floor_stone_up", "floor_concrete_up"):
+        col = (128, 96, 62) if key == "floorboards" else (120, 118, 112) if key == "floor_stone_up" else (112, 116, 118)
+        c.texture(col, 0.05, cells=6)
+        step = 8 if key == "floorboards" else 16
+        for yy in range(0, M, step):
+            c.line([(0, yy), (M, yy)], fill=shade(col, 0.72) + (255,), width=1)
+        if key != "floorboards":
+            for xx in range(0, M, 16):
+                c.line([(xx, 0), (xx, M)], fill=shade(col, 0.75) + (255,), width=1)
+    elif key == "floor_broken":
+        c.texture((112, 86, 56), 0.08)
+        for yy in range(0, M, 8):
+            c.line([(0, yy), (M, yy)], fill=(72, 54, 34, 255), width=1)
+        c.poly([(18, 16), (44, 12), (50, 34), (36, 50), (14, 42)], fill=(22, 18, 16, 255), outline=(74, 56, 36, 255))
+        c.line([(16, 26), (46, 24)], fill=(138, 108, 72, 255), width=3)
+        c.line([(28, 14), (34, 48)], fill=(124, 96, 62, 255), width=2)
+    elif key == "floor_hole":
+        c.texture((86, 68, 48), 0.08)
+        c.poly([(8, 10), (54, 8), (58, 52), (10, 56)], fill=(12, 10, 10, 255), outline=(112, 86, 58, 255))
+        c.poly([(16, 16), (48, 14), (50, 46), (16, 48)], fill=(5, 5, 6, 255))
+        c.line([(6, 18), (18, 22)], fill=(142, 110, 72, 255), width=2)
+        c.line([(46, 44), (58, 40)], fill=(142, 110, 72, 255), width=2)
+    elif key == "roof_slate":
+        c.texture((78, 84, 94), 0.06, cells=4)
+        for yy in range(0, M, 8):
+            c.line([(0, yy), (M, yy)], fill=(48, 52, 60, 255), width=2)
+            off = 6 if (yy // 8) % 2 else 0
+            for xx in range(off, M, 12):
+                c.line([(xx, yy), (xx, yy + 8)], fill=(56, 60, 68, 255), width=1)
     elif key in ("sea_below",):
         c.texture((22, 42, 88), 0.1)
         c.blades((60, 90, 150), 8, (3, 6), lean=6, alpha=140)
@@ -1046,6 +1093,32 @@ def paint_place(c: Canvas, key: str, tid: int, r) -> bool:
     elif key == "tobruk":
         c.rect((8, 8, 56, 56), fill=(160, 160, 152, 255), outline=(110, 110, 104, 255), width=3)
         c.ellipse((18, 18, 46, 46), fill=(30, 30, 30, 255), outline=(190, 190, 184, 255), width=3)
+    elif key in ("upper_wall", "upper_wall_wood"):
+        col = (128, 92, 58) if key == "upper_wall_wood" else (138, 132, 122)
+        c.texture(col, 0.08)
+        c.rect((2, 2, M - 3, M - 3), outline=shade(col, 0.55) + (255,), width=3)
+        for yy in range(12, M, 12):
+            c.line([(3, yy), (M - 4, yy)], fill=shade(col, 0.65) + (255,), width=2)
+    elif key in ("upper_window", "upper_window_broken"):
+        c.texture((122, 116, 108), 0.06)
+        c.rect((4, 18, M - 4, 46), fill=(154, 146, 134, 255), outline=(72, 66, 60, 255), width=2)
+        if key == "upper_window":
+            c.rect((10, 22, M - 10, 42), fill=(135, 175, 200, 220), outline=(92, 72, 48, 255), width=2)
+            c.line([(32, 22), (32, 42)], fill=(92, 72, 48, 255), width=2)
+        else:
+            c.rect((10, 22, M - 10, 42), fill=(26, 28, 32, 235), outline=(92, 72, 48, 255), width=2)
+            c.poly([(11, 23), (22, 23), (14, 33)], fill=(150, 185, 205, 190))
+            c.poly([(53, 41), (42, 41), (53, 30)], fill=(150, 185, 205, 190))
+    elif key == "parapet":
+        c.texture((112, 108, 102), 0.08)
+        c.rect((2, 16, M - 2, 48), fill=(148, 144, 136, 255), outline=(76, 74, 70, 255), width=2)
+        for xx in (8, 26, 44):
+            c.rect((xx, 18, xx + 12, 34), fill=(170, 166, 158, 255), outline=(92, 88, 84, 255), width=1)
+    elif key == "loophole":
+        c.texture((116, 110, 102), 0.06)
+        for x, y in ((6, 16), (24, 15), (42, 16), (6, 36), (24, 37), (42, 36)):
+            c.ellipse((x, y, x + 18, y + 12), fill=(175, 156, 114, 255), outline=(105, 92, 64, 255), width=1)
+        c.rect((20, 27, 44, 36), fill=(24, 22, 20, 255), outline=(88, 76, 52, 255), width=2)
     else:
         return False
     return True
@@ -1070,7 +1143,8 @@ def is_object(key: str) -> bool:
                "chart_table", "periscope", "lookout_post", "station", "hatch_exit", "fire_curtain", "railing",
                "bollard", "poplar", "wall_white", "sail", "sail2", "boxcar", "locomotive", "water_tower",
                "chimney", "silo", "calvary", "memorial", "fountain", "vault", "timber", "sangar", "torii", "stupa",
-               "oil_tank", "radar", "pole", "tobruk", "ac_wreck"):
+               "oil_tank", "radar", "pole", "tobruk", "ac_wreck",
+               "upper_wall", "upper_wall_wood", "upper_window", "upper_window_broken", "parapet", "loophole"):
         return True
     if key.startswith("wall") or key.startswith("tree") or key in ("pine", "olive", "palm", "dead_tree",
                                                                     "bush", "bush_snow", "jungle", "bamboo",
@@ -1084,7 +1158,7 @@ SPRITE_ALIAS = {"ac_body": "dirt", "ac_engine": "dirt", "ac_wing": "dirt", "ac_t
                 "birch": "tree", "cypress": "pine", "fir": "pine", "apple_tree": "tree", "mangrove": "tree",
                 "vineyard": "corn", "sugarcane": "corn", "drystone": "low_wall", "camelthorn": "scrub",
                 "reeds": "tall_grass", "scree": "rock_ground", "outcrop": "boulder", "dune": "sand", "wadi": "sand",
-                "tomb": "wall_stone", "stairs": "floor_wood", "trapdoor": "floor_wood",
+                "tomb": "wall_stone",
                 "waterlogged": "mud", "flooded_trench": "trench", "snow_drift": "deep_snow",
                 "food_store": "crates", "medical_store": "crates", "spares_store": "crates",
                 "transformer": "machinery", "hospital_bed": "bed", "market_stall": "table",
@@ -1186,7 +1260,7 @@ def paint_soldier(nation: str, role: str, stance: int, state: str = "ok", winter
 
 def _enlarge(arr, box):
     """Crop to the figure and scale back up so small subjects fill the tile."""
-    img = Image.fromarray(arr, "RGBA").crop(box).resize((M, M), Image.LANCZOS)
+    img = Image.fromarray(arr, "RGBA").crop(box).resize((M, M), Image.Resampling.LANCZOS)
     return np.asarray(img, np.uint8)
 
 
@@ -1259,6 +1333,21 @@ def paint_ring(kind: str) -> np.ndarray:
     elif kind == "mine":
         c.ellipse((18, 18, 46, 46), fill=(90, 90, 80, 255), outline=(255, 255, 255, 255), width=3)
         c.line([(20, 20), (44, 44)], fill=(255, 255, 255, 255), width=3)
+    elif kind == "ghost":
+        # Dashed tactical memory ring + faded soldier silhouette for last-seen infantry contacts
+        for (x, y, dx, dy) in ((8, 8, 1, 1), (55, 8, -1, 1), (8, 55, 1, -1), (55, 55, -1, -1)):
+            c.line([(x, y), (x + dx * 9, y)], fill=(255, 255, 255, 210), width=3)
+            c.line([(x, y), (x, y + dy * 9)], fill=(255, 255, 255, 210), width=3)
+        c.ellipse((24, 15, 40, 31), fill=(255, 255, 255, 150), outline=(255, 255, 255, 220), width=2)
+        c.poly([(18, 50), (22, 33), (42, 33), (46, 50)], fill=(255, 255, 255, 125), outline=(255, 255, 255, 215))
+    elif kind == "ghost_veh":
+        # Dashed corner brackets + faded armoured hull silhouette for last-seen vehicle contacts
+        for (x, y, dx, dy) in ((4, 4, 1, 1), (59, 4, -1, 1), (4, 59, 1, -1), (59, 59, -1, -1)):
+            c.line([(x, y), (x + dx * 12, y)], fill=(255, 255, 255, 225), width=3)
+            c.line([(x, y), (x, y + dy * 12)], fill=(255, 255, 255, 225), width=3)
+        c.rect((14, 20, 50, 44), fill=(255, 255, 255, 120), outline=(255, 255, 255, 225), width=3)
+        c.ellipse((23, 24, 41, 40), fill=(255, 255, 255, 160), outline=(255, 255, 255, 235), width=2)
+        c.line([(39, 32), (55, 32)], fill=(255, 255, 255, 235), width=3)
     return c.array()
 
 
@@ -1450,16 +1539,16 @@ def paint_vehicle_pieces(vclass, camo, L, W, hull_facing, facing, part="hull", b
     sy = (W * M - 8) / max(1, by1 - by0)
     if part == "hull":
         img = base.crop((bx0, by0, bx1, by1)).resize((max(1, int(round((bx1 - bx0) * sx))),
-                                                      max(1, int(round((by1 - by0) * sy)))), Image.LANCZOS)
+                                                      max(1, int(round((by1 - by0) * sy)))), Image.Resampling.LANCZOS)
         ang = hull_facing
     elif static:
-        img = tur.crop((bx0, by0, bx1, by1)).resize((round((bx1 - bx0) * sx), round((by1 - by0) * sy)), Image.LANCZOS)
+        img = tur.crop((bx0, by0, bx1, by1)).resize((round((bx1 - bx0) * sx), round((by1 - by0) * sy)), Image.Resampling.LANCZOS)
         ang = facing
     else:
         s = (sx + sy) / 2 * 0.95
-        img = tur.resize((max(1, int(M * s)), max(1, int(M * s))), Image.LANCZOS)
+        img = tur.resize((max(1, int(M * s)), max(1, int(M * s))), Image.Resampling.LANCZOS)
         ang = facing
-    img = img.rotate(45 * (ang % 8), resample=Image.BICUBIC, expand=True)      # facings count anticlockwise
+    img = img.rotate(45 * (ang % 8), resample=Image.Resampling.BICUBIC, expand=True)      # facings count anticlockwise
     cx, cy = rect_center(L, W, hull_facing)
     w, h = img.size
     out = {}
@@ -1481,7 +1570,9 @@ def paint_vehicle_pieces(vclass, camo, L, W, hull_facing, facing, part="hull", b
 
 def rot_box(x, y, rx, ry, ang):
     (cx, cy), = rot([(x, y)], ang)
-    return (cx - rx, cy - rx, cx + rx, cy + rx)
+    ex = math.hypot(rx * math.cos(ang), ry * math.sin(ang))
+    ey = math.hypot(rx * math.sin(ang), ry * math.cos(ang))
+    return (cx - ex, cy - ey, cx + ex, cy + ey)
 
 
 def paint_aircraft(nation: str, direction: int, shadow=False) -> np.ndarray:
@@ -1663,11 +1754,11 @@ def paint_parked(model: str, scheme: str, nation: str, facing: int, folded: bool
     edge.putalpha(ring)
     img = Image.alpha_composite(Image.alpha_composite(img, edge), body)
     if facing == 1:
-        img = img.transpose(Image.ROTATE_270)
+        img = img.transpose(Image.Transpose.ROTATE_270)
     elif facing == 2:
-        img = img.transpose(Image.ROTATE_180)
+        img = img.transpose(Image.Transpose.ROTATE_180)
     elif facing == 3:
-        img = img.transpose(Image.ROTATE_90)
+        img = img.transpose(Image.Transpose.ROTATE_90)
     out = {}
     arr = np.asarray(img, np.uint8)
     for dy in range(arr.shape[0] // M):
@@ -1895,6 +1986,183 @@ def paint_effect(kind: str, frame: int = 0) -> np.ndarray:
     return c.array()
 
 
+# ====================================================================== wargame counters (F2)
+COUNTER_NATION = {
+    "germany": (122, 134, 128),    # Feldgrau
+    "usa": (118, 136, 94),         # Olive drab
+    "uk": (178, 158, 114),         # Khaki tan
+    "canada": (166, 148, 108),
+    "australia": (172, 154, 106),
+    "newzealand": (162, 148, 110),
+    "india": (184, 154, 102),
+    "ussr": (152, 104, 76),        # Soviet russet-ochre
+    "japan": (186, 154, 82),       # Mustard khaki
+    "italy": (128, 144, 122),      # Grigio-verde
+    "france": (112, 134, 166),     # Horizon blue
+    "poland": (146, 138, 106),
+    "finland": (166, 176, 184),    # Winter grey-white
+    "china": (142, 152, 116),
+    "hungary": (138, 126, 96),
+    "romania": (148, 134, 98),
+}
+
+_FACING_XY = (
+    (56, 32), (54, 12), (32, 8), (10, 12),
+    (8, 32), (10, 52), (32, 56), (54, 52),
+)
+
+
+def paint_counter(nation: str, sym: str, border: str = "normal", echelon: int = 1,
+                  facing: int = -1, turret: int = -1, status: str = "") -> np.ndarray:
+    """Paint a 64x64 die-cut WWII wargame cardboard chit with authentic NATO unit symbology."""
+    c = Canvas(seed=hash((nation, sym, border)) & 0xFFFF)
+    base = COUNTER_NATION.get(nation, (150, 146, 132))
+    if sym == "civ":
+        base = (188, 178, 152)
+    if status == "surr":
+        base = (224, 224, 220)
+    elif status == "burnt":
+        base = (74, 70, 66)
+    elif status == "aband":
+        base = shade(base, 0.72)
+
+    # 1. Soft cardboard drop shadow
+    c.rect((8, 8, 60, 60), fill=(12, 12, 10, 145))
+    # 2. Die-cut cardboard body + light/dark bevel
+    c.rect((5, 5, 57, 57), fill=base + (255,), outline=(28, 26, 22, 255), width=2)
+    hi = tuple(min(255, int(v * 1.25 + 18)) for v in base) + (235,)
+    lo = tuple(max(0, int(v * 0.58)) for v in base) + (235,)
+    c.line([(7, 7), (55, 7)], fill=hi, width=2)
+    c.line([(7, 7), (7, 55)], fill=hi, width=2)
+    c.line([(7, 55), (55, 55)], fill=lo, width=2)
+    c.line([(55, 7), (55, 55)], fill=lo, width=2)
+
+    # 3. Side / role border accent
+    trim = {
+        "player": (120, 235, 255, 255),
+        "leader": (245, 212, 92, 255),
+        "squad": (132, 225, 142, 240),
+        "friend": (150, 200, 235, 215),
+        "enemy": (225, 76, 66, 240),
+        "civ": (215, 200, 150, 210),
+    }.get(border)
+    if trim is not None:
+        c.rect((6, 6, 56, 56), outline=trim, width=3 if border in ("player", "leader") else 2)
+
+    ink = (22, 22, 20, 255) if status != "burnt" else (210, 195, 175, 255)
+    # 4. Top echelon pips (1 dot = soldier/crew, 2 = leader/NCO, 3 = officer, 4 = heavy armor)
+    if echelon > 0:
+        pips = min(3, echelon)
+        xs = [32] if pips == 1 else ([26, 38] if pips == 2 else [22, 32, 42])
+        for px in xs:
+            c.ellipse((px - 2, 10, px + 2, 14), fill=ink)
+
+    # 5. Central NATO symbol box (14, 17, 50, 41)
+    bx0, by0, bx1, by1 = 14, 17, 50, 41
+    mx, my = (bx0 + bx1) // 2, (by0 + by1) // 2
+    fill_box = tuple(min(255, int(v * 1.10 + 10)) for v in base) + (255,)
+    if sym == "medic":
+        fill_box = (242, 240, 234, 255)
+    c.rect((bx0, by0, bx1, by1), fill=fill_box, outline=ink, width=2)
+
+    if sym == "inf":
+        c.line([(bx0 + 2, by0 + 2), (bx1 - 2, by1 - 2)], fill=ink, width=3)
+        c.line([(bx0 + 2, by1 - 2), (bx1 - 2, by0 + 2)], fill=ink, width=3)
+    elif sym == "mg":
+        c.line([(mx, by1 - 3), (mx, by0 + 4)], fill=ink, width=3)
+        c.line([(mx - 6, by0 + 9), (mx, by0 + 3), (mx + 6, by0 + 9)], fill=ink, width=2)
+        c.line([(mx - 7, my + 2), (mx + 7, my + 2)], fill=ink, width=2)
+        c.line([(mx - 7, my + 6), (mx + 7, my + 6)], fill=ink, width=2)
+    elif sym == "sniper":
+        c.ellipse((mx - 7, my - 7, mx + 7, my + 7), outline=ink, width=2)
+        c.line([(mx - 11, my), (mx + 11, my)], fill=ink, width=2)
+        c.line([(mx, my - 10), (mx, my + 10)], fill=ink, width=2)
+    elif sym == "at":
+        c.line([(bx0 + 4, by1 - 2), (mx, by0 + 3), (bx1 - 4, by1 - 2)], fill=ink, width=3)
+    elif sym == "medic":
+        c.line([(mx, by0 + 4), (mx, by1 - 4)], fill=(205, 28, 28, 255), width=5)
+        c.line([(mx - 9, my), (mx + 9, my)], fill=(205, 28, 28, 255), width=5)
+    elif sym == "mortar":
+        c.ellipse((mx - 4, my + 1, mx + 4, my + 9), fill=ink)
+        c.line([(mx, my + 1), (mx, by0 + 4)], fill=ink, width=3)
+        c.line([(mx - 5, by0 + 8), (mx, by0 + 3), (mx + 5, by0 + 8)], fill=ink, width=2)
+    elif sym == "eng":
+        c.line([(bx0 + 7, my + 5), (bx0 + 7, my - 5), (bx1 - 7, my - 5), (bx1 - 7, my + 5)], fill=ink, width=3)
+        c.line([(mx, my - 5), (mx, my + 5)], fill=ink, width=3)
+    elif sym == "flamer":
+        c.poly([(mx, by0 + 3), (mx + 7, my + 1), (mx, by1 - 3), (mx - 7, my + 1)],
+               fill=(220, 90, 28, 255), outline=ink)
+    elif sym == "radio":
+        c.line([(bx0 + 6, by0 + 4), (mx + 2, my), (mx - 2, my), (bx1 - 6, by1 - 4)], fill=ink, width=3)
+    elif sym == "officer":
+        c.line([(bx0 + 8, by1 - 3), (bx0 + 8, by0 + 4)], fill=ink, width=3)
+        c.poly([(bx0 + 8, by0 + 4), (bx1 - 7, my - 1), (bx0 + 8, my + 4)], fill=ink)
+    elif sym == "civ":
+        c.ellipse((mx - 6, my - 6, mx + 6, my + 6), outline=ink, width=2)
+    elif sym in ("tank", "heavy", "ltank", "tankette"):
+        # Classic NATO armor track oval
+        c.ellipse((bx0 + 5, by0 + 5, bx1 - 5, by1 - 5), outline=ink, width=3)
+        if sym == "heavy":
+            c.ellipse((mx - 3, my - 3, mx + 3, my + 3), fill=ink)
+            c.line([(bx0 + 10, my), (bx1 - 10, my)], fill=ink, width=2)
+        elif sym in ("ltank", "tankette"):
+            c.line([(mx, by0 + 7), (mx, by1 - 7)], fill=ink, width=2)
+    elif sym in ("td", "spg", "open_td"):
+        c.ellipse((bx0 + 5, by0 + 5, bx1 - 5, by1 - 5), outline=ink, width=2)
+        c.line([(bx0 + 4, by1 - 2), (mx, by0 + 4), (bx1 - 4, by1 - 2)], fill=ink, width=3)
+    elif sym in ("halftrack", "aa_halftrack", "armcar"):
+        c.ellipse((bx0 + 5, by0 + 4, bx1 - 5, by1 - 7), outline=ink, width=2)
+        for wx in (bx0 + 9, mx, bx1 - 9):
+            c.ellipse((wx - 2, by1 - 6, wx + 2, by1 - 2), fill=ink)
+    elif sym in ("truck", "car", "wagon", "motorcycle", "ambulance"):
+        if sym == "ambulance":
+            c.line([(mx, by0 + 5), (mx, by1 - 5)], fill=(205, 28, 28, 255), width=4)
+            c.line([(mx - 7, my), (mx + 7, my)], fill=(205, 28, 28, 255), width=4)
+        else:
+            c.line([(bx0 + 6, my + 2), (bx1 - 6, my + 2)], fill=ink, width=3)
+        c.ellipse((bx0 + 8, by1 - 7, bx0 + 14, by1 - 1), outline=ink, width=2)
+        c.ellipse((bx1 - 14, by1 - 7, bx1 - 8, by1 - 1), outline=ink, width=2)
+    elif sym in ("atgun", "aagun", "fieldgun"):
+        c.ellipse((mx - 5, my - 5, mx + 5, my + 5), fill=ink)
+        if sym == "atgun":
+            c.line([(bx0 + 4, by1 - 2), (mx, by0 + 3), (bx1 - 4, by1 - 2)], fill=ink, width=2)
+        elif sym == "aagun":
+            c.line([(bx0 + 6, by1 - 4), (mx, by0 + 5), (bx1 - 6, by1 - 4)], fill=ink, width=2)
+    elif sym in ("lc", "amtrac"):
+        c.ellipse((bx0 + 6, by0 + 4, bx1 - 6, by1 - 8), outline=ink, width=2)
+        c.line([(bx0 + 4, by1 - 4), (mx - 6, by1 - 7), (mx, by1 - 4), (mx + 6, by1 - 7), (bx1 - 4, by1 - 4)],
+               fill=ink, width=2)
+    else:
+        c.line([(bx0 + 2, by0 + 2), (bx1 - 2, by1 - 2)], fill=ink, width=2)
+        c.line([(bx0 + 2, by1 - 2), (bx1 - 2, by0 + 2)], fill=ink, width=2)
+
+    # 6. Facing indicator (vehicle hull / turret direction pips on counter edge)
+    if 0 <= facing < 8:
+        fx, fy = _FACING_XY[facing]
+        c.ellipse((fx - 4, fy - 4, fx + 4, fy + 4), fill=(250, 232, 125, 255), outline=(25, 22, 18, 255), width=2)
+    if 0 <= turret < 8 and turret != facing:
+        tx, ty = _FACING_XY[turret]
+        c.ellipse((tx - 3, ty - 3, tx + 3, ty + 3), fill=(255, 130, 80, 255), outline=(25, 22, 18, 255), width=1)
+
+    # 7. Bottom ASL-style status strip
+    bar_col = {
+        "fire": (255, 125, 30, 255),
+        "down": (210, 38, 38, 255),
+        "hurt": (235, 110, 70, 255),
+        "pin": (235, 188, 60, 255),
+        "surr": (250, 250, 250, 255),
+        "aband": (120, 120, 125, 255),
+        "burnt": (90, 50, 40, 255),
+    }.get(status)
+    if bar_col is not None:
+        c.rect((12, 46, 52, 52), fill=bar_col, outline=(25, 22, 18, 255), width=1)
+    else:
+        # Clean rating pips along bottom (authentic ASL factor strip look)
+        for px in (18, 32, 46):
+            c.rect((px - 3, 47, px + 3, 51), fill=ink)
+    return c.array()
+
+
 def sway_tile(arr: np.ndarray, k: int, rooted: bool) -> np.ndarray:
     """Lean a terrain sprite k steps downwind.  A rooted thing (a tree) bends from its foot, its top going
     furthest; a field (grass, wheat) ripples, each row sliding a little against the next."""
@@ -1953,22 +2221,24 @@ class SpriteBank:
         self.master: dict[int, np.ndarray] = {}
         self.keys: dict = {}
         self.next_cp = DYN_BASE
-        self.size = None
-        self.tileset = None
-        self.tilesets: dict[int, object] = {}      # every size built (the preloader builds them on another thread)
+        self.size: int | None = None
+        self.tileset: tcod.tileset.Tileset | None = None
+        self.tilesets: dict[int, tcod.tileset.Tileset] = {}      # every size built (the preloader builds them on another thread)
         self.lock = threading.RLock()
-        self.fig_lru: dict = {}                    # figure key -> codepoint, least lately used first
+        self.fig_lru: dict[tuple, int] = {}                    # figure key -> codepoint, least lately used first
         self.fig_limit = 2600                      # figures kept (poses in motion are many: the stalest make room)
         self.recycled = 0                          # how many times a codepoint has been given a new picture
         for tid in range(T.NUM):
             for v in range(VARIANTS):
                 self.master[TERRAIN_BASE + tid * VARIANTS + v] = paint_terrain(tid, v)
 
-    def _scale(self, arr, size=None):
-        size = self.size if size is None else size
-        if size == M:
+    def _scale(self, arr: np.ndarray, size: int | None = None) -> np.ndarray:
+        s = self.size if size is None else size
+        if s is None:
+            s = M
+        if arr.shape[0] == s and arr.shape[1] == s:
             return arr
-        img = Image.fromarray(arr, "RGBA").resize((size, size), Image.LANCZOS)
+        img = Image.fromarray(arr, "RGBA").resize((s, s), Image.Resampling.LANCZOS)
         return np.asarray(img, np.uint8)
 
     def build(self, size: int):
@@ -2050,6 +2320,11 @@ class SpriteBank:
 
     def ring(self, kind="ring"):
         return self._get(("ring", kind), lambda: paint_ring(kind))
+
+    def counter(self, nation: str, sym: str, border: str = "normal", echelon: int = 1,
+                facing: int = -1, turret: int = -1, status: str = ""):
+        return self._get(("counter", nation, sym, border, echelon, facing, turret, status),
+                         lambda: paint_counter(nation, sym, border, echelon, facing, turret, status))
 
     def vehicle_pieces(self, vclass, camo, L, W, hull_facing, facing, part="hull", burning=False, open_top=False,
                        tread=0):

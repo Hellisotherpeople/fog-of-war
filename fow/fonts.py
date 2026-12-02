@@ -158,7 +158,7 @@ def ttf_tileset(cw: int, ch: int, bold: bool = False) -> tcod.tileset.Tileset:
                 continue
         tile = rgba.copy()
         tile[..., 3] = alpha
-        ts.set_tile(cp, tile)
+        ts[cp] = tile
     if os.path.exists(TTF_BOLD):
         bfont = ImageFont.truetype(TTF_BOLD, fit_font_size(TTF_BOLD, cw, ch))
         basc, bdesc = bfont.getmetrics()
@@ -169,7 +169,7 @@ def ttf_tileset(cw: int, ch: int, bold: bool = False) -> tcod.tileset.Tileset:
             ImageDraw.Draw(img).text((bxoff, byoff), chr(cp), font=bfont, fill=255)
             tile = rgba.copy()
             tile[..., 3] = np.asarray(img, np.uint8)
-            ts.set_tile(BOLD_BASE + cp, tile)
+            ts[BOLD_BASE + cp] = tile
     return ts
 
 

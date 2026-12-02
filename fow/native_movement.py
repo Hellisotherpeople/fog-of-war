@@ -47,6 +47,8 @@ def choose(game, a, maps, exp, exposure_w, cohesion, spread, stay_bias,
         mines = [((mn := mines_get((ax + dx, ay + dy))) is not None and side in mn.known) for dx, dy in _OFFSETS]
     else:
         mines = None
+    if gd.get("_arr_turn") != game.turn:
+        game.actor_array()
     index = gd.get("_native_near")
     slot = gd.get("_arr_index", {}).get(a.id, -1)
     # (a man the roster snapshot doesn't hold yet - out of a vehicle this second - asks the plain way: the

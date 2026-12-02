@@ -18,6 +18,8 @@ any ground.  Everything comes from the soldier's kit:
 """
 from __future__ import annotations
 
+from typing import Any
+
 import math
 
 import numpy as np
@@ -187,10 +189,14 @@ def look(a, game) -> tuple:
 
 class Fig:
     """A little drawing surface in logical units."""
+    hair: Any
+    glow: Fig | None
 
     def __init__(self):
         self.img = Image.new("RGBA", (MS, MS), (0, 0, 0, 0))
         self.d = ImageDraw.Draw(self.img)
+        self.hair = None
+        self.glow = None
 
     @staticmethod
     def _p(pts):
@@ -458,16 +464,16 @@ def paint_figure(key) -> np.ndarray:
     if size != (1.0, 1.0):
         # a tall man, a short one, a thickset one: the same drawing, a few parts in a hundred bigger or smaller
         # from where he stands (a man lying down is longer, not taller)
-        tall, broad = size if flat is False else (size[1], size[0])
+        tall, broad = size if not flat else (size[1], size[0])
         ax, ay = MS / 2, 29.6 * S
         box = (1 / broad, 0, ax - ax / broad, 0, 1 / tall, ay - ay / tall)
-        img = img.transform(img.size, Image.AFFINE, box, resample=Image.BICUBIC)
+        img = img.transform(img.size, Image.Transform.AFFINE, box, resample=Image.Resampling.BICUBIC)
         if over is not None:
-            over = over.transform(over.size, Image.AFFINE, box, resample=Image.BICUBIC)
+            over = over.transform(over.size, Image.Transform.AFFINE, box, resample=Image.Resampling.BICUBIC)
     if face < 0:
-        img = img.transpose(Image.FLIP_LEFT_RIGHT)
+        img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
         if over is not None:
-            over = over.transpose(Image.FLIP_LEFT_RIGHT)
+            over = over.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     return _finish(img, flat, over)
 
 
@@ -687,7 +693,7 @@ def _flash(f, x, y, ang=0.0):
     if g is None:
         return
     if x > 28.0:
-        y -= (x - 28.0) * math.tan(-ang) if abs(ang) < 1.2 else 0.0
+        y -= (x - 28.0) * math.tan(ang) if abs(ang) < 1.2 else 0.0
         x = 28.0
     x, y = max(4.0, x), max(4.0, min(28.0, y))
     for k in range(8):

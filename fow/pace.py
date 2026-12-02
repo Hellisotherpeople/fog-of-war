@@ -70,7 +70,7 @@ def ai_pace(game, a) -> str:
     if (a.role == "medic" and a.ai.get("patient")) or a.ai.get("support_job"):
         want = "run"
     # the stalkers: snipers, scouts, raiders creep when they aren't already in a fight
-    if want == "walk" and (a.role in ("sniper", "scout") or (sq is not None and getattr(sq, "kind", "") in
+    if want == "walk" and (a.role in ("sniper", "scout", "commando", "saboteur") or (sq is not None and getattr(sq, "kind", "") in
                                                               ("recon", "raid", "commando")) or
                            (sq is not None and sq.order.kind == "ambush")) and \
             (sq is None or game.turn - sq.last_contact > 30):

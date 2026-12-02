@@ -80,8 +80,22 @@ def panel(con, x, y, wdt, v, bg) -> int:
     if "fuel" in v.parts and not v.vt.static:
         fuel = v.ai.get("fuel", 100)
         leak = v.parts["fuel"] < VD.OK and fuel > 0
-        con.print(x, y, f"fuel {int(fuel)}%{' leaking' if leak else ''}"[:wdt],
-                  fg=GONE if fuel <= 0 else WORN if leak or fuel < 20 else (150, 150, 140), bg=bg)
+        refuel = bool(v.ai.get("refueling"))
+        rearm = bool(v.ai.get("rearming"))
+        tag = " refuelling" if refuel else " leaking" if leak else ""
+        if rearm:
+            tag += " rearming"
+        con.print(x, y, f"fuel {int(fuel)}%{tag}"[:wdt],
+                  fg=GOOD if refuel else GONE if fuel <= 0 else WORN if leak or fuel < 25 else (150, 150, 140), bg=bg)
+        y += 1
+    from .maintenance import riders_capacity
+    rcap = riders_capacity(v)
+    if rcap > 0 and not v.vt.static:
+        rn = len(v.passengers)
+        kind_w = "passengers" if v.vt.seats else "hull riders"
+        hint = " (Y: hop on)" if rn < rcap else " (full)"
+        con.print(x, y, f"{kind_w} {rn}/{rcap}{hint}"[:wdt],
+                  fg=(175, 200, 160) if rn else (130, 135, 130), bg=bg)
         y += 1
     return y
 

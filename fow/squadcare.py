@@ -25,7 +25,7 @@ def sees(game, observer, target, radius=24):
         return False
     from .senses import can_detect, los_clear
     if observer.z < 0:
-        return los_clear(game, observer.x, observer.y, target.x, target.y)
+        return los_clear(game, observer.x, observer.y, target.x, target.y, z0=observer.z, z1=target.z)
     return can_detect(game, observer, target)
 
 

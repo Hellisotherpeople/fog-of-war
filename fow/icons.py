@@ -18,8 +18,8 @@ import math
 
 import numpy as np
 
-ENABLED = False                 # set when there's a renderer to draw them (gfx.Graphics)
-SHOW = True                     # ... and the player wants them (Options: Pictures in the interface)
+ENABLED: bool = False                 # set when there's a renderer to draw them (gfx.Graphics)
+SHOW: bool = True                     # ... and the player wants them (Options: Pictures in the interface)
 FRAME = {"under": [], "ui": [], "over": []}   # this frame's pictures: (x, y, w, h, key)
 SS = 3                          # supersampling
 _FONTS: dict = {}
@@ -174,7 +174,7 @@ class Canvas:
 
     def out(self, pw, ph):
         from PIL import Image
-        im = self.img.resize((pw, ph), Image.LANCZOS)
+        im = self.img.resize((pw, ph), Image.Resampling.LANCZOS)
         return np.asarray(im, np.uint8)
 
 
@@ -958,10 +958,10 @@ def _thing(c, arg):
         elif a == "charm":
             c.rect(0.3, 0.2, 0.7, 0.9, (180, 40, 40, 255), r=0.05)
             c.rect(0.38, 0.32, 0.62, 0.7, (220, 200, 120, 255))
+        elif a == "ring":
+            c.ell(0.24, 0.24, 0.76, 0.76, None, outline=(210, 180, 80, 255), width=0.14)
         else:
             c.ell(0.2, 0.2, 0.8, 0.8, BRASS if a == "coin" else (210, 180, 80, 255))
-            if a == "ring":
-                c.ell(0.32, 0.32, 0.68, 0.68, (0, 0, 0, 0))
     elif a == "money":
         c.rect(0.05, 0.25, 0.9, 0.75, (150, 170, 130, 255))
         c.rect(0.12, 0.3, 0.95, 0.82, (170, 186, 150, 255))
@@ -1738,7 +1738,7 @@ def _recruit(c, arg):
         "cap" if role in ("agent", "partisan") else NATION_HELMET.get(nat, "m1")
     hw = paint(f"helmet:x|{hel}", int(c.s * 0.26 / SS * 1.5) + 2, int(c.s * 0.26 / SS) + 2)
     if hw is not None:
-        im = Image.fromarray(hw).resize((int(c.s * 0.26 * 1.5), int(c.s * 0.26)), Image.LANCZOS)
+        im = Image.fromarray(hw).resize((max(1, int(c.s * 0.26 * 1.5)), max(1, int(c.s * 0.26))), Image.Resampling.LANCZOS)
         x, y = c.p(0.31 - 0.195, 0.03)
         c.img.alpha_composite(im, (int(x), int(y)))
     arms = ROLE_ARMS.get(role, "gun:rifle")
@@ -1748,8 +1748,8 @@ def _recruit(c, arg):
         gw, gh = int(c.s * L * 2.2 / SS) + 2, int(c.s * L * 0.42 / SS) + 2
         ga = paint(arms, gw, gh)
         if ga is not None:
-            im = Image.fromarray(ga).resize((int(c.s * L * 2.2), int(c.s * L * 0.42)), Image.LANCZOS)
-            im = im.rotate(35 if not big else 0, expand=True, resample=Image.BICUBIC)
+            im = Image.fromarray(ga).resize((max(1, int(c.s * L * 2.2)), max(1, int(c.s * L * 0.42))), Image.Resampling.LANCZOS)
+            im = im.rotate(35 if not big else 0, expand=True, resample=Image.Resampling.BICUBIC)
             x, y = c.p(0.05 if not big else 0.32, 0.26 if not big else 0.62)
             c.img.alpha_composite(im, (max(0, int(x)), max(0, int(y))))
 
@@ -1785,7 +1785,7 @@ def _vehicle(c, arg):
         if a is None:
             continue
         im = Image.fromarray(np.ascontiguousarray(a))
-        im = im.resize((max(1, int(im.width * k)), max(1, int(im.height * k))), Image.LANCZOS)
+        im = im.resize((max(1, int(im.width * k)), max(1, int(im.height * k))), Image.Resampling.LANCZOS)
         c.img.alpha_composite(im, (int(left), int(top)))
     # the seats, on the hull as it's drawn
     hx0, hy0 = left + box[0] * k, top + box[1] * k
@@ -1838,7 +1838,7 @@ def _vstatus(c, arg):
                 if a is None:
                     continue
                 im = Image.fromarray(np.ascontiguousarray(a))
-                im = im.resize((max(1, int(im.width * k)), max(1, int(im.height * k))), Image.LANCZOS)
+                im = im.resize((max(1, int(im.width * k)), max(1, int(im.height * k))), Image.Resampling.LANCZOS)
                 im.putalpha(im.split()[3].point(lambda v: int(v * 0.55)))
                 c.img.alpha_composite(im, (int(left), int(top)))
             x0 = (left + box[0] * k - c.ox) / c.s
@@ -1995,7 +1995,7 @@ def _ground(c, arg):
     except (ValueError, IndexError):
         return
     arr = sprites.paint_terrain(tid, var)
-    im = Image.fromarray(arr, "RGBA").resize((c.W, c.H), Image.LANCZOS)
+    im = Image.fromarray(arr, "RGBA").resize((c.W, c.H), Image.Resampling.LANCZOS)
     c.img.alpha_composite(im, (0, 0))
 
 

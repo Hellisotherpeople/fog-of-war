@@ -10,6 +10,7 @@ pub struct SpatialIndex {
     buckets: HashMap<(i64, i64), Vec<usize>>,
     sides: Vec<i8>,          // side code per actor, for the neighbourhood query
     flags: Vec<i8>,          // bit 0 player, bit 1 downed
+    zs: Vec<i8>,             // floor storey (0 = ground, >0 = upstairs, <0 = cellar)
     vehicles: HashSet<(i64, i64)>,
 }
 
@@ -44,6 +45,9 @@ impl SpatialIndex {
                 }
                 if let Some(ids) = self.buckets.get(&cell(px as f64, py as f64)) {
                     for &k in ids {
+                        if self.zs[k] != 0 {
+                            continue;
+                        }
                         let p = self.positions[k];
                         if p.0 == px as f64 && p.1 == py as f64 {
                             let f = self.flags[k];
@@ -114,11 +118,12 @@ impl SpatialIndex {
 #[pymethods]
 impl SpatialIndex {
     #[new]
-    #[pyo3(signature = (pos, sides=None, flags=None))]
+    #[pyo3(signature = (pos, sides=None, flags=None, zs=None))]
     fn new(
         pos: PyReadonlyArray2<'_, f32>,
         sides: Option<PyReadonlyArray1<'_, i8>>,
         flags: Option<PyReadonlyArray1<'_, i8>>,
+        zs: Option<PyReadonlyArray1<'_, i8>>,
     ) -> PyResult<Self> {
         let a = pos.as_array();
         if a.ncols() != 2 || a.iter().any(|v| !v.is_finite()) {
@@ -134,8 +139,9 @@ impl SpatialIndex {
         let n = positions.len();
         let sides: Vec<i8> = sides.map(|s| s.as_array().to_vec()).unwrap_or_else(|| vec![0; n]);
         let flags: Vec<i8> = flags.map(|f| f.as_array().to_vec()).unwrap_or_else(|| vec![0; n]);
-        if sides.len() != n || flags.len() != n {
-            return Err(PyValueError::new_err("side/flag length mismatch"));
+        let zs: Vec<i8> = zs.map(|z| z.as_array().to_vec()).unwrap_or_else(|| vec![0; n]);
+        if sides.len() != n || flags.len() != n || zs.len() != n {
+            return Err(PyValueError::new_err("side/flag/z length mismatch"));
         }
         let mut buckets: HashMap<_, Vec<_>> = HashMap::new();
         for (i, &(x, y)) in positions.iter().enumerate() {
@@ -146,6 +152,7 @@ impl SpatialIndex {
             buckets,
             sides,
             flags,
+            zs,
             vehicles: HashSet::new(),
         })
     }
@@ -161,10 +168,69 @@ impl SpatialIndex {
         self.flags = f.to_vec();
         Ok(())
     }
+    fn set_flag(&mut self, index: usize, flag: i8) -> PyResult<()> {
+        if index >= self.flags.len() {
+            return Err(PyValueError::new_err("invalid actor index"));
+        }
+        self.flags[index] = flag;
+        Ok(())
+    }
+    fn set_z(&mut self, index: usize, z: i8) -> PyResult<()> {
+        if index >= self.zs.len() {
+            return Err(PyValueError::new_err("invalid actor index"));
+        }
+        self.zs[index] = z;
+        Ok(())
+    }
 
-    fn nearest_of_side(&self, side: i8, x: f64, y: f64) -> Option<(usize, f64)> {
+    #[pyo3(signature = (side, x, y, max_radius=None))]
+    fn nearest_of_side(&self, side: i8, x: f64, y: f64, max_radius: Option<f64>) -> Option<(usize, f64)> {
+        if self.positions.is_empty() || !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let limit_r = max_radius.filter(|r| r.is_finite() && *r >= 0.0);
+        let max_d2 = limit_r.map_or(f64::INFINITY, |r| r * r);
         let mut best_i: Option<usize> = None;
         let mut best_d2 = f64::INFINITY;
+        // Expanding 16x16 bucket rings when a finite search radius is supplied (e.g. sound max_hear).
+        if let Some(mr) = limit_r {
+            let max_ring = ((mr / 16.0).ceil() as i64) + 1;
+            let (cx, cy) = cell(x, y);
+            let ring_area = (2 * max_ring + 1).saturating_mul(2 * max_ring + 1) as usize;
+            if ring_area <= self.positions.len() {
+                for ring in 0..=max_ring {
+                    if ring > 1 {
+                        let min_dist = ((ring - 1) as f64) * 16.0;
+                        if min_dist * min_dist > best_d2 {
+                            break;
+                        }
+                    }
+                    for bx in (cx - ring)..=(cx + ring) {
+                        for by in (cy - ring)..=(cy + ring) {
+                            if ring > 0 && bx > cx - ring && bx < cx + ring && by > cy - ring && by < cy + ring {
+                                continue;
+                            }
+                            if let Some(ids) = self.buckets.get(&(bx, by)) {
+                                for &i in ids {
+                                    if self.sides[i] != side {
+                                        continue;
+                                    }
+                                    let (px, py) = self.positions[i];
+                                    let dx = px - x;
+                                    let dy = py - y;
+                                    let d2 = dx * dx + dy * dy;
+                                    if d2 <= max_d2 && (d2 < best_d2 || (d2 == best_d2 && best_i.is_none_or(|b| i < b))) {
+                                        best_d2 = d2;
+                                        best_i = Some(i);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return best_i.map(|i| (i, best_d2));
+            }
+        }
         for (i, &(px, py)) in self.positions.iter().enumerate() {
             if self.sides[i] != side {
                 continue;
@@ -172,7 +238,7 @@ impl SpatialIndex {
             let dx = px - x;
             let dy = py - y;
             let d2 = dx * dx + dy * dy;
-            if d2 < best_d2 {
+            if d2 <= max_d2 && d2 < best_d2 {
                 best_d2 = d2;
                 best_i = Some(i);
             }
@@ -201,6 +267,9 @@ impl SpatialIndex {
                 }
                 if let Some(ids) = self.buckets.get(&cell(px as f64, py as f64)) {
                     for &k in ids {
+                        if self.zs[k] != 0 {
+                            continue;
+                        }
                         let p = self.positions[k];
                         if p.0 == px as f64 && p.1 == py as f64 {
                             let f = self.flags[k];
@@ -253,6 +322,9 @@ impl SpatialIndex {
                 }
                 if let Some(ids) = self.buckets.get(&cell(px as f64, py as f64)) {
                     for &k in ids {
+                        if self.zs[k] != 0 {
+                            continue;
+                        }
                         let p = self.positions[k];
                         if p.0 == px as f64 && p.1 == py as f64 {
                             let f = self.flags[k];
@@ -362,7 +434,7 @@ impl SpatialIndex {
             for by in lo.1..=hi.1 {
                 if let Some(ids) = self.buckets.get(&(bx, by)) {
                     for &k in ids {
-                        if k as i64 == skip || self.sides[k] != side {
+                        if k as i64 == skip || self.sides[k] != side || self.zs[k] < 0 {
                             continue;
                         }
                         if ignore_player && (self.flags[k] & 1) != 0 {

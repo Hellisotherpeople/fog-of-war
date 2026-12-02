@@ -43,7 +43,9 @@ def demand_surrender(game, p):
     took = 0
     from .data.special import SPECIAL
     for a in game.actors:
-        if a.side != enemy or not a.alive or a.state != "ok" or a.vehicle is not None:
+        if a.side != enemy or not a.alive or a.state != "ok" or a.vehicle is not None or a.ai.get("civilian"):
+            continue
+        if (a.z < 0) != (p.z < 0):
             continue
         d = max(abs(a.x - p.x), abs(a.y - p.y))
         if d > reach or not a.body.conscious:
@@ -168,6 +170,7 @@ def treachery_tick(game):
 def hand_over(game, p, a):
     """Give a prisoner to the nearest comrade to take back; you get on with the war."""
     near = [o for o in game.actors if o.side == p.side and o.active and not o.is_player and not o.downed and
+            not o.ai.get("civilian") and not o.ai.get("camp_guard") and o.z == p.z and
             o.vehicle is None and max(abs(o.x - p.x), abs(o.y - p.y)) <= 6 and not o.ai.get("escort_prisoner")]
     if not near:
         return None

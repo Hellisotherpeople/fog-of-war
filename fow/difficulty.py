@@ -59,8 +59,9 @@ def make(preset=DEFAULT, custom=None) -> dict:
 
 def of(game) -> dict:
     d = game.__dict__.get("difficulty")
-    if not isinstance(d, dict):
-        d = game.__dict__["difficulty"] = make(game.setup.get("difficulty", DEFAULT))
+    if not isinstance(d, dict) or "kind" not in d:
+        d = game.__dict__["difficulty"] = make(game.setup.get("difficulty", DEFAULT),
+                                               game.setup.get("difficulty_custom"))
     return d
 
 
@@ -76,7 +77,7 @@ def kind(game) -> str:
 
 
 def assist(game, key, default=False):
-    return bool(ASSIST.get(kind(game), ASSIST[DEFAULT]).get(key, default))
+    return ASSIST.get(kind(game), ASSIST[DEFAULT]).get(key, default)
 
 
 def ironman(game) -> bool:

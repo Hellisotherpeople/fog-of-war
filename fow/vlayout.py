@@ -140,7 +140,7 @@ def bearing(facing: int, x, y, ox, oy) -> float:
     dx, dy = ox - x, oy - y
     if dx == 0 and dy == 0:
         return 0.0
-    return math.degrees(math.atan2(hx * dy - hy * dx, hx * dx + hy * dy))
+    return math.degrees(math.atan2(hy * dx - hx * dy, hx * dx + hy * dy))
 
 
 def _facet(beta, length, width, rng):

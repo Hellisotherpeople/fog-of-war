@@ -163,23 +163,28 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
     vis = m.visible[S]
     exp = m.explored[S]
     pz = getattr(p, "z", 0)
+    vz = ui.view_z_now() if (ui is not None and hasattr(ui, "view_z_now")) else game.__dict__.get("_view_z")
+    vz = pz if vz is None else vz
     in_bldg = None
-    if pz != 0 and p.vehicle is None:
-        from . import floors as _FLOORS
-        b = m.building_at(p.x, p.y, pz)
-        if b is not None:
-            in_bldg = np.zeros((w, h), bool)
-            rx0, ry0, bw, bh = b[0]
+    if vz != 0:
+        pl = m.__dict__.get("storey_plan") or {}
+        in_bldg = np.zeros((w, h), bool)
+        for (rx0, ry0, bw, bh), by_z in pl.items():
+            arr = by_z.get(vz)
+            if arr is None:
+                continue
             gx0 = max(sx0, rx0)
             gx1 = min(sx0 + w, rx0 + bw)
             gy0 = max(sy0, ry0)
             gy1 = min(sy0 + h, ry0 + bh)
-            for gx in range(gx0, gx1):
-                for gy in range(gy0, gy1):
-                    fd = _FLOORS.tile_at(m, gx, gy, pz)
-                    if fd is not None:
-                        t[gx - sx0, gy - sy0] = fd.id
-                        in_bldg[gx - sx0, gy - sy0] = True
+            if gx0 >= gx1 or gy0 >= gy1:
+                continue
+            sub = arr[gx0 - rx0:gx1 - rx0, gy0 - ry0:gy1 - ry0]
+            mask = sub != 0
+            if np.any(mask):
+                sl = (slice(gx0 - sx0, gx1 - sx0), slice(gy0 - sy0, gy1 - sy0))
+                t[sl][mask] = sub[mask]
+                in_bldg[sl] |= mask
     terr.rgba["ch"][D] = 0xE000 + t * 4 + (var % 4)
     if full and vis.any():
         water_t, sway_t = _tables()
@@ -237,8 +242,13 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
     tint *= light[..., None]
     if d < 0.6:
         tint[..., 2] = np.minimum(255, tint[..., 2] * 1.15 + 10)       # moonlight
+    counters_mode = bool(ui is not None and hasattr(ui, "counters") and ui.counters())
     mem = exp & ~vis
     tint[mem] = (70, 74, 88)
+    if counters_mode:
+        # Operational map-sheet look: subtle warm parchment desaturation so cardboard chits pop crisply
+        lum = tint.mean(axis=2, keepdims=True)
+        tint = tint * 0.62 + lum * np.array([0.40, 0.37, 0.31], np.float32)
     if in_bldg is not None:
         # Dim exterior / other-storey tiles when inside an upper floor or cellar
         tint[~in_bldg] *= 0.48
@@ -249,7 +259,7 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
 
     def tint_at(sx, sy):
         if 0 <= sx < vw and 0 <= sy < vh:
-            return tuple(int(v) for v in light_rgb[sx, sy]) + (255,)
+            return tuple(max(0, min(255, int(v))) for v in light_rgb[sx, sy]) + (255,)
         return (255, 255, 255, 255)
 
     # ---------------------------------------------------------------- reading the ground (X)
@@ -278,7 +288,7 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
         deco.rgba["bg"][ox:ox + w, oy:oy + h, 3] = np.clip(ca * 235, 0, 255).astype(np.uint8)
 
     # ---------------------------------------------------------------- decals
-    ground_ok = ~in_bldg if (pz != 0 and in_bldg is not None) else True
+    ground_ok = ~in_bldg if (vz != 0 and in_bldg is not None) else True
     blood = m.blood[S]
     scorch = m.scorch[S]
     bmask = (blood > 20) & exp & ground_ok
@@ -288,9 +298,10 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
     deco.rgba["ch"][D][bmask] = cp_blood
     alpha = np.clip(blood.astype(np.int32) + 40, 0, 255).astype(np.uint8)
     deco.rgba["fg"][ox:ox + w, oy:oy + h, 3][bmask] = alpha[bmask]
-    # fire and smoke
+    # fire and smoke (upper floors burn too, so keep fire visible inside buildings when vz >= 0)
     fire = m.fire[S]
-    fmask_in = (fire > 0) & vis & ground_ok
+    fire_ok = True if vz >= 0 else ground_ok
+    fmask_in = (fire > 0) & vis & fire_ok
     fmask = np.zeros((vw, vh), bool)
     fmask[D] = fmask_in
     if fmask_in.any():
@@ -321,7 +332,7 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
     for (x, y), items in m.items.items():
         if not items or not cam.on_screen(x, y) or not m.visible[x, y]:
             continue
-        if pz != 0 and in_bldg is not None:
+        if vz != 0 and in_bldg is not None:
             ix_, iy_ = x - sx0, y - sy0
             if 0 <= ix_ < w and 0 <= iy_ < h and in_bldg[ix_, iy_]:
                 continue                          # ground-floor items don't float onto the upper floor / cellar
@@ -344,7 +355,7 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
     cp_mine = bank.ring("mine")
     for (x, y), mn in m.mines.items():
         if p.side in mn.known and cam.on_screen(x, y) and m.visible[x, y]:
-            if pz != 0 and in_bldg is not None:
+            if vz != 0 and in_bldg is not None:
                 ix_, iy_ = x - sx0, y - sy0
                 if 0 <= ix_ < w and 0 <= iy_ < h and in_bldg[ix_, iy_]:
                     continue
@@ -365,11 +376,11 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
             if not (box == body_id).any():
                 continue                                  # burnt out: the wreck tiles show what's left
             gcp = 0xE000 + int(rec.get("ground", T.ID["grass"])) * 4
-            parts = rec.get("_parts")
+            parts = rec.get("_parts_rel")
             if parts is None:
                 from .parked import cells as ac_cells
-                parts = rec["_parts"] = {(cx, cy) for cx, cy, _k in ac_cells(rec["model"], rx, ry, rec["facing"],
-                                                                          rec.get("folded", False))}
+                parts = rec["_parts_rel"] = {(cx - rx, cy - ry) for cx, cy, _k in ac_cells(rec["model"], rx, ry, rec["facing"],
+                                                                                           rec.get("folded", False))}
             for dx, dy, cp in bank.parked_pieces(rec["model"], rec.get("scheme", rec["nation"]), rec["nation"],
                                                  rec["facing"], rec.get("folded", False)):
                 wx, wy = rx + dx, ry + dy
@@ -379,8 +390,8 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
                 tid = int(m.t[wx, wy])
                 if tid in acs:
                     terr.rgba["ch"][sx, sy] = gcp + int(m.var[wx, wy]) % 4      # the ground it stands on
-                elif (wx, wy) in parts or not T.WALK[tid]:
-                    continue                              # that part's gone (a shell, a fire), or something's there
+                elif (dx, dy) in parts or (not T.WALK[tid] and T.TALL[tid]):
+                    continue                              # that part's gone (a shell, a fire), or a tall wall's there
                 hulls.rgba["ch"][sx, sy] = cp
                 hulls.rgba["fg"][sx, sy] = tint_at(sx, sy)
 
@@ -606,6 +617,25 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
             # the track she threw, lying in the dirt beside her
             L.put(DECO, bank.effect("rut"), ccx - x0 - 0.5 - sa_ * (vwid * 0.5 + 0.35) - ca_ * 0.4,
                   ccy - y0 - 0.5 + ca_ * (vwid * 0.5 + 0.35) - sa_ * 0.4, (40, 38, 36, 235), -hf * 45.0, 0.9)
+        if counters_mode:
+            # Wargame counter mode: show multi-tile footprint brackets + crisp NATO armored/gun chit at center
+            for cx, cy in cells:
+                if cam.on_screen(cx, cy):
+                    rings.rgba["ch"][cx - x0, cy - y0] = bank.ring("bracket")
+                    rings.rgba["fg"][cx - x0, cy - y0] = rc + (145,)
+            v_border = "player" if p.vehicle is v else ("enemy" if v.side != p.side else "friend")
+            v_status = ("burnt" if burnt else "fire" if stage > 0 else "aband" if (v.abandoned or v.crew <= 0) else "")
+            v_ech = 3 if vc in ("heavy", "tank") else (2 if vc in ("td", "spg", "open_td", "ltank", "halftrack") else 1)
+            tur_dir = tf if (v.static or v.vt.turret) else -1
+            cp_v = bank.counter(v.nation, vc, v_border, v_ech, facing=hf, turret=tur_dir, status=v_status)
+            tx_c, ty_c = int(round(ccx - 0.5)), int(round(ccy - 0.5))
+            if cam.on_screen(tx_c, ty_c):
+                if off[0] or off[1]:
+                    L.put(TOP, cp_v, tx_c - x0 + off[0], ty_c - y0 + off[1], (255, 255, 255, 255))
+                else:
+                    top.rgba["ch"][tx_c - x0, ty_c - y0] = cp_v
+                    top.rgba["fg"][tx_c - x0, ty_c - y0] = (255, 255, 255, 255)
+            continue
         hull_dim = dim if dim is not None else ((0.62, 0.62, 0.66) if (v.abandoned or v.crew <= 0) else None)
         lay(HULLS, bank.vehicle_pieces(vc, camo, vlen, vwid, hf, 0, "hull",
                                        v.burning > 0, v.vt.open_top, tread=tread), v.x, v.y, off, hull_swing, hpiv, hull_dim)
@@ -693,7 +723,7 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
                 cue = None
     vis_actors = [a for a in game.actors if a.alive and a.vehicle is None and cam.on_screen(a.x, a.y)
                   and player_can_see_actor(game, a)]
-    vis_actors.sort(key=lambda a: (a is p, getattr(a, "z", 0) == pz, getattr(a, "z", 0)))
+    vis_actors.sort(key=lambda a: (a is p and getattr(a, "z", 0) == vz, getattr(a, "z", 0) == vz, a is p, getattr(a, "z", 0)))
     for a in vis_actors:
         sx, sy = a.x - x0, a.y - y0
         # what he's doing, from the screen's clock: a step, a stride, a shot, his breathing (anim.py, figures.py)
@@ -706,7 +736,28 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
                 budget[0] -= 1
             else:
                 key = base                       # (painted next frame: never a hitch for a new pose)
-        cp = bank.figure(key)
+        if counters_mode:
+            role_sym = {
+                "lmg_gunner": "mg", "hmg_gunner": "mg", "sniper": "sniper", "at_soldier": "at",
+                "medic": "medic", "surgeon": "medic", "mortarman": "mortar", "engineer": "eng",
+                "flamethrower": "flamer", "radioman": "radio", "officer": "officer",
+                "commando": "eng", "saboteur": "eng", "scout": "sniper", "paratrooper": "inf",
+            }.get(a.role, "inf")
+            if a.ai.get("civilian"):
+                role_sym = "civ"
+            elif a.squad is not None and a.squad.leader is a and role_sym == "inf":
+                role_sym = "officer" if a.rank >= 8 else "inf"
+            a_border = ("player" if a is p else "civ" if a.ai.get("civilian") else
+                        "enemy" if a.side != p.side else
+                        "leader" if (a.squad is not None and a.squad.leader is a) else
+                        "squad" if (p.squad is not None and a.squad is p.squad) else "friend")
+            a_ech = 3 if a.rank >= 8 else (2 if (a.rank >= 3 or (a.squad is not None and a.squad.leader is a)) else 1)
+            a_stat = ("surr" if a.state == "surrendered" else "fire" if a.body.burning else
+                      "down" if a.downed else "pin" if a.suppression >= 65 else
+                      "hurt" if a.body.bleed_rate() > 0.15 else "")
+            cp = bank.counter(a.nation, role_sym, a_border, a_ech, status=a_stat)
+        else:
+            cp = bank.figure(key)
         if a is p:
             rc = PLAYER_COLOR
         elif a.ai.get("civilian"):
@@ -767,18 +818,28 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
                 elif a.role == "medic":
                     L.put(FX, bank.item("medical", None), sx + ofx, sy + ofy - 0.68, (245, 245, 245, 215), 0.0, 0.36)
         ofx, ofy = ofx + jx, ofy + jy
-        rings.rgba["ch"][sx, sy] = ring              # (the ring marks the tile he holds; the man is what moves)
-        rings.rgba["fg"][sx, sy] = rc + (255,)
+        off_z = getattr(a, "z", 0) != vz
+        ftint = (255, 255, 255, 255) if counters_mode else tint_at(sx, sy)
+        if off_z:
+            ftint = (int(ftint[0] * 0.72), int(ftint[1] * 0.72), int(ftint[2] * 0.72), 185)
+        if not counters_mode:
+            rings.rgba["ch"][sx, sy] = ring              # (the ring marks the tile he holds; the man is what moves)
+            rings.rgba["fg"][sx, sy] = rc + (155 if off_z else 255,)
         if ofx or ofy:
-            L.put(UNITS, cp, sx + ofx, sy + ofy, tint_at(sx, sy))
+            L.put(UNITS, cp, sx + ofx, sy + ofy, ftint)
         else:
             units.rgba["ch"][sx, sy] = cp
-            units.rgba["fg"][sx, sy] = tint_at(sx, sy)
+            units.rgba["fg"][sx, sy] = ftint
 
-    # ---------------------------------------------------------------- aircraft
+    # ---------------------------------------------------------------- aircraft (drawn at real wingspan scale)
+    from .parked import DIMS as _AC_DIMS
     for ac in game.support.aircraft:
         x, y = int(ac.x), int(ac.y)
-        o = int(round(math.atan2(-ac.dy, ac.dx) / (math.pi / 2))) % 4
+        ac_id = getattr(getattr(ac, "at", None), "id", None)
+        span_m = _AC_DIMS[ac_id][0] if ac_id in _AC_DIMS else (
+            20.0 if getattr(getattr(ac, "at", None), "role", "") in ("bomber", "heavybomber", "transport") else 11.5)
+        ac_scale = max(4.2, min(10.5, span_m / 2.0))
+        hdg_deg = math.degrees(math.atan2(ac.dy, ac.dx))
         if live:
             # between turns it flies on along its heading, so it crosses the field instead of hopping over it
             rec = an.planes.get(id(ac))
@@ -790,22 +851,28 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
             fxp, fyp = ac.x - ac.dx * rec[2] * (1.0 - k_), ac.y - ac.dy * rec[2] * (1.0 - k_)
             hit = ac.hp < ac.at.hp * 0.6 or ac.dead
             spin = (clk * 300.0 % 360.0) if ac.dead else 0.0                     # shot down: round and round, trailing smoke
-            bank_ = 1.0 + (0.06 * math.sin(clk * 2.4 + id(ac) % 7) if full else 0.0)      # a wing dipping
-            if cam.on_screen(x, y):
-                L.put(TOP, bank.aircraft(ac.nation, o), fxp - x0 - 0.5, fyp - y0 - 0.5, (255, 255, 255, 255), spin, 1.0 * bank_)
+            bank_ = 1.0 + (0.05 * math.sin(clk * 2.4 + id(ac) % 7) if full else 0.0)      # a wing dipping
+            margin = int(ac_scale) + 2
+            if -margin <= fxp - x0 < vw + margin and -margin <= fyp - y0 < vh + margin:
+                L.put(TOP, bank.aircraft(ac.nation, 0), fxp - x0 - 0.5, fyp - y0 - 0.5,
+                      (255, 255, 255, 255), hdg_deg + spin, ac_scale * bank_)
                 if full:
-                    L.put(TOP, bank.effect("disc", int(clk * 20) % 3), fxp - x0 - 0.5 + ac.dx * 0.45, fyp - y0 - 0.5 + ac.dy * 0.45,
-                          (230, 232, 236, 150), 0.0, 0.5)
+                    L.put(TOP, bank.effect("disc", int(clk * 20) % 3),
+                          fxp - x0 - 0.5 + ac.dx * ac_scale * 0.44, fyp - y0 - 0.5 + ac.dy * ac_scale * 0.44,
+                          (230, 232, 236, 150), 0.0, max(0.7, ac_scale * 0.24))
                 if hit and clk - rec[1] < 0.3 or (hit and full and int(clk * 8) % 2 == 0):
-                    an.emit("column", wox + fxp, woy + fyp, int(clk * 8) + id(ac) % 97, scale=0.6)
-            if cam.on_screen(int(fxp) + 2, int(fyp) + 3):
-                L.put(RINGS, bank.aircraft(ac.nation, o, shadow=True), fxp - x0 + 1.5, fyp - y0 + 2.5, (255, 255, 255, 255), spin)
+                    an.emit("column", wox + fxp, woy + fyp, int(clk * 8) + id(ac) % 97, scale=0.8)
+            if -margin <= fxp + 2 - x0 < vw + margin and -margin <= fyp + 3 - y0 < vh + margin:
+                L.put(RINGS, bank.aircraft(ac.nation, 0, shadow=True), fxp - x0 + 1.5, fyp - y0 + 2.5,
+                      (255, 255, 255, 255), hdg_deg + spin, ac_scale * 0.92)
             continue
-        if cam.on_screen(x, y):
-            top.rgba["ch"][x - x0, y - y0] = bank.aircraft(ac.nation, o)
+        margin = int(ac_scale) + 2
+        if -margin <= x - x0 < vw + margin and -margin <= y - y0 < vh + margin:
+            L.put(TOP, bank.aircraft(ac.nation, 0), x - x0, y - y0, (255, 255, 255, 255), hdg_deg, ac_scale)
         shx, shy = x + 2, y + 3
-        if cam.on_screen(shx, shy):
-            rings.rgba["ch"][shx - x0, shy - y0] = bank.aircraft(ac.nation, o, shadow=True)
+        if -margin <= shx - x0 < vw + margin and -margin <= shy - y0 < vh + margin:
+            L.put(RINGS, bank.aircraft(ac.nation, 0, shadow=True), shx - x0, shy - y0,
+                  (255, 255, 255, 255), hdg_deg, ac_scale * 0.92)
     if live and len(an.planes) > 24:
         an.planes = {k_: v_ for k_, v_ in an.planes.items() if v_[3] >= an.n - 2}
 
@@ -910,16 +977,27 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
                         if al >= 230 and sign == "dot" and 0 <= mx - S[0].start < w and 0 <= my - S[1].start < h:
                             # (the way itself, laid on the ground as a ribbon in its colour)
                             deco.rgba["bg"][ox + mx - S[0].start, oy + my - S[1].start] = col + (120,)
-            elif ui.mode in ("target", "throw", "radio_target", "order_target", "flare_target"):
-                ox, oy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
-                pts = tcod.los.bresenham((ox, oy), (cx, cy))
+            elif ui.mode in ("target", "throw", "radio_target", "order_target", "flare_target", "overwatch_target"):
+                pox, poy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
+                eff_rng = None
+                if ui.mode == "target":
+                    if p.vehicle is not None and p.vehicle.mount is not None:
+                        eff_rng = 36 if (ui.pending or {}).get("mg") else p.vehicle.mount.rng
+                    elif p.weapon is not None and p.weapon.t.kind == "gun":
+                        eff_rng = p.weapon.t.rng
+                pts = tcod.los.bresenham((pox, poy), (cx, cy))
                 blocked = False
                 high_sight = m.high() if (pz > 0 or p.vehicle is not None) else m.see
+                own_b = m.building_at(p.x, p.y, pz)[0] if (pz != 0 and p.vehicle is None and m.building_at(p.x, p.y, pz) is not None) else None
+                from . import floors as _FL
                 for i in range(1, len(pts) - 1):
                     x, y = int(pts[i][0]), int(pts[i][1])
                     if not m.in_bounds(x, y):
                         break
-                    if not high_sight[x, y]:
+                    if own_b is not None and _FL.inside(own_b, x, y):
+                        if not _FL.see_through(m, x, y, pz) or m.smoke[x, y] >= 1.5:
+                            blocked = True
+                    elif pz < 0 or not high_sight[x, y]:
                         blocked = True
                     ff = False
                     if ui.mode == "target" and not blocked:
@@ -929,13 +1007,67 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
                                 and player_can_see_actor(game, fo)) or \
                                 (fv is not None and fv is not p.vehicle and not fv.dead and fv.side == p.side and m.visible[x, y]):
                             ff = True
+                    far_r = bool(eff_rng is not None and math.hypot(x - pox, y - poy) > eff_rng)
                     if cam.on_screen(x, y):
                         fx.rgba["ch"][x - x0, y - y0] = bank.ring("bracket" if ff else "dot")
                         fx.rgba["fg"][x - x0, y - y0] = (
-                            (255, 80, 60, 240) if ff else (230, 70, 60, 200) if blocked else (240, 230, 120, 170))
+                            (255, 80, 60, 240) if ff else (230, 70, 60, 200) if blocked else
+                            (130, 225, 240, 175) if ui.mode == "overwatch_target" else
+                            (215, 130, 65, 150) if far_r else (240, 230, 120, 170))
+                # Wall-aware blast / smoke / flame / backblast / overwatch sector preview
+                from . import tactical_preview as _TP
+                prev = _TP.cursor_preview(game, ui)
+                if prev and prev.get("cells"):
+                    _WASH = {
+                        "blast": (235, 85, 50, 95),
+                        "flame": (250, 145, 40, 105),
+                        "smoke": (175, 190, 205, 85),
+                        "backblast": (245, 130, 45, 115),
+                        "danger": (255, 50, 45, 155),
+                        "land": (250, 205, 80, 125),
+                        "watch": (110, 210, 235, 62),
+                    }
+                    for px_, py_, kind in prev["cells"]:
+                        if 0 <= px_ - S[0].start < w and 0 <= py_ - S[1].start < h:
+                            wc = _WASH.get(kind)
+                            if wc is not None:
+                                deco.rgba["bg"][ox + px_ - S[0].start, oy + py_ - S[1].start] = wc
+                        if cam.on_screen(px_, py_):
+                            if kind == "danger":
+                                fx.rgba["ch"][px_ - x0, py_ - y0] = bank.ring("bracket")
+                                fx.rgba["fg"][px_ - x0, py_ - y0] = (255, 70, 55, 250)
+                            elif kind == "land":
+                                fx.rgba["ch"][px_ - x0, py_ - y0] = bank.ring("cursor")
+                                fx.rgba["fg"][px_ - x0, py_ - y0] = (255, 210, 95, 240)
+                            elif kind == "watch" and not fx.rgba["ch"][px_ - x0, py_ - y0]:
+                                fx.rgba["ch"][px_ - x0, py_ - y0] = bank.ring("dot")
+                                fx.rgba["fg"][px_ - x0, py_ - y0] = (130, 220, 240, 155)
             if cam.on_screen(cx, cy):
                 fx.rgba["ch"][cx - x0, cy - y0] = bank.ring("cursor")
                 fx.rgba["fg"][cx - x0, cy - y0] = (255, 255, 255, 255)
+        if (game.__dict__.get("_prefs") or {}).get("tactical_cues", True) and game.__dict__.get("domain", "land") == "land":
+            # Last-seen enemy memory ghosts in Sprite and Wargame Counters modes (fading silhouette ring)
+            from . import tactical_preview as _TP
+            for gh in _TP.last_seen_ghosts(game):
+                gx, gy, gz = gh["x"], gh["y"], gh["z"]
+                if gz != vz or not cam.on_screen(gx, gy):
+                    continue
+                if m.in_bounds(gx, gy) and m.visible[gx, gy]:
+                    continue
+                qx, qy = gx - x0, gy - y0
+                if 0 <= qx < vw and 0 <= qy < vh and not rings.rgba["ch"][qx, qy]:
+                    fade = max(0.35, 1.0 - gh["age"] / max(1.0, float(gh["max_age"])))
+                    rings.rgba["ch"][qx, qy] = bank.ring("ghost_veh" if gh["kind"] == "vehicle" else "ghost")
+                    rings.rgba["fg"][qx, qy] = (230, 105, 85, int(185 * fade))
+        if ui.mode == "normal" and (game.__dict__.get("_prefs") or {}).get("tactical_cues", True):
+            # Active overwatch lane subtle wash in sprite/counters mode
+            from . import overwatch as _OW, tactical_preview as _TP
+            ow = _OW.active(p)
+            if ow is not None and game.__dict__.get("domain", "land") == "land":
+                opx, opy = (p.vehicle.x, p.vehicle.y) if p.vehicle is not None else (p.x, p.y)
+                for wx_, wy_ in _TP.watch_sector_cells(game, opx, opy, ow["x"], ow["y"], ow["rng"], z=pz):
+                    if 0 <= wx_ - S[0].start < w and 0 <= wy_ - S[1].start < h:
+                        deco.rgba["bg"][ox + wx_ - S[0].start, oy + wy_ - S[1].start] = (105, 205, 230, 48)
         dest = getattr(ui, "travel_dest", None)
         if dest is not None and cam.on_screen(*dest):
             fx.rgba["ch"][dest[0] - x0, dest[1] - y0] = bank.ring("bracket")

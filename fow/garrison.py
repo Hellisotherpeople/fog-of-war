@@ -69,15 +69,15 @@ def assign(game, sq):
             m.ai["chore"] = ("ammo", t + 60)
         elif any(_spare(game, m, o) for o in others if o is not m):
             m.ai["chore"] = ("ammo", t + 60)
-        elif game.map.pos_cover[m.x, m.y] < 45 and m.has_tool("shovel") and game.map.tile(m.x, m.y).dig:
+        elif m.z == 0 and game.map.pos_cover[m.x, m.y] < 45 and m.has_tool("shovel") and game.map.tile(m.x, m.y).dig:
             m.ai["chore"] = ("dig", t + 120)
         elif engineer and m in engineer and i % 3 == 0:
             m.ai["chore"] = ("cam", t + 90)
         elif m in guns[:2]:
             m.ai["chore"] = ("range", t + 120)
-        elif m.fatigue > 20 or m.stamina < 60 or (night and t % 60 < 30 and SL.debt(m) > 15):
+        elif m.fatigue > 20 or m.stamina < 60 or (night and ((was_asleep and SL.debt(m) > 10) or SL.debt(m) > 25)):
             m.ai["chore"] = ("rest", t + 120)
-            if night and (m.fatigue > 20 or SL.debt(m) > 25):
+            if night and (was_asleep or m.fatigue > 20 or SL.debt(m) > 25):
                 SL.begin(game, m)
         elif play and game.rng.random() < 0.10:
             m.ai["chore"] = (game.rng.choice(("brew", "letter")), t + 90)

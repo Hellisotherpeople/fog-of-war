@@ -18,7 +18,8 @@ def to_land(g, sector, frac=None, airfield=False, notes=None):
     if p in g.actors:
         g.remove_actor(p)
     p.vehicle = None
-    if sector is not g.sector or g.map is None or g.__dict__.get("aboard"):
+    land = g.__dict__.get("landscape")
+    if sector is not g.sector or g.map is None or g.__dict__.get("aboard") or (land is not None and land.frame is not g.map):
         g.aboard = None
         g.enter_sector(sector, entry_edge=None)
     if g.__dict__.get("landing") is not None:
