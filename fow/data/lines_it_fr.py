@@ -7,7 +7,7 @@ what is happening to him); the th_ keys are five lines in order, one man's small
 """
 from __future__ import annotations
 
-LINES = {
+LINES: dict[str, dict[str, list[object]]] = {
     # ====================================================================================== Italian
     "it": {
         # ------------------------------------------------------------ calls

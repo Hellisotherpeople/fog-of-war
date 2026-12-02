@@ -269,8 +269,9 @@ class OperationsState:
             g.msg(f"Orders: {self.note}", "radio")
         elif c == "w" and self.play is not None:
             from .render import Popup
+            play = self.play
             self.app.pop()
             opts = [("Ten minutes", 600, None, True), ("Half an hour", 1800, None, True),
                     ("An hour", 3600, None, True), ("Until something happens", 7200, None, True)]
-            self.play.open_popup(Popup("Wait at headquarters", opts, self.play._screen_anchor()),
-                                 lambda n: self.play.wait_at_hq(n))
+            play.open_popup(Popup("Wait at headquarters", opts, play._screen_anchor()),
+                            lambda n: play.wait_at_hq(n))

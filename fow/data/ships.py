@@ -9,7 +9,36 @@ air: (fighters, dive bombers, torpedo bombers) aircraft ids by nation are filled
 """
 from __future__ import annotations
 
-SHIPS: dict[str, dict] = {}
+from typing import NotRequired, TypedDict
+
+
+class ShipSpec(TypedDict):
+    id: str
+    name: str
+    cls: str
+    nations: tuple[str, ...]
+    years: tuple[float, float]
+    length: int
+    speed: int
+    hp: int
+    belt: int
+    deck: int
+    main: tuple[int, int, int, int, int, int] | None
+    sec: tuple[int, int, int, int, int, int] | None
+    aa: tuple[int, int]
+    torps: tuple[int, int, int] | None
+    dc: int
+    sonar: bool
+    radar: float
+    air: tuple[int, int, int] | None
+    crew: int
+    subspeed: int
+    freq: int
+    desc: str
+    cargo: NotRequired[dict[str, float]]
+
+
+SHIPS: dict[str, ShipSpec] = {}
 
 
 def ship(id, name, cls, nations, years, *, length, speed, hp, belt=0, deck=0, main=None, sec=None, aa=(4, 0),

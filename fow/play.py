@@ -6,10 +6,40 @@ from .constants import cap
 
 import math
 import time
+from typing import TYPE_CHECKING, TypedDict, cast
 
 import numpy as np
 import tcod
 import tcod.event as E
+
+if TYPE_CHECKING:
+    from .game import Game
+    from .gamemap import GameMap
+    from .play_target import PendingMode
+    from .ui import App
+
+
+class WaitState(TypedDict, total=False):
+    kind: str
+    start: int
+    secs: int
+    t0: float
+    quick: bool
+    sig: object
+
+
+class InterruptState(TypedDict, total=False):
+    seen: set[int]
+    hit: int
+    hp: float
+    sup: float
+    msgs: int
+
+
+class NearbyState(TypedDict):
+    lists: dict[str, list[dict[str, object]]]
+    tab: int
+    sel: int
 
 from . import actions as A
 from . import tiles as T
@@ -59,7 +89,7 @@ class Key:
         self.ctrl = False
 
     def move(self):
-        if self.sym in MOVE_KEYS:
+        if self.sym is not None and self.sym in MOVE_KEYS:
             return MOVE_KEYS[self.sym]
         if self.char and len(self.char) == 1 and self.char.lower() in VI_KEYS and self.char not in COMMAND_CAPS:
             return VI_KEYS[self.char.lower()]
@@ -80,7 +110,11 @@ VD_AIM_WORD = {None: "where it will go in", "turret": "the turret", "hull": "the
 
 
 class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
-    def __init__(self, app, game):
+    nearby: NearbyState
+    ff_until: int | None
+    ff_start: int
+
+    def __init__(self, app: App, game: Game):
         self.app = app
         self.game = game
         from .streaming import ensure
@@ -110,18 +144,20 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         self.travel_path = None
         self.travel_dest = None
         self.auto_wait = 0
-        self.wait = None              # a wait you chose (z, Z): what you're waiting for, and since when
+        self.wait: WaitState | None = None              # a wait you chose (z, Z): what you're waiting for, and since when
         self.running = None
-        self.pending = None           # callback when a target is picked
+        self.pending: PendingMode | None = None           # callback when a target is picked
         self.target_list = []
         self.target_idx = 0
         self.flash_red = False
         self.last_hp_turn = -1
         self.cook = 0
         self.log_scroll = 0
-        self.interrupt_state = None
+        self.interrupt_state: InterruptState | None = None
         self.layers = None
-        self.overlay = None
+        self.overlay: tcod.console.Console | None = None
+        self.ff_until = None
+        self.ff_start = 0
         self._cam_locked = False
         self.view_center = None         # None: the camera follows you; else the world point it's parked on
         self.view_z = None              # None: view player's own storey; else int storey being looked at
@@ -275,13 +311,13 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 self._cam_locked = False
                 self._place_cam(g)
         self._mapcon = None
-        if sprites:
+        if sprites and gfx is not None:
             from .render_sprites import draw_sprite_layers
             from . import anim as _anim
             _anim.set_mode(getattr(self.app, "settings", None))      # Options > Animation, read once a frame
             self.layers = draw_sprite_layers(gfx.sprite_bank, g, self.cam, 4 - self.anim if self.anim else 0, self)
             top = tcod.console.Console(con.width, con.height, order="F")
-            top._ui_console = True
+            top.__dict__["_ui_console"] = True
             top.rgba["bg"] = (0, 0, 0, 0)
             top.rgba["fg"] = (255, 255, 255, 255)
             self.overlay = top
@@ -298,7 +334,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             if layered:
                 self.layers = [mapcon]
                 top = tcod.console.Console(con.width, con.height, order="F")
-                top._ui_console = True
+                top.__dict__["_ui_console"] = True
                 top.rgba["bg"] = (0, 0, 0, 0)
                 top.rgba["fg"] = (255, 255, 255, 255)
                 self.overlay = top
@@ -367,10 +403,10 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         if self.mode != "normal":
             _fl_tag = f" [{_FL.floor_label(_vz, short=True)}]" if _has_z else ""
             _fl_key = ", [/] floor" if _has_z else ""
+            _pend_it = (self.pending or {}).get("item")
             hint = {"target": f"FIRE{_fl_tag} (sort:{_sort_lbl} s): Tab next, f fire, S suppress, a/A aim, w watch, F mode{_fl_key}, % odds, Esc",
                     "throw": (("RIFLE GRENADE: pick the spot, t/Enter fire, Esc cancel"
-                               if ((self.pending or {}).get("item") is not None
-                                   and (self.pending or {}).get("item").t.get("launch")) else
+                               if (_pend_it is not None and _pend_it.t.get("launch")) else
                                f"THROW: pick the spot, t/Enter throw, c cook ({self.cook}s), Esc cancel")),
                     "look": f"LOOK{_fl_tag}: move cursor{_fl_key}, 1-5 mark, Enter walk, Esc done",
                     "nearby": "AROUND YOU: everything you can see and hear, nearest first (the list is on the right)",
@@ -391,7 +427,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             top.print(0, 0, f" {hint} ", fg=(20, 20, 20), bg=(235, 205, 120))
             if self.overlay is not None:
                 self.overlay.rgba["bg"][: len(hint) + 2, 0, 3] = 255
-        elif self.__dict__.get("wait") is not None and self.auto_wait > 0 and not self.wait.get("quick"):
+        elif self.wait is not None and self.auto_wait > 0 and not self.wait.get("quick"):
             hint = self.wait_banner()
             top.print(0, 0, f" {hint} ", fg=(20, 20, 20), bg=(170, 200, 230))
             if self.overlay is not None:
@@ -522,6 +558,8 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
 
     def _on_view(self, pc, wv, hv, margin):
         c = self.cam_c
+        if c is None:
+            return False
         return abs(pc[0] - c[0]) <= wv / 2 - margin and abs(pc[1] - c[1]) <= hv / 2 - margin
 
     # ------------------------------------------------------------ the minimap (F5)
@@ -672,6 +710,8 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
 
     def _finish_overlay(self):
         """Printing leaves background alpha at 0: make drawn cells opaque (text-only cells half so)."""
+        if self.overlay is None:
+            return
         o = self.overlay.rgba
         painted = o["bg"][..., :3].astype(np.int32).sum(axis=-1) > 0
         text = (o["ch"] != 0) & (o["ch"] != 32)
@@ -688,6 +728,8 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         return self.cam.to_text(x, y)
 
     def _render_cursor(self, con, sprites=False):
+        if self.cursor is None:
+            return
         g = self.game
         p = g.player
         cx, cy = self.cursor
@@ -695,7 +737,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         from . import tactical_preview as _TP
         preview = _TP.cursor_preview(g, self)
         if not sprites:
-            mc = self._mapcon if getattr(self, "_mapcon", None) is not None else con
+            mc = self._mapcon if self._mapcon is not None else con
             pl = self.order_plan() if self.mode == "order_target" else None
             if pl is not None:
                 from . import planview
@@ -833,6 +875,8 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 and self._drag is None and time.monotonic() - self.hover_t >= self.HOVER_DWELL)
 
     def _render_hover(self, con):
+        if self.hover is None:
+            return
         x, y = self.hover
         g = self.game
         if not self.cam.on_screen(x, y) or self.hover_quiet:
@@ -937,7 +981,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                     where = m.describe(x, y)
                 lines.append((f"{st} in {where}", col))
                 if a.weapon is not None and (d < 25 or g.player_binoculars):
-                    lines.append((f"armed with {'a ' if not a.weapon.t.name[0] in 'AEIOU' else 'an '}{a.weapon.t.name}", UI_TEXT))
+                    lines.append((f"armed with {'a ' if a.weapon.t.name[0] not in 'AEIOU' else 'an '}{a.weapon.t.name}", UI_TEXT))
                 job = a.ai.get("support_job")
                 if friend and job and job["target"] == p.id and job["until"] > g.turn:
                     lines.append(("Bringing ammunition to you." if job["kind"] == "ammo" else
@@ -1280,8 +1324,9 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 was = looks.fallen(g, top)                   # (the face he had: a body is still somebody)
                 out = [(looks.portrait(g, was, "friend" if was.side == g.player.side else "enemy"), 9, 7)] if was else []
                 for kit, _loc in visible_body_items(top, d):
-                    if kit.t.kind == "gun" and icons.item_key(kit):
-                        out.append((icons.item_key(kit), 12, 3))
+                    ik = icons.item_key(kit)
+                    if kit.t.kind == "gun" and ik:
+                        out.append((ik, 12, 3))
                         break
                 return tuple(out)
             k = icons.item_key(top)
@@ -1842,18 +1887,21 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         """WAITING, what for, how long so far (with a watch), and how much faster than life it's going."""
         g = self.game
         w = self.wait
+        if w is None:
+            return "WAITING"
         what = {"event": "until something happens", "dawn": "for first light", "dark": "for dark",
-                "orders": "for orders", "forced": "through events"}.get(w["kind"], "")
-        gone = g.turn - w["start"]
+                "orders": "for orders", "forced": "through events"}.get(w.get("kind", ""), "")
+        gone = g.turn - w.get("start", g.turn)
         bits = ["WAITING" + (f" {what}" if what else "")]
         if g.player.has_tool("watch") is not None:
             h, mnt = gone // 3600, (gone % 3600) // 60
-            if w["kind"] in ("time", "forced"):
-                th, tm = w["secs"] // 3600, (w["secs"] % 3600) // 60
+            if w.get("kind") in ("time", "forced"):
+                secs = w.get("secs", 0)
+                th, tm = secs // 3600, (secs % 3600) // 60
                 bits.append(f"{h}:{mnt:02d} of {th}:{tm:02d}")
             else:
                 bits.append(f"{h}:{mnt:02d} gone")
-        wall = time.perf_counter() - w["t0"]
+        wall = time.perf_counter() - w.get("t0", time.perf_counter())
         if wall > 0.5 and gone > 5:
             bits.append(f"time x{gone / wall:.0f}")
         bits.append("any key stops")
@@ -1864,7 +1912,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         g = self.game
         p = g.player
         watch = p.has_tool("watch") is not None
-        opts = [("Until something happens (up to three hours)", ("event", 3 * 3600), None, True)]
+        opts: list[tuple[str, object, object, bool]] = [("Until something happens (up to three hours)", ("event", 3 * 3600), None, True)]
         spans = ((("5 minutes", 300), ("15 minutes", 900), ("30 minutes", 1800), ("An hour", 3600),
                   ("Three hours", 3 * 3600)) if watch else
                  (("A few minutes", 300), ("A while", 1200), ("A good while", 3600), ("Hours", 3 * 3600)))
@@ -2072,11 +2120,12 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         p = g.player
         if g.map is None:
             return                                    # (between worlds: the sky view or the camp is coming)
-        if g.__dict__.get("drill") is not None:
+        dr = g.__dict__.get("drill")
+        if dr is not None:
             if key.sym == E.KeySym.F10:
-                g.drill.skip(self)
+                dr.skip(self)
                 return
-            g.drill.key(self, key)
+            dr.key(self, key)
         if p.ai.get("sleeping") is not None and not self.popups and self.inv_screen is None:
             if key.char == "N" or key.sym == E.KeySym.ESCAPE:
                 from . import sleep
@@ -2105,8 +2154,9 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 self.__dict__.get("ff_until"):
             if self.__dict__.get("ff_until"):
                 self.ff_until = None
-                if g.__dict__.get("aboard"):
-                    g.aboard["sleeping"] = False
+                ab = g.__dict__.get("aboard")
+                if ab:
+                    ab["sleeping"] = False
                 g.msg("You stir.", "info")
             self.stop_auto()
             return
@@ -2328,8 +2378,9 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 self.__dict__.get("ff_until"):
             if self.__dict__.get("ff_until"):
                 self.ff_until = None
-                if g.__dict__.get("aboard"):
-                    g.aboard["sleeping"] = False
+                ab = g.__dict__.get("aboard")
+                if ab:
+                    ab["sleeping"] = False
             self.stop_auto()
             return
         if not self.popups and button == 1 and self._minimap_click(tx, ty):
@@ -2499,6 +2550,8 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         g = self.game
         p = g.player
         v = p.vehicle
+        if v is None:
+            return False
         if not v.player_crewed:
             g.msg("You're a passenger. Press e to get out (or to take an empty seat).", "info")
             return False
@@ -3175,7 +3228,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             tx, ty = getattr(sh, "x", None), getattr(sh, "y", None)
             if isinstance(sh, dict):
                 tx, ty = sh.get("x"), sh.get("y")
-            if tx is not None and max(abs(tx - px), abs(ty - py)) < 14:
+            if tx is not None and ty is not None and max(abs(tx - px), abs(ty - py)) < 14:
                 out.append(("fire", ("shells", t // 20), None, 0))
                 break
         return out
@@ -3508,7 +3561,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 if k < 6:
                     self.cmd_do_order(retry=k + 1)
             return go
-        if t is not None:
+        if t is not None and d is not None:
             k = t["kind"]
             tgt = t.get("target")
             who = d._actor(g, tgt) if isinstance(tgt, int) else None
@@ -3954,25 +4007,25 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                 # someone carries on - a man of her crew, picked up and put ashore
                 x, y = (ship.x, ship.y) if ship is not None else (ss.cx * 30, ss.cy * 30) if ss is not None else (0, 0)
                 coast = _nearest_coast(g, x, y, g.player.side) or g.sector
-                g.map = None
+                g.map = cast("GameMap", None)
                 to_land(g, coast)
                 self.recenter()
             return self.check_over()
-        if isinstance(over, tuple) and over[0] == "landed":
-            g.map = None
-            to_land(g, g.strategic.at(*over[1], create=True), airfield=True)
+        if isinstance(over, tuple) and over[0] == "landed" and isinstance(over[1], tuple):
+            g.map = cast("GameMap", None)
+            to_land(g, g.strategic.at(over[1][0], over[1][1], create=True), airfield=True)
             g.msg("She's down. You climb out onto the hardstand with the rest of the crew.", "info")
             self.recenter()
             return self.check_over()
         if over == "raft":
-            g.map = None
+            g.map = cast("GameMap", None)
             adrift(g, ss)
             if g.map is None and p.alive and not g.__dict__.get("pow"):
                 to_land(g, g.sector)            # (never left without ground under him)
         else:
-            x, y = (ship.x, ship.y) if ship is not None else (ss.cx * 30, ss.cy * 30)
+            x, y = (ship.x, ship.y) if ship is not None else ((ss.cx * 30, ss.cy * 30) if ss is not None else (0, 0))
             coast = _nearest_coast(g, x, y, p.side) or g.sector
-            g.map = None
+            g.map = cast("GameMap", None)
             to_land(g, coast)
             g.msg(f"{ship.name if ship else 'The ship'} puts in. You go ashore at {coast.name}.", "info")
         self.recenter()
@@ -3988,11 +4041,14 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         """Z aboard: the hours go by in big steps until something happens (or you're woken)."""
         from . import shipboard as SB
         g = self.game
+        ab = g.__dict__.get("aboard")
+        if ab is None:
+            return
         if not SB.quiet(g) and not sleep:
             g.msg("Not now - there's something going on.", "info")
             return
-        g.aboard["sleeping"] = sleep
-        cond = g.aboard["condition"]
+        ab["sleeping"] = sleep
+        cond = ab["condition"]
         self.ff_until = g.turn + (8 * 3600 if sleep else (6 * 3600 if cond in ("III", "port") else 3600))
         self.ff_start = g.turn
         self.mark_interrupt()
@@ -4005,13 +4061,16 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         from . import shipboard as SB
         g = self.game
         stop = False
+        until = self.ff_until
         for _ in range(4):
-            if SB.fast_step(g, 30) or g.turn >= self.ff_until or g.game_over:
+            if SB.fast_step(g, 30) or (until is not None and g.turn >= until) or g.game_over:
                 stop = True
                 break
         if stop:
             span = g.turn - self.ff_start
-            g.aboard["sleeping"] = False
+            ab = g.__dict__.get("aboard")
+            if ab is not None:
+                ab["sleeping"] = False
             self.ff_until = None
             g.msg(self.span_words(span), "info")
             if g.player.stance == 2 and T.DEFS[int(g.map.t[g.player.x, g.player.y])].key == "bunk":
@@ -4420,7 +4479,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
             return self._patch_menu(who)
         if what == "prisoner":
             searched = who.ai.get("searched")
-            opts = []
+            opts: list[tuple[str, str, tuple[int, int, int] | None, bool]] = []
             if not searched:
                 opts.append((f"Search and disarm {who.him} (most of a minute)", "search", (200, 220, 150), True))
             order = who.ai.get("pw_order", "follow")
@@ -4983,10 +5042,12 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
                     rows.append(("k", "e", f"get into the {o.vt.name}"))
                     rows.append(("k", "right-click", f"the {o.vt.name}: " + (", ".join(extra) or "everything else")))
                 elif kind == "man":
-                    if o.role in TALKERS or o.role in ("quartermaster", "intel"):
-                        rows.append(("k", "walk into", f"the {o.role_name.lower()}: talk to {o.him}"))
-                    elif o.downed or o.body.bleed_rate() > 0.1:
-                        rows.append(("k", "B|right-click", f"patch up {g.name_of(o)}"))
+                    from .entities import Actor as _Actor
+                    if isinstance(o, _Actor):
+                        if o.role in TALKERS or o.role in ("quartermaster", "intel"):
+                            rows.append(("k", "walk into", f"the {o.role_name.lower()}: talk to {o.him}"))
+                        elif o.downed or o.body.bleed_rate() > 0.1:
+                            rows.append(("k", "B|right-click", f"patch up {g.name_of(o)}"))
             if m.items_at(p.x, p.y):
                 rows.append(("k", "g", "pick up what's here"))
             if p.carrying is not None:
@@ -5066,7 +5127,7 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         g = self.game
         c = A.resupply(g, g.player)
         if c is None:
-            carried = p = g.player
+            carried = g.player
             if carried.find(lambda i: i.tid == "ammo_crate") is not None:
                 g.msg("Put the crate down (d) and open it first.", "info")
             else:
@@ -5134,8 +5195,6 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
     def _outside_vehicle_menu(self, v):
         """Standing beside a full friendly vehicle you command: pull rank for a seat, ride, or order crew/men."""
         from .maintenance import riders_capacity
-        g = self.game
-        p = g.player
         opts = [(f"Take a crew seat (order a man out of the {v.vt.name})", ("force_crew", None), (200, 230, 150), True)]
         if len(v.passengers) < riders_capacity(v):
             opts.append((f"Climb onto the {v.vt.name}'s hull and ride" if not v.vt.seats else
@@ -6255,14 +6314,14 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         x = p.x if x is None else x
         y = p.y if y is None else y
         t = it.t
-        opts = []
+        opts: list[tuple[str, object, tuple[int, int, int] | None, bool]] = []
         if t.kind in ("gun", "melee"):
             slot = "melee" if t.kind == "melee" else ("holster" if t.cat == "pistol" else "primary")
             cur = p.invent.slots.get(slot) or (p.invent.slots.get("secondary") if slot == "primary" else None)
             if cur is not None:
                 opts.append((f"Drop your {cur.name} and take the {it.name}", ("swap", it, cur, x, y), UI_HI, True))
             if p.invent.hands is None:
-                opts.append((f"Carry it in your hands (nothing else in them)", ("hands", it, None, x, y), None, True))
+                opts.append(("Carry it in your hands (nothing else in them)", ("hands", it, None, x, y), None, True))
         else:
             opts.append(("Open your kit and make room (i)", ("kit", it, None, x, y), None, True))
         if not opts:
@@ -6413,8 +6472,9 @@ class PlayState(PlayTargetMixin, PlayMenusMixin, PlayOrdersMixin):
         if not its and not near:
             g.msg("You have nothing to use.", "info")
             return
-        opts = [(f"{i.name}" + (" (place it beside you)" if i.t.kind == "explosive" else ""), ("own", i),
-                 self._item_color(i), True) for i in its]
+        opts: list[tuple[str, object, tuple[int, int, int] | None, bool]] = [
+            (f"{i.name}" + (" (place it beside you)" if i.t.kind == "explosive" else ""), ("own", i),
+             self._item_color(i), True) for i in its]
         for i, pos, h in near[:12]:
             opts.append((f"{i.name} ({'on the dead man' if h is not None else 'on the ground'})", ("near", i, pos, h),
                          self._item_color(i), True))

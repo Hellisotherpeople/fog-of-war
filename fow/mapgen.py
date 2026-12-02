@@ -140,7 +140,8 @@ class Gen:
 
     # ---------------------------------------------------------------- helpers
     def key(self, name: str) -> str:
-        return self.pal.get(name, name)
+        v = self.pal.get(name, name)
+        return v if isinstance(v, str) else name
 
     def noise(self, scale=0.05, octaves=4, salt=0) -> np.ndarray:
         """The world's noise under this sheet (read it, don't write on it: the next caller gets the same array)."""
@@ -1122,7 +1123,7 @@ class Gen:
             t[self._contour(base - 6) & ~self.protected & ~gap & T.WALK[t]] = T.ID["atditch"]
 
     def add_mine(self, x, y, kind):
-        side = self.spec.get("defender_side")
+        side = self.spec.get("defender_side") or ""
         mn = Mine(kind, side)
         if side:
             mn.known.add(side)
@@ -1723,8 +1724,10 @@ class Gen:
                 self.naval_shore = (sea, shore, lat_i)
         if kind == "airfield":
             x0, sw = 10, self.w - 20
-        rec = dict(kind=kind, side=side, x=x0 + sw // 2, y=y0 + sh // 2, rect=(x0, y0, sw, sh),
-                   name=f"the {self.INSTALLATION_NAMES[kind]}", spots=[])
+        rx, ry = x0 + sw // 2, y0 + sh // 2
+        rname = f"the {self.INSTALLATION_NAMES[kind]}"
+        rec = dict(kind=kind, side=side, x=rx, y=ry, rect=(x0, y0, sw, sh),
+                   name=rname, spots=[])
         # clear the ground (but keep water)
         urban = self.m.biome in ("town", "city_ruins", "factory", "abbey")
         for x in range(x0, x0 + sw):
@@ -1738,7 +1741,7 @@ class Gen:
         getattr(self, f"_inst_{kind}")(rec, x0, y0, sw, sh)
         self.protected[x0 - 1:x0 + sw + 1, y0 - 1:y0 + sh + 1] = True
         self.positions.append(rec)
-        self.poi.append((rec["name"], rec["x"], rec["y"], max(8, min(sw, sh) // 2)))
+        self.poi.append((rname, rx, ry, max(8, min(sw, sh) // 2)))
         return rec
 
     def _perimeter(self, x0, y0, sw, sh, key="wire", gate_side=None, gaps=2):

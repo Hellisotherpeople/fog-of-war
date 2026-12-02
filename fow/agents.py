@@ -680,7 +680,9 @@ def _open_field(game, x, y):
         score = open_ - trees * 0.05 - math.hypot(cx - x, cy - y) / 400
         if best is None or score > best[0]:
             best = (score, cx, cy)
-    return (best[1], best[2]) if best else (x, y)
+    if best is None:
+        return (x, y)
+    return (best[1], best[2])
 
 
 # ============================================================================ the radio

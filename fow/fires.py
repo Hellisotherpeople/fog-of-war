@@ -59,7 +59,7 @@ def _ordinal(n: int) -> str:
 
 class Battery:
     ship: Any
-    _fired_seen: bool
+    _fired_seen: int
 
     def __init__(self, bid, side, nation, btype, kind, sec, guns, name):
         self.id = bid
@@ -613,12 +613,13 @@ class Fires:
         proc = bt.delay + rng.randint(-10, 25) if delay is None else delay
         if delay is None:
             proc = max(30 if b.kind == "mortar" else 60, proc)
+        start_t = game.turn + max(0, proc)
         b.mission = dict(target=target, rounds=n, caller=getattr(caller, "id", None),
                          side=b.side,
                          tactical_order=tactical_order,
                          player=bool(caller is not None and getattr(caller, "is_player", False)),
                          bias=[math.cos(ba) * bias_d, math.sin(ba) * bias_d], spread=bt.spread + max(0, 7 - skill) * 0.5,
-                         start=game.turn + max(0, proc), flight=flight, splashed=False, fired=0,
+                         start=start_t, flight=flight, splashed=False, fired=0,
                          observer_skill=skill)
         if smoke:
             b.mission["smoke"] = True
@@ -629,7 +630,7 @@ class Fires:
             share = max(1, n // guns)
             m["rounds"] = max(0, n - share)
             m["player_left"] = m["player_total"] = share
-            m["deadline"] = m["start"] + share * 90 + 240
+            m["deadline"] = start_t + share * 90 + 240
             m["data"] = self.firing_data(game, b, target)
         if b.mission["player"] and not silent:
             km = dist_km
@@ -1222,7 +1223,8 @@ class Fires:
             s = rng.choice(targets)
             self.start(game, b, ("sector", (s.x, s.y), None), None, b.guns * rng.randint(2, 4),
                        delay=rng.randint(0, 300), silent=True)
-            b.mission["front"] = s.name
+            if b.mission is not None:
+                b.mission["front"] = s.name
 
     # ================================================================ your map
     def sync(self, game):

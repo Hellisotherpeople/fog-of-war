@@ -6,10 +6,12 @@ from typing import TYPE_CHECKING, Any, cast
 if TYPE_CHECKING:
     from numpy.typing import NDArray
     from .brain import SideBrain
+    from .data.theatres import TheatreSpec
     from .drill import Drill
     from .duty import Duty
     from .fires import Fires
     from .gamemap import GameMap
+    from .skysea import SkySea
     from .strategic import Sector
     from .streaming import Landscape
     from .support import Support
@@ -136,8 +138,9 @@ class Game:
     support: Support
     fires: Fires
     landscape: Landscape | None
-    duty: Duty | None
+    duty: Duty
     drill: Drill | None
+    skysea: SkySea | None
     lit: NDArray[np.bool_] | None
     aboard: dict[str, Any] | None
     agent: dict[str, Any] | None
@@ -239,7 +242,7 @@ class Game:
         self.player = cast("Actor", None)
         self.briefing: list[str] = []
         self._arr_turn = -1
-        self._arr: NDArray[np.float32] | None = None
+        self._arr: tuple[NDArray[np.float32], list[Actor]] | None = None
         self._enemy_arr: dict[str, Any] = {}
         self.support = cast("Support", None)
         self.companions: list[Actor] = []
@@ -282,34 +285,39 @@ class Game:
             if nd is not None:
                 div = division(nd, self.theatre.get("id"))
                 divs = dict(self.theatre.get("divisions") or {})
-                have = list(divs.get(nd["nation"], []))
+                nd_nat = str(nd["nation"])
+                have = list(divs.get(nd_nat, []))
                 if div not in have:
-                    divs[nd["nation"]] = [div] + have
-                    self.theatre = dict(self.theatre, divisions=divs)
+                    divs[nd_nat] = [div] + have
+                    self.theatre = cast("TheatreSpec", {**self.theatre, "divisions": divs})
             unit = None
         if unit and unit != "regular":
             from .data.special import SPECIAL
-            d = SPECIAL.get(unit, {})
-            if role is None:
-                role = d.get("role")
-            if sid == "random" and d.get("scenario"):
-                sid = d["scenario"]
-                if sid.startswith("air:"):
-                    service = self.setup["service"] = "air"
+            d = SPECIAL.get(unit)
+            if d is not None:
+                if role is None:
+                    role = d.get("role")
+                scen = d.get("scenario")
+                if sid == "random" and scen:
+                    sid = scen
+                    if sid.startswith("air:"):
+                        service = self.setup["service"] = "air"
         if sid == "random" and service == "army":
             sid = SC.pick(self.rng, self.theatre, self.player_side)
         if not SC.eligible(sid, self.theatre, self.player_side):
             sid = "front"
-        if sid == "partisans" and SC.partisan_nation(self.theatre):
-            self.player_nation = SC.partisan_nation(self.theatre)
-        if role == "artilleryman" and service == "army" and not sid.startswith(("air:", "sea:")):
+        if sid == "partisans":
+            pnat = SC.partisan_nation(self.theatre)
+            if pnat:
+                self.player_nation = pnat
+        if role == "artilleryman" and service == "army" and not (sid or "").startswith(("air:", "sea:")):
             sid = "gunline"                    # a gunner's place is at his gun
         self.scenario = sid
         if service != "army" and role is None:
             from .data.roles import SERVICE_ROLES
             role = self.rng.choice(SERVICE_ROLES[service][:4] if service == "navy" else SERVICE_ROLES[service])
         if role is None and sid in SC.SCENARIOS and SC.SCENARIOS[sid]["role"] and not self.setup.get("role_random"):
-            role = SC.SCENARIOS[sid]["role"]
+            role = str(SC.SCENARIOS[sid]["role"])
         self._start(role)
         from .intelligence import strategic_reports, copy_map
         strategic_reports(self, initial=True)
@@ -714,8 +722,9 @@ class Game:
         for security in sector.__dict__.get("security", {}).values():
             security["initialized"] = False
             security["patrols"] = []
-        if self.__dict__.get("agent"):
-            self.agent.update(tx=None, hunt=None, df=0., df_pos=None)
+        ag = self.__dict__.get("agent")
+        if ag:
+            ag.update(tx=None, hunt=None, df=0., df_pos=None)
         try:
             f = self.support.fires
             f.populate(self)
@@ -1750,8 +1759,9 @@ class Game:
         pos, acts = self.actor_array()
         if not acts:
             return []
-        if self.__dict__.get('_native_near') is not None:
-            return [acts[i] for i in self._native_near.near(x, y, r)
+        nn = self.__dict__.get('_native_near')
+        if nn is not None:
+            return [acts[i] for i in nn.near(x, y, r)
                     if side is None or acts[i].side == side]
         if r <= 48:
             buckets = self._near_buckets
@@ -1807,12 +1817,13 @@ class Game:
             if i is not None:
                 self._arr[0][i, 0] = a.x
                 self._arr[0][i, 1] = a.y
-                if self.__dict__.get('_native_near') is not None:
-                    self._native_near.move_to(i, a.x, a.y)
-                    if hasattr(self._native_near, 'set_z'):
-                        self._native_near.set_z(i, max(-128, min(127, int(getattr(a, "z", 0)))))
-                    if hasattr(self._native_near, 'set_flag'):
-                        self._native_near.set_flag(i, (1 if a.is_player else 0) | (2 if a.body.downed() else 0))
+                nn = self.__dict__.get('_native_near')
+                if nn is not None:
+                    nn.move_to(i, a.x, a.y)
+                    if hasattr(nn, 'set_z'):
+                        nn.set_z(i, max(-128, min(127, int(getattr(a, "z", 0)))))
+                    if hasattr(nn, 'set_flag'):
+                        nn.set_flag(i, (1 if a.is_player else 0) | (2 if a.body.downed() else 0))
                 else:
                     cell = a.x//16, a.y//16
                     prev = self._near_cells[a.id]
@@ -3017,8 +3028,9 @@ class Game:
         ev = getattr(self, "audio_events", None)
         if ev is None:
             ev = self.audio_events = []
-        if kind == "voice" and self.__dict__.get("landscape") is not None and self.landscape.frame is self.map:
-            extra = dict(extra, speech_world=self.landscape.world_pos(x, y))
+        ls = self.__dict__.get("landscape")
+        if kind == "voice" and ls is not None and ls.frame is self.map and isinstance(extra, dict):
+            extra = dict(extra, speech_world=ls.world_pos(x, y))
         if kind == "voice" and self.player is not None:
             from .speech import voice_level
             if voice_level(self.player, x, y, loud, extra)[1] < .015:
@@ -3078,7 +3090,7 @@ class Game:
                             k = min(live, key=lambda i: d2[i])
                             best = acts[k]
                             best_d2 = float(d2[k])
-            else:
+            elif d2 is not None:
                 side_idx = self._side_indices[s]
                 if len(side_idx):
                     k = side_idx[np.argmin(d2[side_idx])]
@@ -3458,15 +3470,15 @@ class Game:
         st.player_orders = {self.player_side: cmd.strategic_orders}
         if not hasattr(st, "order_news"):
             st.order_news = []
+        ls = self.__dict__.get('landscape')
         if self.__dict__.get("domain") in ("aboard", "air", "sea"):
-            if self.__dict__.get('landscape') is not None:
-                self.landscape.suspend(self)
+            if ls is not None:
+                ls.suspend(self)
             events = st.tick(None, None)        # at sea or in the air: the land war goes on without you in it
             events = [e for e in events if e[0] not in ("reinforce", "sally")]
         else:
-            landscape = self.__dict__.get('landscape')
-            if landscape is not None and landscape.frame is self.map:
-                for key, units in landscape.sector_units(self).items():
+            if ls is not None and ls.frame is self.map:
+                for key, units in ls.sector_units(self).items():
                     if key in st.materialized:
                         st.at(*key, create=True).units = units
             events = st.tick(self.sector, self.local_units())
@@ -3487,8 +3499,8 @@ class Game:
         if self.player.alive:
             cmd.consider_promotion(self)
         for ev in events:
-            if ev[0] == 'world_transfer' and self.__dict__.get('landscape') is not None:
-                moved = self.landscape.transfer(self,ev[1],ev[2],ev[3],ev[4])
+            if ev[0] == 'world_transfer' and ls is not None:
+                moved = ls.transfer(self,ev[1],ev[2],ev[3],ev[4])
                 if ev[2] in st.materialized:
                     for incoming in events:
                         if incoming[0] == 'tactical_reinforce' and incoming[1] == ev[2] and incoming[2] == ev[3]:
@@ -3496,8 +3508,8 @@ class Game:
                             incoming[3].subtract(used)
                             moved -= used
                 continue
-            if ev[0] == 'tactical_reinforce':
-                self.landscape.reserves.setdefault(ev[1], []).append(dict(
+            if ev[0] == 'tactical_reinforce' and ls is not None:
+                ls.reserves.setdefault(ev[1], []).append(dict(
                     side=ev[2], units=ev[3], edge=ev[4] or self.home_edge(ev[2]),
                     turn=self.turn+self.rng.randint(10, 90), landing=False))
                 continue
@@ -3514,8 +3526,8 @@ class Game:
             if self.player_near_radio(self.player_side) or self.rng.random() < 0.3:
                 self.msg(f"Word comes down the line: {n}", "radio")
         st.news = []
-        if self.__dict__.get('landscape') is not None:
-            self.landscape.reconcile(self)
+        if ls is not None:
+            ls.reconcile(self)
 
     def player_near_radio(self, side) -> bool:
         p = self.player
@@ -3645,16 +3657,16 @@ class Game:
             from . import aboard as _AB
             ss = self.skysea
             self.orders_turn = self.turn
-            mis = (ss.mission or {}).get("text", "")
+            mis = (ss.mission or {}).get("text", "") if ss is not None else ""
             where = {"sailor": "Man your mount (e beside it).", "petty_officer": "See to your gun crew.",
                      "deck_officer": "The bridge: e at the helm or the plot for the conn.",
                      "ship_captain": "The bridge: e at the helm or the plot to command her.",
                      "sub_commander": "The conning tower: e at the periscope to command her.",
                      "admiral": "The flag bridge: e at the plot to signal the force."}.get(p.role, "")
-            if (self.aboard or {}).get("kind") == "ship":
+            ab = self.aboard
+            if ab is not None and ab.get("kind") == "ship":
                 from . import shipboard as _SB
                 from .shipyard import DECK_NAME
-                ab = self.aboard
                 from . import naval as _NV
                 port = _NV.status_words(self)
                 cond = "GENERAL QUARTERS" if ab["condition"] == "GQ" else \
@@ -3673,7 +3685,6 @@ class Game:
             return
         self.orders_turn = self.turn
         sq = p.squad
-        m = self.map
         text = ""
         cmd = self.command
         self._squad_order_text = self._command_order_text = None      # (for the orders book: orders.py)
@@ -3738,8 +3749,8 @@ class Game:
         mv = _medevac_line(self)
         if mv:
             text = mv
-        if self.__dict__.get("ship_ashore"):
-            ctx = self.ship_ashore
+        ctx = self.__dict__.get("ship_ashore")
+        if ctx:
             left = ctx["back_by"] - self.turn
             from .orders import left_words
             text = (f"Ashore on liberty from {ctx['ship_name']}. Back aboard by 0500 "
@@ -3900,7 +3911,7 @@ class Game:
                 guard += 1
                 try:
                     cost = AI.soldier_act(self, a)
-                except Exception as e:     # never let one soldier crash the war
+                except Exception:     # never let one soldier crash the war
                     cost = 100
                     if os.environ.get("FOW_DEBUG"):
                         raise
@@ -4564,9 +4575,10 @@ class Game:
         if "domain" not in g.__dict__:
             g.domain, g.skysea = "land", None
         ss_ = g.__dict__.get("skysea") or (g.__dict__.get("ship_ashore") or {}).get("skysea")
-        if g.__dict__.get("skysea") is not None and g.__dict__.get("domain") == "aboard" and \
-                g.skysea.station in ("bridge", "captain", "plot"):
-            g.skysea.station = "deck"                # (saved at the plot: back on deck, the captain has her)
+        g_ss = g.__dict__.get("skysea")
+        if g_ss is not None and g.__dict__.get("domain") == "aboard" and \
+                g_ss.station in ("bridge", "captain", "plot"):
+            g_ss.station = "deck"                # (saved at the plot: back on deck, the captain has her)
         if ss_ is not None:
             from .skysea import Plane, Ship
             Plane._next = max([pl.id for pl in ss_.planes] + [0]) + 1

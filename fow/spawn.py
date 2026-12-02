@@ -5,7 +5,6 @@ import math
 from collections import Counter
 
 import numpy as np
-import tcod
 
 from . import tiles as T
 from .ai import Order, Squad, assign_positions
@@ -609,18 +608,19 @@ def vehicle_spot(game, x, y, vt, radius=10, facing=0):
                 for dx in range(-r, r + 1):
                     for dy in range(-r, r + 1):
                         if max(abs(dx), abs(dy)) == r and fits(x + dx, y + dy, f):
-                            vehicle_spot.last_facing = f
+                            _last_vehicle_facing[0] = f
                             return (x + dx, y + dy)
     return None
 
 
-vehicle_spot.last_facing = None
+_last_vehicle_facing: list[int | None] = [None]
 
 
 def spot_and_facing(game, x, y, vt, radius=10, facing=0):
-    vehicle_spot.last_facing = None
+    _last_vehicle_facing[0] = None
     p = vehicle_spot(game, x, y, vt, radius, facing)
-    f = vehicle_spot.last_facing if vehicle_spot.last_facing is not None else facing
+    lf = _last_vehicle_facing[0]
+    f = lf if lf is not None else facing
     return p, f
 
 
@@ -686,7 +686,7 @@ def populate(game, sector, att_side, att_edge):
     rng = game.rng
     m = game.map
     positions = getattr(m, "gen_positions", []) or []
-    def_side = other_side(att_side) if att_side else None
+    other_side(att_side) if att_side else None
     special = game.theatre.get("special", set())
     for side in SIDES:
         units = sector.units[side]
@@ -1258,7 +1258,6 @@ def create_player(game, nation: str, role: str | None = None) -> tuple[Actor, li
     mine = [sq for sq in game.squads if sq.side == side and sq.members]
     ours = [sq for sq in mine if getattr(sq, "nation", None) == nation]
     mine = ours or mine                              # (a US soldier in a US section, not a British one)
-    placed = False
     if role == "artilleryman":
         # a number on a gun: the layer, who sets the sights and pulls the lanyard
         v = rng.choice(my_guns)
@@ -1271,7 +1270,6 @@ def create_player(game, nation: str, role: str | None = None) -> tuple[Actor, li
         p.squad = sq
         sq.members.append(p)
         p.x, p.y = v.x, v.y
-        placed = True
         name = sq.name.split(", gun")[0]
         notes.append(f"You're the layer on a {v.vt.name} of {name}. When a fire mission comes down, your orders say "
                      f"where: Enter lays the gun and fires it. (e: seats and getting out)")
@@ -1291,7 +1289,6 @@ def create_player(game, nation: str, role: str | None = None) -> tuple[Actor, li
         sq.leader = p
         sq.player_led = True
         p.x, p.y = v.x, v.y
-        placed = True
         notes.append(f"You command a {v.vt.name}. Your crew drive and fight it on your word. "
                      f"(e to change seats)")
     else:
@@ -1345,7 +1342,6 @@ def create_player(game, nation: str, role: str | None = None) -> tuple[Actor, li
                 place(game, p, anc[0], anc[1])
             sq.members.append(p)
         p.squad = sq
-        placed = True
         for m in sq.members:
             m.unit = p.unit
         if role in ("squad_leader", "officer", "platoon_sergeant", "first_sergeant", "sergeant_major") or \

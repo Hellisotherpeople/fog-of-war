@@ -11,7 +11,6 @@ camera and described as the man would describe them: the light, the ground, the 
 from __future__ import annotations
 
 import html
-import math
 import os
 import textwrap
 
@@ -114,7 +113,7 @@ def promise(game, text: str) -> None:
 
 def _svg_route(game) -> str:
     """Build a self-contained inline SVG campaign route map from trail, marks, and diary events."""
-    trail = list(game.__dict__.get("run_trail") or ())
+    trail: list[tuple[int, int, int, str]] = list(game.__dict__.get("run_trail") or ())
     pos = _world_xy(game)
     if pos is not None and (not trail or (trail[-1][0], trail[-1][1]) != pos):
         trail.append((pos[0], pos[1], int(game.turn), game.sector.name if game.sector else "the field"))

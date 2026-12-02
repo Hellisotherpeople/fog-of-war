@@ -110,7 +110,7 @@ def tick(game):
             # it's quiet: needs.py)
             for key, tool in (("hunger", "ration"), ("thirst", "canteen")):
                 if need[key] > 55:
-                    item = a.find(lambda i: i.t.tool == tool and i.uses > 0)
+                    item = a.find(lambda i, _tool=tool: i.t.tool == _tool and i.uses > 0)
                     if item:
                         if tool == "canteen":
                             a.consume_use(item)

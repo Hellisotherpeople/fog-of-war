@@ -113,7 +113,7 @@ def spot(gen, w, h, margin=2, depth=(0.25, 0.92), tries=80, where=None, dense_ok
             d = gen.depth_coord(x0 + w / 2, y0 + h / 2)
             if not depth[0] <= d <= depth[1]:
                 continue
-        if roads_ok:
+        if roads_ok and roadish is not None:
             sl = (slice(x0 - margin, x0 + w + margin), slice(y0 - margin, y0 + h + margin))
             if (gen.protected[sl] & ~roadish[sl]).any():
                 continue
@@ -186,7 +186,7 @@ def ring(gen, x0, y0, w, h, key, gate=None, gaps=0.0, gate_w=1):
                 put(gen, x, y, key)
     for y in range(y0 + 1, y0 + h - 1):
         for x in (x0, x0 + w - 1):
-            if gx is not None and gate in ("E", "W") and x == gx and abs(y - gy) < gate_w:
+            if gx is not None and gy is not None and gate in ("E", "W") and x == gx and abs(y - gy) < gate_w:
                 continue
             if r.random() >= gaps:
                 put(gen, x, y, key)
@@ -1068,7 +1068,6 @@ def historical(gen, site):
     if at is None:
         return False
     x0, y0 = at
-    t = gen.m.t
     ground_key = "rubble_light" if kind in ("burnt_village", "great_ruin", "ruin_marker") else ground(gen)
     clear(gen, x0, y0, 26, 18, ground_key)
     mx, my = x0 + 13, y0 + 9
@@ -1127,7 +1126,7 @@ def place(gen):
         r = gen.rng
         from .data.history import SITES
         for site in SITES.get(gen.spec.get("theatre") or "", ()):
-            if r.random() < min(0.9, site["weight"] * 0.3) and historical(gen, site):
+            if r.random() < min(0.9, float(site["weight"]) * 0.3) and historical(gen, site):
                 break
         from . import varia
         if r.random() < 0.16 + min(0.2, gen.k * 0.05):
@@ -1260,7 +1259,7 @@ def poplars(gen):
     if not gen.roads:
         return
     t = gen.m.t
-    rd = max(gen.roads, key=len)
+    rd: list[tuple[int, int]] = max(gen.roads, key=len)
     if len(rd) < 50:
         return
     r = gen.rng

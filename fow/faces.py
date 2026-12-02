@@ -916,14 +916,15 @@ def _hat(A, hat, nat, cran, fw, jw, cw, y_top, yr, y_chin, yj, y_eye, medic):
             A.line(geo, tuple(colour) + (255,), width)
         elif kind == "dot":
             A.ell(geo[0], geo[1], geo[2], geo[2], tuple(colour) + (255,))
-        else:
-            x, y, r = geo
-            pts = []
-            for i in range(10):
-                a = -math.pi / 2 + i * math.pi / 5
-                rr = r if i % 2 == 0 else r * 0.42
-                pts.append((x + math.cos(a) * rr, y + math.sin(a) * rr))
-            A.poly(pts, tuple(colour) + (255,))
+        elif isinstance(geo, tuple) and len(geo) >= 3:
+            x, y, r = geo[0], geo[1], geo[2]
+            if isinstance(x, (int, float)) and isinstance(y, (int, float)) and isinstance(r, (int, float)):
+                pts = []
+                for i in range(10):
+                    a = -math.pi / 2 + i * math.pi / 5
+                    rr = r if i % 2 == 0 else r * 0.42
+                    pts.append((x + math.cos(a) * rr, y + math.sin(a) * rr))
+                A.poly(pts, tuple(colour) + (255,))
     if medic and hat in ("m1", "brodie", "stahlhelm", "ssh40", "adrian", "type90", "it"):
         A.ell(0.0, yr - 0.08, 0.038, 0.038, WHITE)
         A.poly([(-0.01, yr - 0.108), (0.01, yr - 0.108), (0.01, yr - 0.052), (-0.01, yr - 0.052)], CROSS)

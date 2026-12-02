@@ -26,7 +26,17 @@ from __future__ import annotations
 import math
 import random
 import zlib
-from typing import Literal
+from typing import Literal, TypedDict, cast
+
+
+class GiftDict(TypedDict):
+    talent: float
+    eye: float
+    head: float
+    nerve: float
+    kind: str | None
+    flaw: str | None
+    train: float
 
 SkillKey = Literal[
     "construction", "marksmanship", "gunnery", "stealth", "observation",
@@ -46,7 +56,7 @@ DeedKey = Literal[
 ]
 _SKILL_ALIAS: dict[str, SkillKey] = {"observe": "observation", "fieldcraft": "stealth"}
 
-SKILLS = {
+SKILLS: dict[SkillKey, tuple[str, str]] = {
     "construction": ("Field engineering", "Digging, surveying, building cover and organizing work parties."),
     "marksmanship": ("Marksmanship", "Rifles, pistols and machine guns: how steady the aim, how fast it's built."),
     "gunnery": ("Gunnery", "Tank and field guns, mortars: laying, ranging, the next round on target."),
@@ -345,7 +355,7 @@ def learn(game, a, deed: DeedKey, weight: float = 1.0) -> float:
     w = max(0.0, weight) / math.sqrt(d[1]) * (1.0 if d[1] <= 12 else 0.08)
     total = 0.0
     for k, units in spec:
-        total += use(game, a, k, units * w, deed)
+        total += use(game, a, cast(SkillKey, k), units * w, deed)
     e["log"][deed] = e["log"].get(deed, 0) + 1
     if deed in STRAIN:
         _strain(e, t, STRAIN[deed])
@@ -531,7 +541,7 @@ def is_leader(a) -> bool:
     return getattr(a, "role", "") in NCO_ROLES or getattr(a, "rank", 0) >= 3
 
 
-def endow(a) -> dict:
+def endow(a) -> GiftDict:
     """What he was born with and how long he's been in, once, kept on him as a.gift.
 
     Seeded from the man himself, not from the battle's dice: making an army must not change what the
@@ -552,8 +562,9 @@ def endow(a) -> dict:
     head = rng.gauss(0.0, 1.0)                     # the head for it: reading ground and men
     nerve = rng.gauss(0.0, 1.0)
     u_tail, u_flaw, u_a, u_b = rng.random(), rng.random(), rng.random(), rng.random()
-    g = d["gift"] = dict(talent=round(talent, 2), eye=round(eye, 2), head=round(head, 2), nerve=round(nerve, 2),
-                         kind=None, flaw=None, train=0.0)
+    g: GiftDict = {"talent": round(talent, 2), "eye": round(eye, 2), "head": round(head, 2),
+                   "nerve": round(nerve, 2), "kind": None, "flaw": None, "train": 0.0}
+    d["gift"] = g
     if s is None or a.is_player:
         return g                                   # (a save from before skills; and the player is who he makes himself)
     rank = getattr(a, "rank", 0)
@@ -629,7 +640,7 @@ def endow(a) -> dict:
     return g
 
 
-def gift(a) -> dict:
+def gift(a) -> GiftDict:
     g = a.__dict__.get("gift")
     return g if g is not None else endow(a)
 
@@ -769,7 +780,8 @@ def worn(a) -> list:
 def effective(a, ability: AbilityKey) -> float:
     """How good he is at this, now: 0 (useless) to 10.  The one question every system asks."""
     if not hasattr(a, "body"):
-        return level(a, ability if ability in SKILLS else "gunnery")     # (a vehicle: its crew's gunnery)
+        sk: SkillKey = cast(SkillKey, ability) if ability in SKILLS else "gunnery"
+        return level(a, sk)     # (a vehicle: its crew's gunnery)
     st = _state(a)
     v = st[6].get(ability)
     if v is not None:
@@ -779,11 +791,12 @@ def effective(a, ability: AbilityKey) -> float:
     else:
         spec = ABILITIES.get(ability)
         if spec is None:
-            ch, base = SKILL_CHANNEL.get(ability, "mind"), level(a, ability)
+            ch = SKILL_CHANNEL.get(ability, "mind")
+            base = level(a, cast(SkillKey, ability)) if ability in SKILLS else 3.0
         else:
             ch, base = spec[0], 0.0
             for k, w in spec[1]:
-                base += w * (training(a) if k == "_training" else level(a, k))
+                base += w * (training(a) if k == "_training" else level(a, cast(SkillKey, k)))
             if ability == "judgement":
                 base += 0.6 * (a.__dict__.get("gift") or {}).get("head", 0.0)
         v = max(0.0, min(10.0, base * (st[1] if ch == "body" else st[2])))
@@ -799,8 +812,8 @@ def natural(a, ability: AbilityKey) -> float:
         return _nerve_base(a, gift(a))
     spec = ABILITIES.get(ability)
     if spec is None:
-        return level(a, ability)
-    base = sum(w * (training(a) if k == "_training" else level(a, k)) for k, w in spec[1])
+        return level(a, cast(SkillKey, ability)) if ability in SKILLS else 3.0
+    base = sum(w * (training(a) if k == "_training" else level(a, cast(SkillKey, k))) for k, w in spec[1])
     if ability == "judgement":
         base += 0.6 * gift(a).get("head", 0.0)
     return max(0.0, min(10.0, base))

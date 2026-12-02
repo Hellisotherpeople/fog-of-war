@@ -219,10 +219,11 @@ def ship_plan(cls, width) -> list[str]:
     """Her hull from above, bow to the right, to the scale of the biggest hull in the yard."""
     from .shipyard import SPEC, half_beam, spec
     sp = spec(cls)
-    L, B = sp["L"], sp["B"]
-    k = max(s["L"] for s in SPEC.values()) / float(max(8, width))        # tiles to a column
+    L = sp["L"] if isinstance(sp["L"], int) else 10
+    B = sp["B"] if isinstance(sp["B"], int) else 4
+    k = max(s["L"] for s in SPEC.values() if isinstance(s["L"], int)) / float(max(8, width))        # tiles to a column
     cols = max(3, int(L / k + 0.5))
-    half = max(1, int(max(s["B"] for s in SPEC.values()) / (2 * k) + 0.999))   # half-rows either side
+    half = max(1, int(max(s["B"] for s in SPEC.values() if isinstance(s["B"], int)) / (2 * k) + 0.999))   # half-rows either side
     rows = []
     for r in range(-half, half, 2):
         line = ""

@@ -202,7 +202,7 @@ def allocate(game, kind, squad=None):
         p.ai['hq_equipment'] = True
         text = 'HQ authorizes 120 requisition credit and signals/observation kit for your duty. Draw available equipment at a quartermaster.'
     elif kind == 'support':
-        if squad not in support_units(game):
+        if squad is None or squad not in support_units(game):
             game.msg('That unit is no longer available for attachment.', 'info')
             return False
         from .ai import Order

@@ -121,7 +121,7 @@ def update(game):
     th = game.theatre
     arty = th["arty"].get(enemy, 0.5)
     air = th["air"].get(enemy, 0.5)
-    armor = th["armor"].get(enemy, 0.3)
+    th["armor"].get(enemy, 0.3)
     edge, nb = _enemy_edge(game, enemy)
     from .strategic import power
     nb_power = power(nb.units[enemy]) if nb is not None else 0.0
@@ -305,7 +305,7 @@ def fire(game, ev, side, enemy, edge, nb):
     if ev == "naval":
         sea = game.strategic
         s = game.sector
-        e = s.sea_edge or next((d for d, (dx, dy) in (("N", (0, -1)), ("S", (0, 1)), ("E", (1, 0)), ("W", (-1, 0)))
+        s.sea_edge or next((d for d, (dx, dy) in (("N", (0, -1)), ("S", (0, 1)), ("E", (1, 0)), ("W", (-1, 0)))
                                 if (n := sea.at(s.x + dx, s.y + dy)) is not None and n.biome == "sea"), None)
         tx, ty = _friendly_spot(game, side)
         if game.support.barrage(enemy, tx, ty, 12, rng.randint(12, 30), delay=rng.randint(20, 60), naval=True):

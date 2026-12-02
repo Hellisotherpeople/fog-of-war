@@ -10,7 +10,24 @@ nerve).  Elite parachute, commando and SS formations are in special.py.
 """
 from __future__ import annotations
 
-NOTABLE = {
+from typing import NotRequired, TypedDict
+
+
+class NotableSpec(TypedDict):
+    nation: str
+    div: str
+    nick: str
+    theatres: list[str]
+    desc: str
+    regiments: list[str] | None
+    veteran: NotRequired[bool]
+    div_as: NotRequired[str]
+    div_by: NotRequired[dict[str, str]]
+    regiments_by: NotRequired[dict[str, list[str]]]
+    service: NotRequired[str]
+
+
+NOTABLE: dict[str, NotableSpec] = {
     # ================================================================== the United States
     "us_1id": dict(nation="usa", div="1st Infantry Division", nick="The Big Red One",
                    theatres=["tunisia43", "sicily43", "omaha44"], veteran=True,

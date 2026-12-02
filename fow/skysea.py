@@ -89,6 +89,27 @@ def compass(h):
 
 # ====================================================================== the things in it
 
+from typing import TypedDict
+
+
+class PlaneHP(TypedDict):
+    engine: list[float]
+    wing_l: float
+    wing_r: float
+    tail: float
+    cockpit: float
+    fuel: float
+
+
+class FlakSite(TypedDict):
+    x: float
+    y: float
+    r: float
+    heavy: int
+    light: int
+    side: str
+
+
 class Plane:
     _next = 1
 
@@ -106,8 +127,8 @@ class Plane:
         self.kmh = kmh if kmh is not None else f["kmh"] * 0.8
         self.throttle = 0.85
         self.pitch = 0
-        self.hp = dict(engine=[100.0] * f["engines"], wing_l=100.0, wing_r=100.0, tail=100.0, cockpit=100.0,
-                       fuel=100.0)
+        self.hp: PlaneHP = dict(engine=[100.0] * f["engines"], wing_l=100.0, wing_r=100.0, tail=100.0, cockpit=100.0,
+                                fuel=100.0)
         self.fire = 0
         self.fuel = 100.0
         self.ammo = 300 * max(1, len(at.guns))
@@ -210,7 +231,7 @@ class SkySea:
         self.shells = []          # dict(x, y, eta, dmg, pen, side, src, target, plunge)
         self.ground = []          # ground targets: dict(kind, x, y, hp, side, name, sector, dead, vx, vy)
         self.effects = []         # dict(kind, x, y, t)
-        self.flak = []            # dict(x, y, r, heavy, light, side)
+        self.flak: list[FlakSite] = []            # dict(x, y, r, heavy, light, side)
         self.t = 0.0
         self.cx, self.cy = cx, cy
         self.mission = None
@@ -220,7 +241,7 @@ class SkySea:
         self.target = None        # the player's chosen target id (plane, ship or ground)
         self.last_strategic = 0.0
         self.contacts = set()     # ids the player's side can see
-        self.over = None          # how it ended, for the UI
+        self.over: str | tuple[object, ...] | None = None          # how it ended, for the UI
         self.chute = None         # (x, y, alt) while hanging under a parachute
         self.raft = None          # (x, y) adrift
         self.news = []
@@ -1050,7 +1071,7 @@ class SkySea:
         if s.ai.get("holding_for_replenishment"):
             s.order_kn = 0.
             return
-        rng = self.rng()
+        self.rng()
         role = s.ai.get("role", "line")
         ldr = self.entity(-s.ai["leader"]) if s.ai.get("leader") else None
         if s.ai.get("leader") and (ldr is None or not ldr.alive):
@@ -1258,7 +1279,7 @@ class SkySea:
 
     def _ship_guns(self, s: Ship):
         """Main battery at the chosen target; secondaries at whatever is close."""
-        rng = self.rng()
+        self.rng()
         if s.cls == "ss" and s.depth > 0:
             return
         if s.player and self.station in ("main battery", "gunnery") and not s.ai.get("auto_fire"):

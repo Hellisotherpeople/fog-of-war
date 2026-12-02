@@ -34,7 +34,7 @@ def prepare(game, ms):
     if ms.get('kind') != 'raid' and not (ms.get('kind') == 'agent' and ms.get('task') == 'sabotage'):
         return None
     ox, oy = origin(game)
-    plan = dict(tiles=[], vehicles=[], need=0, lost_before=0, label='briefed equipment')
+    plan: dict[str, object] = dict(tiles=[], vehicles=[], need=0, lost_before=0, label='briefed equipment')
     if ms.get('target') == 'rail':
         x, y = ms['tx'], ms['ty']
         positions = ms.get('rail_tiles')
@@ -69,7 +69,9 @@ def prepare(game, ms):
             plan.update(need=len(guns) if ms['kind'] == 'raid' else min(1, len(guns)), label='guns',
                         capture_counts=ms['kind'] == 'raid')
             plan.pop('disable_hq', None)
-        plan.update(site_world=(rec['x']+ox, rec['y']+oy), kind=rec['kind'], side=rec.get('side'))
+        plan["site_world"] = (rec['x'] + ox, rec['y'] + oy)
+        plan["kind"] = rec['kind']
+        plan["side"] = rec.get('side')
     ms['demolition'] = plan
     return plan
 

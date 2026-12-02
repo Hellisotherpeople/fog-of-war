@@ -4,6 +4,10 @@ from __future__ import annotations
 from .constants import cap
 
 import math
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .entities import Actor
 
 import tcod
 
@@ -1425,7 +1429,7 @@ def evaluate_ride_invite(game, caller, v, a) -> tuple[bool, str]:
     # Holding ground already reached: stay in the foxholes unless commanded or wounded/retreating
     holding = sq is not None and sq.order.kind in ("defend", "hold", "dig", "ambush") and \
         (sq.arrived or (sq_dest is not None and dist_obj <= 12))
-    if holding and not sub and sq is not v.squad and not (sq.state in ("retreat", "rout")):
+    if holding and not sub and sq is not v.squad and sq.state not in ("retreat", "rout"):
         return False, "holding_ground"
     # Direction check: is the vehicle heading roughly the same way as the soldier's objective?
     v_dest = _vehicle_heading_target(game, v)
@@ -1497,7 +1501,9 @@ def invite_riders(game, caller, v, *, radius=16, actor=None) -> dict:
     """Yell 'Hop on!' from or beside a friendly vehicle — nearby men decide intelligently whether to climb on.
     Returns dict(boarded, coming, accepted, declined)."""
     from .maintenance import riders_capacity
-    out = dict(boarded=0, coming=0, accepted=[], declined=[])
+    accepted: list[Actor] = []
+    declined: list[tuple[Actor, str]] = []
+    out: dict[str, Any] = dict(boarded=0, coming=0, accepted=accepted, declined=declined)
     if v.dead or v.side != caller.side:
         return out
     slots = max(0, riders_capacity(v) - len(v.passengers))

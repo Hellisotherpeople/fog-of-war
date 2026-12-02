@@ -601,7 +601,7 @@ def setup_player(game, sid, notes):
                 for a in sq.members:
                     if a is not p and rng.random() < 0.3:
                         a.body.damage(rng, rng.choice(("l_leg", "r_arm", "torso")), rng.uniform(8, 22), "fragment")
-        e_edge = game.home_edge(enemy)
+        game.home_edge(enemy)
         for e in [x for x in ("N", "S", "E", "W") if x != home][:2]:
             game.schedule_wave(enemy, Counter({"inf": rng.randint(3, 5), "mg": 1}), e, delay=rng.randint(200, 600))
         if sid == "encircled":
@@ -711,11 +711,14 @@ def setup_player(game, sid, notes):
         authority = 13 if game.mission["kind"] == "agent" else \
             12 if sid in ("rearguard", "defence", "assault", "armour", "crossing", "counterattack",
                           "village_fight", "mine_sweep") else 10
-        game.mission.setdefault("authority", min(18, max(authority, p.rank + 1)))
-        from .mission_evidence import prepare
-        prepare(game, game.mission)
-        if sid == "tank_hunt" and not game.mission["armour_targets"]:
-            game.mission.update(stage="failed", text="No enemy armour has been found on this ground; the hunt is off.")
+        ms: dict[str, object] | None = game.__dict__.get("mission")
+        if ms is not None:
+            if "authority" not in ms:
+                ms["authority"] = min(18, max(authority, p.rank + 1))
+            from .mission_evidence import prepare
+            prepare(game, ms)
+            if sid == "tank_hunt" and not ms["armour_targets"]:
+                ms.update(stage="failed", text="No enemy armour has been found on this ground; the hunt is off.")
 
 
 def _encircled_pocket(game, home):
@@ -804,7 +807,7 @@ def _far_edge(game, rec):
         return "S"
     x, y = rec["x"], rec["y"]
     d = {"W": x, "E": m.w - x, "N": y, "S": m.h - y}
-    return max(d, key=d.get)
+    return max(d, key=lambda k: d[k])
 
 
 def _where(game, rec):
@@ -1014,7 +1017,7 @@ def _spawn_convoy(game, ms):
     m = game.map
     enemy = other_side(game.player.side)
     nat = pick_nation(game, enemy)
-    roads = getattr(m, "roads", None) or []
+    getattr(m, "roads", None) or []
     e0, e1 = rng.choice([("W", "E"), ("E", "W"), ("N", "S"), ("S", "N")])
     from .spawn import arrival_point
     ids = []
@@ -1128,7 +1131,7 @@ def mission_point(game):
                 return w["point"]
         i = sq.order.obj if sq is not None else None
         chosen = m.objectives[i] if i is not None and 0 <= i < len(m.objectives) else None
-        ob = chosen if chosen in objs else min(objs, key=lambda o: abs(o.x - p.x) + abs(o.y - p.y))
+        ob = chosen if (chosen is not None and chosen in objs) else min(objs, key=lambda o: abs(o.x - p.x) + abs(o.y - p.y))
         landscape = game.__dict__.get('landscape')
         world = ob.__dict__.get('_world_pos')
         point = (world[0]-landscape.origin[0],world[1]-landscape.origin[1]) if landscape and world else ob.pos
@@ -1333,7 +1336,6 @@ def take_approach(game, i):
     m.visible[x, y] = True
     if hasattr(m, "update_see"):
         m.update_see()
-    old = (p.x, p.y)
     from .spawn import place
     game.remove_actor(p)
     place(game, p, x, y, 2)
@@ -1355,7 +1357,6 @@ def take_approach(game, i):
 def briefing_help(game) -> list:
     """What a section is told before it stands to: where the aid is, which way is back, and the ways up."""
     p = game.player
-    m = game.map
     if game.scenario == "drill" or p.squad is None:
         return []
     from .medical import aid_posts

@@ -178,8 +178,11 @@ def board_ship(game, ship, role_station=None):
         game.soldier_at, game.soldier_at_z, game.vehicle_at = d.soldier_at, d.soldier_at_z, d.vehicle_at
         SB.populate(game, ship, d, "III")
     # and you
-    start = game.aboard["watch_station"] or game.aboard["battle_station"]
-    dname, sx, sy = start[0], start[1], start[2]
+    ab = game.aboard
+    assert ab is not None
+    start = ab["watch_station"] or ab["battle_station"]
+    assert isinstance(start, tuple)
+    dname, sx, sy = str(start[0]), int(start[1]), int(start[2])
     _load(game, dname)
     if p in game.actors:
         game.remove_actor(p)
@@ -877,8 +880,21 @@ def fire_aa(game, p, v, ac):
     return 100
 
 
+from typing import NotRequired, TypedDict
+
+
+class PlaneSpec(TypedDict):
+    L: int
+    stations: list[tuple[str, float, int]]
+    bay: NotRequired[tuple[float, float]]
+    hatches: list[float]
+    wing: tuple[float, float]
+    engines: int
+    span: int
+
+
 # ====================================================================== aboard an aircraft
-PLANE = {
+PLANE: dict[str, PlaneSpec] = {
     "heavybomber": dict(L=34, stations=[("nose gunner", 0.98, 0), ("bombardier", 0.95, 0), ("navigator", 0.9, -1),
                                          ("pilot", 0.84, -1), ("copilot", 0.84, 1), ("top turret", 0.78, 0),
                                          ("radio", 0.6, 0), ("ball turret", 0.44, 0), ("left waist", 0.34, -1),
@@ -938,21 +954,25 @@ def build_plane(plane, rng):
         cells.append((x, cy))
     m.t[x0 - 1, cy] = T.ID["fuselage"]
     m.t[x0 + L, cy] = T.ID["fuselage"] if pl["engines"] > 1 else m.t[x0 + L, cy]
-    meta = dict(kind="plane", x0=x0, L=L, cy=cy, stations={}, links={}, hull=cells, mounts=[], rooms={},
-                below=(0, 0, 0, 0), H1=H)
-    for a, b in [pl.get("bay")] if pl.get("bay") else []:
+    stations: dict[str, tuple[int, int]] = {}
+    rooms: dict[str, list[tuple[int, int]]] = {}
+    meta: dict[str, object] = dict(kind="plane", x0=x0, L=L, cy=cy, stations=stations, links={}, hull=cells,
+                                   mounts=[], rooms=rooms, below=(0, 0, 0, 0), H1=H)
+    bay = pl.get("bay")
+    if bay is not None:
+        a, b = bay
         for x in range(x0 + int(a * L), x0 + int(b * L)):
             m.t[x, cy] = T.ID["catwalk"]
     for name, fr, side in pl["stations"]:
         x = x0 + int(fr * (L - 1))
         y = cy + side
         m.t[x, y] = T.ID["station"]
-        meta["stations"][name] = (x, y)
+        stations[name] = (x, y)
     for fr in pl["hatches"]:
         x = x0 + int(fr * (L - 1))
         m.t[x, cy] = T.ID["hatch_exit"]
-        meta["stations"].setdefault("hatch", (x, cy))
-        meta["rooms"].setdefault("hatches", []).append((x, cy))
+        stations.setdefault("hatch", (x, cy))
+        rooms.setdefault("hatches", []).append((x, cy))
     m.init_hp()
     m.refresh()
     return m, meta

@@ -527,7 +527,7 @@ def deck_island(d, fr, ship, rng, below):
     m.t[:, :] = T.ID["sea_below"]
     for (x, y) in below.cells:
         m.t[x, y] = T.ID["deck_below"]
-    cy = int(round(fr.cy))
+    int(round(fr.cy))
     bot = max(y for (_, y) in below.cells) - 1
     xc = fr.at(0.56 if fr.cls == "cv" else 0.62)
     ln = 16 if fr.cls == "cv" else 10

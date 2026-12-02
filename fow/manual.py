@@ -8,7 +8,19 @@ Nothing here is a tutorial prompt.  A page only appears if the ground has alread
 """
 from __future__ import annotations
 
-PAGES = {
+from typing import TypedDict
+
+
+class ManualPage(TypedDict):
+    title: str
+    unlock: str
+    lines: list[str]
+    do: str
+    dont: str
+    art: list[str]
+
+
+PAGES: dict[str, ManualPage] = {
     "cover": dict(title="Cover and the ground", unlock="always",
                   lines=["A ditch is worth more than a good rifle. Get into the ground, or behind it.",
                          "Stay below the top of what's in front of you. A helmet over the parapet is a target.",

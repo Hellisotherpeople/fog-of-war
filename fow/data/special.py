@@ -14,7 +14,32 @@ Doctrine flags:
 """
 from __future__ import annotations
 
-SPECIAL = {
+from typing import NotRequired, TypedDict
+
+
+class SpecialSpec(TypedDict):
+    name: str
+    nations: list[str]
+    years: tuple[float, float]
+    theatres: list[str] | None
+    ai: float
+    role: str
+    weapons: list[str]
+    kit: dict[str, int]
+    traits: list[str]
+    skill: int
+    morale: int
+    scenario: str | None
+    unit: str
+    flags: list[str]
+    desc: str
+    aircraft: NotRequired[str]
+    k_max: NotRequired[int]
+    renamed: NotRequired[list[tuple[float, str]]]
+    service: NotRequired[str]
+
+
+SPECIAL: dict[str, SpecialSpec] = {
     # ---------------------------------------------------------------- the Allies
     "sas": dict(name="Special Air Service", nations=["uk"], years=(1941.5, 1946), theatres=None, ai=0.004,
                 role="commando", weapons=["sten", "thompson_m1a1", "thompson_1928", "lee_no4"],

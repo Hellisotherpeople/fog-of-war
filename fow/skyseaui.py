@@ -32,6 +32,8 @@ BIOME_COL = {"sea": ((30, 60, 120), (12, 28, 70), "~"), "farmland": ((150, 160, 
 
 
 class SkySeaState:
+    aboard: bool = False
+
     def __init__(self, app, game, play):
         self.app = app
         self.game = game
@@ -195,7 +197,8 @@ class SkySeaState:
             put(ss.raft[0], ss.raft[1], "o", (255, 200, 80))
         # mission marker
         m = ss.mission or {}
-        tp = m.get("target_pt") or (m.get("shore")[:2] if m.get("shore") else None)
+        shore = m.get("shore")
+        tp = m.get("target_pt") or (shore[:2] if shore else None)
         if tp and m.get("stage") not in ("done",):
             i, j = self._world_cell(tp[0], tp[1], ex, ey)
             if 0 <= i < VIEW_W and 0 <= j < VIEW_H:
@@ -789,10 +792,10 @@ class SkySeaState:
                 if v == "follow":
                     s.ai.update(role="line", leader=ship.id, offset=(0, 2 + 2 * i))
                     n += 1
-                elif v == "engage":
+                elif v == "engage" and tgt is not None:
                     s.target = tgt.id
                     n += 1
-                elif v == "torps" and s.cls in ("dd", "pt"):
+                elif v == "torps" and s.cls in ("dd", "pt") and tgt is not None:
                     s.ai.update(role="strike", leader=None, wp=(tgt.x, tgt.y))
                     s.target = tgt.id
                     n += 1

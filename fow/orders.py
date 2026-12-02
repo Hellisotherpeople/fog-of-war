@@ -382,21 +382,22 @@ def book(game) -> list:
     from .contacts import entries as contact_entries
     out.extend(contact_entries(game))
     # the men who command you, in the field
-    for t in (duty._tasks() if duty is not None else []):
-        r = REWARD.get(t["kind"], 2)
-        how = "shouted" if t["kind"] in ("down", "help", "fire", "come", "gun", "ammo") else "told you"
-        returning = (t["kind"] == "scout" and t.get("leg") == "back") or \
-            (t["kind"] == "fetch" and p.ai.get("resupplied_turn", -1) >= t["issued"])
-        text = f"Report back to {t['by_name']} with what you brought back." if returning else duty.told(game, t)
-        out.append(dict(key=f"duty:{t.get('uid')}", uid=t.get("uid"),
-                        who=f"{t['by_name']}" + (f", {t['by_role'].lower()}" if t.get("by_role") else ""),
-                        how=how, text=text + (" (Deadline paused: " + t['compliance'] + ".)" if t.get('compliance') else ""),
-                        issued=t["issued"], due=t["deadline"],
-                        reward=_of(duty._actor(game, t["by"]), ("his trust" if r < 3 else "his trust, and a line in your record") +
-                                   f" ({PRAISE.get(nat, 'he will remember it')})"),
-                        penalty=f"a strike against you: {sanction(t.get('by_nation', nat), next_level, p.rank)}",
-                        urgent=t["kind"] in ("down", "help", "fire", "come"), point=duty.task_point(game, t),
-                        authority=t.get("authority", issuer_rank(game, t)), task=t))
+    if duty is not None:
+        for t in duty._tasks():
+            r = REWARD.get(t["kind"], 2)
+            how = "shouted" if t["kind"] in ("down", "help", "fire", "come", "gun", "ammo") else "told you"
+            returning = (t["kind"] == "scout" and t.get("leg") == "back") or \
+                (t["kind"] == "fetch" and p.ai.get("resupplied_turn", -1) >= t["issued"])
+            text = f"Report back to {t['by_name']} with what you brought back." if returning else duty.told(game, t)
+            out.append(dict(key=f"duty:{t.get('uid')}", uid=t.get("uid"),
+                            who=f"{t['by_name']}" + (f", {t['by_role'].lower()}" if t.get("by_role") else ""),
+                            how=how, text=text + (" (Deadline paused: " + t['compliance'] + ".)" if t.get('compliance') else ""),
+                            issued=t["issued"], due=t["deadline"],
+                            reward=_of(duty._actor(game, t["by"]), ("his trust" if r < 3 else "his trust, and a line in your record") +
+                                       f" ({PRAISE.get(nat, 'he will remember it')})"),
+                            penalty=f"a strike against you: {sanction(t.get('by_nation', nat), next_level, p.rank)}",
+                            urgent=t["kind"] in ("down", "help", "fire", "come"), point=duty.task_point(game, t),
+                            authority=t.get("authority", issuer_rank(game, t)), task=t))
     # a fire mission for your gun or tube
     if game.support is not None and game.map is not None:
         f = game.support.fires

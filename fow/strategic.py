@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import random
 from collections import Counter
+from typing import TYPE_CHECKING, Any, Mapping
 
 import numpy as np
 import tcod
 
 from .constants import ALLIES, AXIS, SIDES, other_side
+
+if TYPE_CHECKING:
+    from .data.theatres import TheatreSpec
 
 UNIT_POWER = {"inf": 1.0, "mg": 0.8, "mortar": 0.6, "at": 0.7, "hq": 0.5, "sniper": 0.4,
               "eng": 0.9, "tank": 4.0, "td": 3.0, "atgun": 1.4, "ht": 1.6}
@@ -38,6 +42,9 @@ def power(units: Counter) -> float:
 
 
 class Sector:
+    civilians: list[dict[str, object]]
+    lang: str
+
     def __init__(self, x, y, biome):
         self.x = x
         self.y = y
@@ -73,7 +80,10 @@ def _partisan_theatres():
 
 
 class Strategic:
-    def __init__(self, theatre: dict, rng: random.Random, year: float, scale: float = 1.0):
+    concentration: dict[str, Any]
+    materialized: set[tuple[int, int]]
+
+    def __init__(self, theatre: TheatreSpec | Mapping[str, Any], rng: random.Random, year: float, scale: float = 1.0):
         self.th = theatre
         self.rng = rng
         self.year = year
@@ -497,18 +507,19 @@ class Strategic:
         """Units reaching a sector.  The player's sector is counted from the map every tick, so there
         they must come as a wave marching in (from the neighbour they left, or from their own rear)."""
         source = (src.x, src.y) if src is not None else getattr(units, 'origin', None)
-        if source is not None and self.__dict__.get('_events') is not None:
-            self._events.append(('world_transfer', source, (dst.x,dst.y), side, units))
+        evs = self.__dict__.get('_events')
+        if source is not None and evs is not None:
+            evs.append(('world_transfer', source, (dst.x,dst.y), side, units))
         if dst is not None and (dst.x, dst.y) in self.__dict__.get("materialized", ()):
             u = Counter({k:v for k,v in units.items() if v > 0})
-            if u and self.__dict__.get("_events") is not None:
-                self._events.append(("tactical_reinforce", (dst.x, dst.y), side, u,
+            if u and evs is not None:
+                evs.append(("tactical_reinforce", (dst.x, dst.y), side, u,
                     self.neighbor_dir(dst, src) if src is not None else None))
             return
         if dst is not None and dst is self.__dict__.get("_psec"):
             u = Counter({k: v for k, v in units.items() if v > 0})
-            if u and self.__dict__.get("_events") is not None:
-                self._events.append(("reinforce", side, u, self.neighbor_dir(dst, src) if src is not None else None))
+            if u and evs is not None:
+                evs.append(("reinforce", side, u, self.neighbor_dir(dst, src) if src is not None else None))
             return
         dst.units[side].update(units)
 
@@ -600,11 +611,11 @@ class Strategic:
             rear = sorted(owned, key=lambda s: -self._front_distance(s, side))
             fronts = [s for s in owned if self.is_front(s, side)]
 
-            def place(kind, cands, n):
+            def place(kind, cands, n, _side=side):
                 cands = [c for c in cands if len(c.installations) < 2]
                 rng.shuffle(cands)
                 for c in cands[:n]:
-                    c.installations.append([kind, side, True])
+                    c.installations.append([kind, _side, True])
 
             depth = max(1, len(rear) // 2)
             place("depot", rear[:depth], rng.randint(1, 2))
@@ -1095,7 +1106,7 @@ class Strategic:
 
     def _detach(self, units: Counter, frac: float) -> Counter:
         out = Counter()
-        out.origin = self.__dict__.get('_unit_owners', {}).get(id(units))
+        out.__dict__["origin"] = self.__dict__.get('_unit_owners', {}).get(id(units))
         for k, n in list(units.items()):
             take = int(n * frac + self.rng.random())
             take = min(take, n)

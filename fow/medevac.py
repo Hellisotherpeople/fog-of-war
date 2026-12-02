@@ -103,7 +103,6 @@ def needs_medical_attention(game) -> bool:
     p = game.player
     if p is None or not p.alive or game.__dict__.get("domain", "land") != "land" or game.map is None:
         return False
-    from . import medical as MED
     b = p.body
     if _hurt(p):
         return True

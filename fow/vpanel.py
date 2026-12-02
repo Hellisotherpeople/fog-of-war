@@ -113,7 +113,7 @@ def report(game, v, width=70) -> list:
             left = d.get("ext", 2)
             out.append((f"FIRE in {where}. Extinguishers left: {left}.", (255, 140, 70)))
         else:
-            out.append((f"The fire has hold of her. The ammunition will go. GET OUT.", (255, 90, 60)))
+            out.append(("The fire has hold of her. The ammunition will go. GET OUT.", (255, 90, 60)))
     lay = L.layout(v.vt)
     # the vehicle, front to the right, as its crew would sketch it
     for row in sketch(v):

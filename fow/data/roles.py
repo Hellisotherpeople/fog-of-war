@@ -2,11 +2,20 @@
 from __future__ import annotations
 
 import random
+from typing import NotRequired, TypedDict
 
 from .items import HELMETS, ITEMS, ammo_id
 from .nations import NATIONS, equip_sources
 
-ROLES = {
+
+class RoleSpec(TypedDict):
+    name: str
+    desc: str
+    command: NotRequired[bool]
+    service: NotRequired[str]
+
+
+ROLES: dict[str, RoleSpec] = {
     "rifleman": dict(name="Rifleman", desc="The backbone of every army."),
     "squad_leader": dict(name="Squad leader", desc="Leads a squad. Your men look to you."),
     "lmg_gunner": dict(name="Machine gunner", desc="Carries the squad's light machine gun."),
@@ -347,7 +356,7 @@ def build_kit(rng: random.Random, nation: str, year: float, role: str, *, para: 
         if at:
             wield = at
             t = ITEMS[at]
-            if t.cat == "at_launcher":
+            if t.cat == "at_launcher" and t.cal:
                 add(ammo_id(t.cal), rng.randint(3, 5))
             elif t.cat == "at_rifle":
                 add_ammo(at, rng.uniform(3, 6))
@@ -461,7 +470,8 @@ def build_kit(rng: random.Random, nation: str, year: float, role: str, *, para: 
             wield = pick(rng, nation, year, ("carbine", "smg", "rifle")) if rng.random() < 0.5 \
                 else pick(rng, nation, year, "pistol")
             add_ammo(wield, rng.uniform(2, 4))
-            if ITEMS.get(wield) is not None and ITEMS[wield].cat != "pistol":
+            w_item = ITEMS.get(wield) if wield else None
+            if w_item is not None and w_item.cat != "pistol":
                 p = pick(rng, nation, year, "pistol")
                 add(p)
                 add_ammo(p, 2)
@@ -654,7 +664,9 @@ def build_kit(rng: random.Random, nation: str, year: float, role: str, *, para: 
         m = pick(rng, nation, year, "mortar")
         if m:
             wield = m
-            add(ammo_id(ITEMS[m].cal), rng.randint(3, 6) if ITEMS[m].cal == "m81" else rng.randint(6, 12))
+            m_cal = ITEMS[m].cal
+            if m_cal:
+                add(ammo_id(m_cal), rng.randint(3, 6) if m_cal == "m81" else rng.randint(6, 12))
             p = pick(rng, nation, year, "pistol")
             add(p)
             add_ammo(p, 2)

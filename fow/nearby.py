@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 
-from .constants import ENEMY_COLOR, FRIEND_COLOR, PANEL_W, SCREEN_H, SCREEN_W, UI_BG, UI_DIM, UI_HI, UI_TEXT
+from .constants import ENEMY_COLOR, FRIEND_COLOR, UI_BG, UI_DIM, UI_HI, UI_TEXT
 from .data.nations import NATIONS
 from .senses import direction_word, player_can_see_actor
 
@@ -181,7 +181,8 @@ def gather(game):
                           thing=thing or next((i for i in pile if i.t.kind != "corpse"), None),
                           group="Here" if d < 1 else "On the ground", names=names, item_colors=item_colors))
     for entry in items:
-        if entry["d"] < 1:
+        ed = entry["d"]
+        if isinstance(ed, (int, float)) and ed < 1:
             entry["right"] = "here"
     items.sort(key=lambda e: (e["d"], e["group"]))
     return {"Soldiers": men, "Items": items}

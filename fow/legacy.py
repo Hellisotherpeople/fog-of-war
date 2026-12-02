@@ -39,8 +39,8 @@ def project(game):
             out.append((f"{mates[1].last_name} will not talk about the war after it. {mates[1].His} son will find the "
                         f"medal in a drawer in 1961 and not know what it was for.", "flat"))
     if st.get("objectives", 0):
-        out.append((f"The ground you took is held until the next push. The maps drawn from it will still "
-                    f"be used in the planning of a battle you will never see.", "good"))
+        out.append(("The ground you took is held until the next push. The maps drawn from it will still "
+                    "be used in the planning of a battle you will never see.", "good"))
     if st.get("batteries_silenced", 0):
         out.append(("The battery you silenced will be traced to a field two miles back, rebuilt, and firing "
                     "again in a week. For one week, some other company's supply road ran quiet.", "mixed"))
@@ -57,7 +57,7 @@ def project(game):
         out.append((line, "mixed"))
     c = game.__dict__.get("camp")
     if c is not None:
-        alive = c.get("prisoners", 0)
+        c.get("prisoners", 0)
         out.append((f"The camp's labour still returns {c.get('labour', 0):.0f} crates' worth to the depots. "
                     f"Most of its prisoners will see 1945; {max(0, c.get('dead', 0))} will not.", "mixed"))
     pol = game.__dict__.get("politics")

@@ -815,7 +815,7 @@ def _register_vehicle_mgs():
         attrs.update({k: v for k, v in over.items() if k != "name"})
         attrs["freq"] = 0
         attrs["nations"] = ()
-        ITEMS[alias] = ItemType(alias, over.get("name", b.name), **attrs)
+        ITEMS[alias] = ItemType(alias, str(over.get("name", b.name)), **attrs)
 
 
 _register_vehicle_mgs()

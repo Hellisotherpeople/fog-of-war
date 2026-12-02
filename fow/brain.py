@@ -125,6 +125,8 @@ class SideBrain:
     # ------------------------------------------------------------ knowledge
     def report(self, e, turn, sound=False, x=None, y=None):
         if sound:
+            if x is None or y is None:
+                return None
             key = -abs(hash((x // 4, y // 4)))
             c = self.contacts.get(key)
             if c is None or c.turn < turn:
@@ -192,7 +194,7 @@ class SideBrain:
     def due(self, turn) -> bool:
         """Time for a refresh: routinely every EVERY turns, sooner when someone new has been seen."""
         since = turn - self.last_update
-        return since >= self.EVERY or (self.__dict__.get("urgent") and since >= self.URGENT)
+        return bool(since >= self.EVERY or (self.__dict__.get("urgent") and since >= self.URGENT))
 
     def update(self, force=False):
         g = self.game
@@ -223,7 +225,9 @@ class SideBrain:
         self.cost = self.base_cost()
         contacts = self.live_contacts()
         self._compute_exposure(contacts)
-        exp_cost = self.cost + np.minimum(40, (self.exposure * 5).astype(np.int32))
+        exp_arr = self.exposure
+        assert exp_arr is not None
+        exp_cost = self.cost + np.minimum(40, (exp_arr * 5).astype(np.int32))
         exp_cost[self.cost == 0] = 0
         self.exp_cost = exp_cost
         # safety and the distance to the enemy: worked out when somebody first asks
@@ -244,7 +248,7 @@ class SideBrain:
         # All observations and age/terrain updates above still run on their original clock.
         same_cost = old_cost is self.cost or (old_cost is not None and np.array_equal(old_cost, self.cost))
         if same_cost:
-            if old_exp is not None and np.array_equal(old_exp, self.exposure):
+            if old_exp is not None and np.array_equal(old_exp, exp_arr):
                 self._safety = old_safety
             if set(old_goals or ()) == set(self._threat_goals or ()):
                 self._threat, self._flee = old_threat, old_flee
@@ -285,7 +289,7 @@ class SideBrain:
     # lazily computed maps (only the men who need them pay for them)
     @property
     def safety(self):
-        if self.__dict__.get("_safety") is None and self.cost is not None and self.exposure is not None:
+        if self.__dict__.get("_safety") is None and self.cost is not None and self.exp_cost is not None and self.exposure is not None:
             safe = (self.cost > 0) & (self.exposure < 0.35)
             self._safety = dijkstra(safe, self.exp_cost) if safe.any() else \
                 np.zeros(self.game.map.t.shape, np.int32)
@@ -297,9 +301,10 @@ class SideBrain:
 
     @property
     def threat_dist(self):
-        if self.__dict__.get("_threat") is None and self.__dict__.get("_threat_goals") and self.cost is not None:
+        tgoals = self._threat_goals
+        if self.__dict__.get("_threat") is None and tgoals and self.cost is not None:
             goals = np.zeros(self.game.map.t.shape, bool)
-            for x, y in self._threat_goals:
+            for x, y in tgoals:
                 goals[x, y] = True
             self._threat = dijkstra(goals, self.cost)
         return self.__dict__.get("_threat")
@@ -314,7 +319,7 @@ class SideBrain:
             self._home_ready = True
             self._home_turn = self.game.turn
             m = self.game.map
-            if self.home_edge and self.cost is not None:
+            if self.home_edge and self.cost is not None and self.exp_cost is not None:
                 self._home = dijkstra(m.edge_mask(self.home_edge, 1) & (self.cost > 0), self.exp_cost)
             else:
                 self._home = None
@@ -322,7 +327,7 @@ class SideBrain:
 
     @property
     def flee(self):
-        if self._flee is None and self.threat_dist is not None:
+        if self._flee is None and self.threat_dist is not None and self.cost is not None:
             td = self.threat_dist
             fl = np.where(td < BIG, (td * -1.2).astype(np.int32), BIG)
             self._flee = rescan(fl, self.cost)
@@ -335,7 +340,8 @@ class SideBrain:
         # These two exact fields are both needed below and do not depend on one another.
         from . import native
         if (native.core is not None and hasattr(native.core, 'dijkstra_many') and not self._home_ready
-                and self._threat is None and self._threat_goals and self.home_edge and self.cost is not None):
+                and self._threat is None and self._threat_goals and self.home_edge
+                and self.cost is not None and self.exp_cost is not None):
             m = self.game.map
             goals = np.zeros(m.t.shape, bool)
             for x, y in self._threat_goals:
@@ -346,7 +352,7 @@ class SideBrain:
             self._home_ready, self._home_turn = True, self.game.turn
         h = self.home
         f = self.flee
-        if h is None:
+        if h is None or self.cost is None:
             return f
         base = h.astype(np.int64)
         if f is not None:
@@ -406,6 +412,8 @@ class SideBrain:
             return mp[1]
         m = self.game.map
         o = m.objectives[idx]
+        if self.cost is None:
+            self.cost = self.base_cost()
         goals = np.zeros(m.t.shape, bool)
         r = max(2, o.radius // 3)
         goals[max(0, o.x - r):o.x + r + 1, max(0, o.y - r):o.y + r + 1] = True
@@ -455,6 +463,8 @@ class SideBrain:
         if mp is not None:
             return mp
         m = self.game.map
+        if self.cost is None:
+            self.cost = self.base_cost()
         goals = np.zeros(m.t.shape, bool)
         goals[max(0, x - radius):x + radius + 1, max(0, y - radius):y + radius + 1] = True
         goals &= self.cost > 0
@@ -492,6 +502,8 @@ class SideBrain:
         if side:
             # (the map's y runs down: this cross product is positive on the right hand of a man facing the target)
             goal_local &= ((xs * ay - ys * ax) * side) > 0
+        if self.cost is None:
+            self.cost = self.base_cost()
         goals = np.zeros((w, h), bool)
         goals[x0:x1, y0:y1] = goal_local
         goals &= self.cost > 0

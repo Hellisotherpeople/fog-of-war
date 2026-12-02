@@ -120,7 +120,8 @@ def make(gen):
     for o in getattr(m, "objectives", []) or []:
         if any(k in o.name.lower() for k in HILL_NAMES):
             d = np.hypot(lx - o.x, ly - o.y)
-            elev += inside * max(12.0, float(amp[o.x, o.y]) * 0.6) * np.exp(-(d / (0.12 * w)) ** 2)
+            amp_xy = float(amp[o.x, o.y]) if isinstance(amp, np.ndarray) else float(amp)
+            elev += inside * max(12.0, amp_xy * 0.6) * np.exp(-(d / (0.12 * w)) ** 2)
     # the landmarks that stand on a rise (a windmill, a castle, a slag heap) or in a hole (a quarry)
     for (rx, ry, hgt, rad) in gen.__dict__.get("rises", ()):
         d = np.hypot(lx - rx, ly - ry)
@@ -135,7 +136,9 @@ def make(gen):
     if sea:
         d = {"N": ly + 0 * lx, "S": (h - 1 - ly) + 0 * lx, "W": lx + 0 * ly, "E": (w - 1 - lx) + 0 * ly}[sea]
         elev = np.minimum(elev, 0.25 * np.maximum(0.0, d - 6.0))
-    elev[T.WATER[m.t] >= 2] = np.minimum(elev[T.WATER[m.t] >= 2], low[T.WATER[m.t] >= 2] if not sea else 0.0)
+    water_mask = T.WATER[m.t] >= 2
+    low_w = low[water_mask] if isinstance(low, np.ndarray) else low
+    elev[water_mask] = np.minimum(elev[water_mask], low_w if not sea else 0.0)
     if gen.home.sea:
         elev[:] = 0.0
     m.elev = np.maximum(elev, 0.0).astype(np.float32)

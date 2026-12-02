@@ -95,7 +95,7 @@ def tick(game):
             _say(game, "drill", "Give the section a word: F9 follow, F10 cover, F11 break contact, or O for orders.")
             return
     # spotted heavy threat with a map and no marks yet
-    if p.has_tool("map") is not None and not (game.__dict__.get("map_marks") or ()):
+    if p.has_tool("map") is not None and not game.__dict__.get("map_marks"):
         heavy = any(getattr(e, "vt", None) is not None or
                     (getattr(e, "weapon", None) is not None and getattr(e.weapon.t, "cat", "") in ("lmg", "hmg", "at_launcher", "mortar"))
                     for e in vis_list if getattr(e, "alive", True))

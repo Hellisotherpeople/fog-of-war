@@ -9,7 +9,7 @@ one man's small story, told over hours.  Songs are named, never quoted.
 """
 from __future__ import annotations
 
-LINES = {"en": {
+LINES: dict[str, dict[str, list[object]]] = {"en": {
     # ------------------------------------------------------------------ calls
     "s_contact": ["Contact!", "Enemy ahead!", "There they are!", "Movement ahead!"],
     "s_contact.dir": ["Contact {dir}!", "Enemy {dir}!", "Movement {dir}!"],
@@ -159,7 +159,7 @@ LINES = {"en": {
     "greet": ["All quiet.", "Sit down. Mind the mud.", "Anything doing?"],
 }}
 
-NATION = {
+NATION: dict[str, dict[str, list[object]]] = {
     # ======================================================================== the GI
     "usa": {
         "s_contact": ["Enemy, twelve o'clock!", "Heads up - enemy!", "We got company!", "There! By the hedge!"],

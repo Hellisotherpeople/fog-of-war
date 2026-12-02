@@ -566,7 +566,7 @@ def report(game):
     ab.setdefault("reported_ids", set()).add(sp["eid"])
     ss.contacts.add(sp["eid"])
     game.player.say("Bridge, lookout! " + sp["text"].split(",")[0].capitalize() + "!", game.turn, 3)
-    game.msg(f"You report it. The bridge answers: 'Very well.' A moment later the alarm goes.", "good")
+    game.msg("You report it. The bridge answers: 'Very well.' A moment later the alarm goes.", "good")
     game.command.merit += 2
     game.duty.rep += 1
     ship = _ship(game)
@@ -747,7 +747,7 @@ def use(ps):
                 full = 120 if v.vt.main in ("20mm_flak", "20mm_jp", "20mm_breda") else 48
                 _drop_from(p, load)
                 v.he = min(full, v.he + (60 if full == 120 else 16))
-                g.msg(f"You heave the load into the mount's ready rack. The loader slaps a magazine on.", "good")
+                g.msg("You heave the load into the mount's ready rack. The loader slaps a magazine on.", "good")
                 return ps.act(150)
     if "ready_locker" in keys.values():
         if load is None:

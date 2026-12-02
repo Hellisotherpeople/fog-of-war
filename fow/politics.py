@@ -125,7 +125,7 @@ def menu(ps):
     for d in pol["demands"]:
         left = max(0, d["due"] - g.turn)
         lines.append((f"Demand: {d['name']}. {left // 60} minutes left.", (240, 170, 120)))
-    opts = []
+    opts: list[tuple[str, str, tuple[int, int, int] | None, bool]] = []
     for k, (label, desc, _s) in DIRECTIVES.items():
         mark = " (in force)" if pol["stance"] == k and k in ("press", "hold") else ""
         cost = {"press": 40, "hold": 40, "supply": 12, "air": 12, "armour": 30}.get(k, 10)

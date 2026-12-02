@@ -146,7 +146,7 @@ def _command_appointment(game):
         # Senior NCOs command their soldiers without being turned into officers.
         return
     from .command import ROLE_ECHELON, ECHELON_GRADE
-    echelon = max((e for e, rank in ECHELON_GRADE.items() if rank <= p.rank), key=ECHELON_GRADE.get)
+    echelon = max((e for e, rank in ECHELON_GRADE.items() if rank <= p.rank), key=lambda e: ECHELON_GRADE[e])
     p.role = next((role for role, e in ROLE_ECHELON.items() if e == echelon), 'officer')
     from . import oob
     oob.update(game)
@@ -239,7 +239,7 @@ def rewards(ps):
         if kind:
             D.allocate(g, kind)
     s = R.state(g)
-    opts = []
+    opts: list[tuple[str, str | None, tuple[int, int, int] | None, bool]] = []
     if s.get('report_order') or D.settled(g):
         label = ('Continue HQ debrief with the adjutant (in progress)' if s.get('debrief_started') is not None
                  else 'Report to the adjutant for after-action debrief')

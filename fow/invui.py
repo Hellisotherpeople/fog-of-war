@@ -13,7 +13,7 @@ import textwrap
 import tcod.event as E
 
 from .ammo import fill_magazine, reload as ammo_reload, unload
-from .constants import UI_BG, UI_DIM, UI_FRAME, UI_HI, UI_SEL_BG, UI_TEXT, VIEW_H, VIEW_W
+from .constants import UI_BG, UI_DIM, UI_FRAME, UI_HI, UI_SEL_BG, UI_TEXT
 from .inventory import ACCESS, SLOT_NAME, SLOTS, Grid, Inventory, container_grids
 from .kitstrip import CH, CW, KIND_COL, SHORT, block, label_for  # noqa: F401  (the blocks are drawn there, for every screen)
 
@@ -40,6 +40,7 @@ class Pane:
 
     def ground_grid(self, game):
         """A virtual grid packing the loose items on a tile."""
+        assert self.ground is not None
         x, y = self.ground
         items = [i for i in game.map.items_at(x, y) if i.t.kind != "corpse"]
         # as deep as the pile needs (shown twelve rows at a time)
@@ -91,7 +92,6 @@ class InventoryScreen:
 
     # ================================================================== drawing
     def render(self, con):
-        game = self.game
         self.cells = []
         from .render import _view
         vw, vh = _view(con)
@@ -401,18 +401,18 @@ class InventoryScreen:
         for pane in [self.own, *self.sources]:
             seen = set()
 
-            def add(item, page, location):
-                if item is not None and id(item) not in seen:
-                    seen.add(id(item))
-                    options.append((f"{item.name} — {pane.title}", (pane, item, page),
-                                    f"{pane.title}: {location}. {item.t.desc or ''}", None))
+            def add(item, page, location, _seen=seen, _pane=pane):
+                if item is not None and id(item) not in _seen:
+                    _seen.add(id(item))
+                    options.append((f"{item.name} — {_pane.title}", (_pane, item, page),
+                                    f"{_pane.title}: {location}. {item.t.desc or ''}", None))
 
             if pane.ground is not None:
                 grid = pane.ground_grid(self.game)
                 for y in range(grid.h):
                     for x in range(grid.w):
                         add(grid.cells[x][y], y // 12, "on the ground")
-            else:
+            elif pane.inv is not None:
                 for slot in SLOTS:
                     add(pane.inv.slots[slot], pane.page, SLOT_NAME[slot])
                 if pane is self.own:
@@ -494,12 +494,12 @@ class InventoryScreen:
         if c == "e":
             return self.use(it, cell)
         if c == "l":
-            if cell["pane"] is not self.own:
+            if cell is None or cell["pane"] is not self.own:
                 self.say("Take it first before loading it.")
                 return
             return self.load(it)
         if c == "u":
-            if cell["pane"] is not self.own:
+            if cell is None or cell["pane"] is not self.own:
                 self.say("Take it first before unloading it.")
                 return
             return self.do_unload(it)
@@ -665,6 +665,8 @@ class InventoryScreen:
         return cost
 
     def _drop_held(self, cell):
+        if self.held is None:
+            return
         game = self.game
         p = game.player
         it, origin, ocell = self.held
@@ -1058,6 +1060,8 @@ class InventoryScreen:
 
     def _menu_key(self, key):
         m = self.menu
+        if m is None:
+            return
         if m.search_key(key):
             return
         if key.sym == E.KeySym.ESCAPE:
@@ -1079,7 +1083,7 @@ class InventoryScreen:
 
     def _menu_select(self):
         m = self.menu
-        if m.sel not in m.indices() or not m.options[m.sel][3]:
+        if m is None or m.sel not in m.indices() or not m.options[m.sel][3]:
             return
         self.menu = None
         act = m.options[m.sel][1]

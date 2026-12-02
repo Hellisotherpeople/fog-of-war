@@ -195,7 +195,8 @@ def _job_errand(game, a, b, job, vis, near_enemy):
             job["stage"] = "back"
             from .command import low_on_ammo, status_word, strength
             men, veh = strength(sq)
-            job["found"] = (C._cap(status_word(sq)), men, low_on_ammo(sq), sq.short or sq.name)
+            sq_label = (sq.short or sq.name) if sq is not None else "the section"
+            job["found"] = (C._cap(status_word(sq)), men, low_on_ammo(sq), sq_label)
             return 200                              # (he gets his breath and the sergeant's answer)
         else:
             fix_stance(game, a, 0 if not vis else 1)

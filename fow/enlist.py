@@ -12,7 +12,6 @@ def setup(game, notes):
     from .spawn import make_soldier, place
     p = game.player
     m = game.map
-    rng = game.rng
     home = game.home_edge(p.side)
     # clear the immediate enemy so the first twenty minutes belong to the training
     for a in list(game.actors):
@@ -62,7 +61,8 @@ def setup(game, notes):
     from .data.items import ITEMS, ammo_id
     if rifle not in ITEMS:
         rifle = next((i for i in ("m1_garand", "lee_enfield", "kar98k", "mosin") if i in ITEMS), None)
-    ammo = ammo_id(ITEMS[rifle].cal) if rifle and ITEMS[rifle].cal else None
+    rcal = ITEMS[rifle].cal if rifle else None
+    ammo = ammo_id(rcal) if rcal else None
     stores = [(iid, n) for iid, n in ((rifle, 1), (ammo, 40), ("bandage", 3), ("canteen", 1), ("ration", 2)) if iid]
     spots = [(sx + ox, sy + oy) for oy in range(-1, 2) for ox in range(-2, 3)
              if (ox, oy) != (0, 0) and m.in_bounds(sx + ox, sy + oy) and m.walk[sx + ox, sy + oy]]

@@ -561,11 +561,12 @@ def _armourer(ps, who):
     ammo_ok = bool(gun and own and _ready(g, "ammo", HOUR * 6))
     ammo_why = "" if ammo_ok else " (you've no gun)" if not gun else f" ({who.he}'s nothing for a captured gun)" if not own \
         else " (you drew some not long ago)"
-    opts = [(f"Strip, clean and check your {w.t.name}" if gun else "Strip and clean your weapon (you've no gun)",
-             "clean", None, bool(gun and w.functional)),
-            ("Draw ammunition for it" + ammo_why, "ammo", None, ammo_ok),
-            ("Swap your captured weapon for an issue one" + ("" if (gun and not own) else " (yours is issue)"),
-             "swap", None, bool(gun and not own))]
+    opts: list[tuple[str, object, tuple[int, int, int] | None, bool]] = [
+        (f"Strip, clean and check your {w.t.name}" if gun else "Strip and clean your weapon (you've no gun)",
+         "clean", None, bool(gun and w.functional)),
+        ("Draw ammunition for it" + ammo_why, "ammo", None, ammo_ok),
+        ("Swap your captured weapon for an issue one" + ("" if (gun and not own) else " (yours is issue)"),
+         "swap", None, bool(gun and not own))]
     from .equipment import repairable
     opts += [(f"Repair {i.name} ({round(i.condition * 100)}%; parts and workshop time)", ("repair", i), None, True)
              for i in p.inv if repairable(i) and 0 < i.condition < .999]
@@ -1330,7 +1331,8 @@ def back_in_service(game, how):
     if o is None:
         return False
     o["issued"] = game.turn
-    o["deadline"] = game.turn + int(o["hours"] * HOUR)
+    hrs = o["hours"]
+    o["deadline"] = game.turn + int((hrs if isinstance(hrs, (int, float)) else 24) * HOUR)
     o["stage"] = "go"
     game.__dict__["base_order"] = o
     game.msg(f"Your papers say: {o['text']}", "radio")
@@ -1390,8 +1392,8 @@ def _supply_run_update(game, o, arrived):
     got = t.ai.get("delivered", 0)
     full_up = got >= 10 and not any(MT.shells_short(v) > 0 and abs(v.x - t.x) + abs(v.y - t.y) <= 30 for v in tanks)
     if got >= o.get("need", 40) or (t.ai.get("cargo", 0) <= 0 and got > 0) or full_up:
-        game.msg(f"The last of the rounds go up into the turrets. A tank commander leans down: 'Just in time. Tell "
-                 f"your sergeant thanks.'", "radio")
+        game.msg("The last of the rounds go up into the turrets. A tank commander leans down: 'Just in time. Tell "
+                 "your sergeant thanks.'", "radio")
         _reward(game, o)
         game.__dict__["base_order"] = None
         game.update_orders(force=True)
@@ -1526,8 +1528,8 @@ def _next_edge(game, target):
         return ("E" if dx > 0 else "W") if abs(dx) >= abs(dy) else ("S" if dy > 0 else "N")
     k = goal
     first = None
-    while prev[k] is not None:
-        k0, e = prev[k]
+    while (step := prev[k]) is not None:
+        k0, e = step
         first = e
         k = k0
     return first

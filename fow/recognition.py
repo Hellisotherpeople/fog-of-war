@@ -71,7 +71,7 @@ def process(game):
             c["reported"] = game.turn
             at_hq = headquarters(game, a) if a is not None else headquarters(game, crew)
             c["due"] = game.turn + (0 if at_hq else 30)
-            c["by"] = a.full_name if a is not None else f"the crew of {crew.vt.name}"
+            c["by"] = a.full_name if a is not None else (f"the crew of {crew.vt.name}" if crew is not None else "a comrade")
         if game.turn < c["due"]:
             continue
         ledger["credited"] += c["weight"]

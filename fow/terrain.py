@@ -169,6 +169,7 @@ class Cell:
 
 class World:
     """The country as a whole: cells looked up as they are asked for, and what joins them."""
+    tag: tuple[object, ...] | None = None
 
     def __init__(self, cw, ch, seed, source, settled=None):
         self.cw, self.ch = int(cw), int(ch)
@@ -501,7 +502,7 @@ def curve(a, b, seed, meander=0.07) -> np.ndarray:
 def land(c: Cell) -> dict:
     r = c.rng("land")
     b = c.country
-    d = dict(woods=0.0, wood_scale=0.035, wood_salt=3, wood_at=None)
+    d: dict[str, object] = dict(woods=0.0, wood_scale=0.035, wood_salt=3, wood_at=None)
     if b == "farmland":
         d.update(style=r.choice(["open", "fenced", "fenced", "walls", "hedged", "open"]), small=r.randint(12, 20),
                  big=r.randint(26, 40), woods=r.uniform(0.06, 0.2), ridged=r.random() < 0.4)
@@ -528,7 +529,8 @@ def land(c: Cell) -> dict:
     elif b == "jungle":
         d.update(bamboo=r.uniform(0, 0.25), wood_scale=0.035, wood_salt=70, wood_at=-0.35)
     if d["wood_at"] is None:
-        d["wood_at"] = 1 - d["woods"] * 2.2       # (the same threshold mapgen.Gen.forests cuts the noise at)
+        w_val = d["woods"]
+        d["wood_at"] = 1 - (w_val if isinstance(w_val, (int, float)) else 0.0) * 2.2       # (the same threshold mapgen.Gen.forests cuts the noise at)
     return d
 
 

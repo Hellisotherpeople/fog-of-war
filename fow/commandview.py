@@ -11,7 +11,7 @@ you cannot reach is drawn faint and marked with a question.  The enemy is not on
 from __future__ import annotations
 
 from .cmdui import command_units, _state_color
-from .constants import UI_DIM, VIEW_H, VIEW_W
+from .constants import UI_DIM
 
 HATCH = ("·", "░", "▒", "▓")
 COL = {0: (90, 105, 80), 1: (140, 180, 120), 2: (215, 195, 110), 3: (240, 150, 95), 4: (240, 105, 85)}

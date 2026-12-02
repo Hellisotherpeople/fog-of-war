@@ -16,6 +16,8 @@ work the aid station, the walking wounded make their own way back.
 """
 from __future__ import annotations
 
+from typing import Any
+
 
 from .body import BLOOD_MAX, PART_NAME, PARTS
 
@@ -302,7 +304,8 @@ def aid_posts(game, side):
     cache = game.__dict__.get("_aid_posts")
     key = (game.turn, len(recs))
     if not isinstance(cache, dict) or cache.get("_key") != key:
-        cache = game.__dict__["_aid_posts"] = {"_key": key}
+        cache: dict[str, Any] = {"_key": key}
+        game.__dict__["_aid_posts"] = cache
     if side in cache:
         return cache[side]
     out = []
@@ -383,7 +386,7 @@ def finish_surgery(game, surgeon, patient):
     rng = game.rng
     b = patient.body
     b.amputated = set(getattr(b, "amputated", ())) | set(patient.ai.get("amputated", ()))
-    job = patient.ai.pop("surgery", None)
+    patient.ai.pop("surgery", None)
     if surgeon is not None:
         surgeon.ai.pop("operating", None)
     if not patient.alive:

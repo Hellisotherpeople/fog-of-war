@@ -14,9 +14,28 @@ demobilisation certificate - and the clothes, the tools and the accent to go wit
 """
 from __future__ import annotations
 
+from typing import NotRequired, TypedDict
+
+
+class CareerSpec(TypedDict):
+    name: str
+    service: str
+    nations: list[str]
+    years: tuple[float, float]
+    missions: dict[str, int]
+    desc: str
+    unit_types: NotRequired[list[str]]
+    kit: NotRequired[dict[str, int]]
+    female: NotRequired[float]
+    uniform: NotRequired[bool | str]
+    cover: NotRequired[bool]
+    sides: NotRequired[list[str]]
+    rank: NotRequired[int]
+
+
 # ---------------------------------------------------------------- careers
 # kit: item ids (count); missions: weighted; uniform: dropped in uniform (no disguise); cover: False for those
-CAREERS = {
+CAREERS: dict[str, CareerSpec] = {
     "soe_organiser": dict(
         name="SOE circuit organiser", service="Special Operations Executive, F Section", nations=["uk", "france"],
         years=(1941.3, 1945.0), unit_types=["soe"],
@@ -245,7 +264,7 @@ CONTAINER_LOADS = [
 
 # ---------------------------------------------------------------- the resistance (the partisans' own careers)
 # missions include "ambush" (scenarios.py: the convoy on the road); the rest are the agents' missions, done as a band
-RESISTANCE = {
+RESISTANCE: dict[str, CareerSpec] = {
     "maquis": dict(name="Maquisard", service="Forces Françaises de l'Intérieur (Armée Secrète)", nations=["france"],
                    years=(1943.0, 1944.95),
                    missions={"ambush": 4, "receive_drop": 3, "sabotage": 3, "rescue_airman": 1, "eliminate": 1},

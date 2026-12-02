@@ -166,7 +166,7 @@ def reload(game, actor, gun=None, speed=False) -> int | None:
                     game.emit_sound(actor.x, actor.y, 15, "reload", "rounds thumbing into a magazine", actor.side, actor)
                     return min(900, t.reload_cost + n_fill * 45)
             return None
-        loc = actor.loc(new)
+        actor.loc(new)
         grid, gpos, rot = new.grid, new.gpos, new.rot
         cost = t.reload_cost + actor.access_cost(new) // 2
         inv.remove(new)

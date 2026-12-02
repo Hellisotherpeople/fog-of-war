@@ -221,7 +221,7 @@ def _do(ps, a, method):
                 _opp.learn(g, a.side, "flaw", f"Prisoner remarks on his brass: {_opp.FLAW_WORD[st_opp['flaw']]}", "prisoner")
                 _tell(g, a, f"He mutters about his own commander: {_opp.FLAW_WORD[st_opp['flaw']]}.", "good")
         # the road he names: the nearest running toward their own rear
-        home = g.home_edge(a.side)
+        g.home_edge(a.side)
         road = None
         for r in range(6, 60):
             for dx, dy in ((0, 1), (0, -1), (1, 0), (-1, 0)):

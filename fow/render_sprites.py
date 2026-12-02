@@ -395,7 +395,6 @@ def draw_sprite_layers(bank, game, cam, frame=0, ui=None):
                 hulls.rgba["ch"][sx, sy] = cp
                 hulls.rgba["fg"][sx, sy] = tint_at(sx, sy)
 
-    winter = m.climate == "winter"
     # ---------------------------------------------------------------- vehicles (as big as they are)
     vw, vh = cam.vw, cam.vh
 

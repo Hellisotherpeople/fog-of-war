@@ -859,7 +859,7 @@ class Duty:
         return best
 
     def _dry_gunner(self, game):
-        from .ammo import sources, spare_rounds
+        from .ammo import spare_rounds
         p = game.player
         for a in game.actors:
             if a.side != p.side or a is p or not a.active or a.vehicle is not None:

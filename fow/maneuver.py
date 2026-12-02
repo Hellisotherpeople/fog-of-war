@@ -14,9 +14,10 @@ never from where the enemy really is.
 """
 from __future__ import annotations
 
+from typing import Any
+
 import math
 
-import numpy as np
 
 SAFE, WATCHED = 0.35, 1.5            # danger on a tile (brain.exposure): below, out of sight; above, under his guns
 STEP = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
@@ -209,14 +210,15 @@ def shown(game, p):
             out_d.append(None)
         blind += j - i
         i = j
-    q = dict(p, route=out_r, danger=out_d, blind_yards=int(blind * 2.2))
+    q: dict[str, Any] = dict(p, route=out_r, danger=out_d, blind_yards=int(blind * 2.2))
     known = [d for d in out_d if d is not None]
     q["open_yards"] = int(sum(1 for d in known if d >= WATCHED) * 2.2)
     q["seen_yards"] = int(sum(1 for d in known if SAFE <= d < WATCHED) * 2.2)
     if q.get("end") is not None and out_r:
         q["end"] = out_r[-1]
-    if q.get("other"):
-        q["other"] = dict(q["other"], route=[pt for pt in q["other"]["route"] if seen[pt[0], pt[1]]])
+    other = q.get("other")
+    if isinstance(other, dict):
+        q["other"] = dict(other, route=[pt for pt in other["route"] if seen[pt[0], pt[1]]])
     return q
 
 

@@ -606,6 +606,7 @@ class Audio:
         self.voice_wait = []        # voice lines still being rendered: (give_up_at, event)
         self.voice_until = []       # when the voices now playing finish
         self._warmed = set()
+        self._loop_levels: dict[str, float] = {}
         from .music import MusicDirector
         self.music = MusicDirector(self)
         self.apply_volume()
